@@ -201,9 +201,7 @@ func (c *Cache) Start(ctx context.Context) error {
 	}
 	c.registerEager(resources)
 
-	// Mirror ctx cancellation onto stopCh only once startup is past its failure exit: nothing
-	// consumes stopCh before factory.Start, and the registry builds each context exactly once
-	// against a Background ctx — a watcher launched before a failed Discover would block forever.
+	// A failed discovery must not leave a watcher blocked on the registry’s process-lifetime context.
 	go func() {
 		<-ctx.Done()
 		c.stop() // idempotent close so manual Shutdown + ctx-cancel both work
