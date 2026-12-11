@@ -1,28 +1,26 @@
-## Usage
+# Develop the dashboard
 
-```bash
-$ npm install # or pnpm install or yarn install
+From the repository root, enter `nix develop` for the project's toolchain, or install Go (see [go.mod](../go.mod)), Node (see [CI](../.github/workflows/ci.yaml)), npm, and just. Install the client dependencies:
+
+```sh
+(cd web && npm ci)
 ```
 
-### Learn more on the [Solid Website](https://solidjs.com) and come chat with us on our [Discord](https://discord.com/invite/solidjs)
+With a working kubeconfig, start the API and Vite together:
 
-## Available Scripts
+```sh
+KD_ADDR=127.0.0.1:9123 just dev
+```
 
-In the project directory, you can run:
+Open <http://localhost:5173/>. Vite proxies `/api` to the Go server. Work on the client with the [design guide](../docs/design.md) and [client gotchas](../docs/client-gotchas.md).
 
-### `npm run dev`
+## Check a change
 
-Runs the app in the development mode.<br>
-Open [http://localhost:5173](http://localhost:5173) to view it in the browser.
+```sh
+just test
+(cd web && npm run typecheck)
+just build
+./kd --version
+```
 
-### `npm run build`
-
-Builds the app for production to the `dist` folder.<br>
-It correctly bundles Solid in production mode and optimizes the build for the best performance.
-
-The build is minified and the filenames include the hashes.<br>
-Your app is ready to be deployed!
-
-## Deployment
-
-Learn more about deploying your application with the [documentations](https://vite.dev/guide/static-deploy.html)
+`just build` writes the client to `internal/server/webdist` and embeds it in `./kd`. A plain Go build serves a placeholder instead. For visual checks, use the [disposable cluster guide](../docs/live-debug.md).

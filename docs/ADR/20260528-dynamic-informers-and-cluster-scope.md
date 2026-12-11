@@ -104,7 +104,7 @@ kinds) enter the picture.
 # Impact
 
 - **Wildcard ClusterRole** is broader than the prior allowlist — same trade-off ArgoCD
-  makes. `deploy/README.md` documents the narrower starting point.
+  makes. See the [narrower ClusterRole example](../../charts/kd/README.md#narrowing-the-clusterrole).
 - **Memory** scales with discovered kinds × object count. The four-kind skip default
   (events/leases/endpointslices/controllerrevisions) keeps the eager set bounded on
   typical clusters; operators can widen or narrow via flags.

@@ -40,8 +40,7 @@ config:
   # -- Informer resync period.
   resync: "10m"
   # -- Comma-separated extra resource names to skip from eager informer startup, on top of the
-  # built-in high-cardinality defaults (events, leases, endpoints, endpointslices,
-  # controllerrevisions, ephemeralreports).
+  # built-in exclusions (see the chart README).
   skipKinds: "" # @schema type:string
   # -- Comma-separated resource names to force-include in eager startup, overriding both
   # skipKinds and the built-in defaults. (Not useful for "events": the Events tab always
@@ -60,33 +59,15 @@ policy:
   enabled: true # @schema type:boolean
   # -- Roles every authenticated user automatically has. Set to [] to lock the cluster
   # down, so only the users/groups assignments below grant access.
-  defaultRoles: ["viewer"] # @schema type:array; item:string
-  # -- Custom role definitions. Each allow/deny rule lists `namespaces`, `resources`, and
-  # `actions` glob patterns; omitting a field matches everything, and `clusterScoped: true`
-  # targets cluster-scoped resources (Nodes, PVs, CRDs, …) instead of namespaces. For example:
-  #   team-a:
-  #     description: Read everything in team-a's namespaces, except pod logs.
-  #     allow:
-  #       - namespaces: [team-a-*]
-  #     deny:
-  #       - namespaces: [team-a-*]
-  #         resources: [logs]
-  #   cluster-viewer:
-  #     allow:
-  #       - clusterScoped: true
+  defaultRoles: # @schema type:array; item:string
+    - viewer
+  # -- Custom roles and their allow/deny rules (see the policy reference linked from the chart README).
   roles: {} # @schema type:object
-  # -- Role assignments per username (the identity header value). For example:
-  #   alice: [admin]
-  #   bob: [team-a]
+  # -- Role assignments by username from the identity header.
   users: {} # @schema type:object
-  # -- Role assignments per group (the groups header values). For example:
-  #   platform-team: [admin]
-  #   team-a-developers: [team-a]
+  # -- Role assignments by group from the groups header.
   groups: {} # @schema type:object
-  # -- Guardrail rules denied to every caller, whatever their roles. For example, to hide
-  # pod logs in a sensitive namespace from everyone:
-  #   - namespaces: [secure]
-  #     resources: [logs]
+  # -- Rules denied to every caller, including admins.
   deny: [] # @schema type:array; item:object
 
 serviceAccount:
@@ -105,12 +86,20 @@ rbac:
   # ships with. Replace with a narrow allowlist for least privilege (see the chart README); the
   # trade-off is that new CRDs aren't visible until added here.
   rules:
-    - apiGroups: ["*"]
-      resources: ["*"]
-      verbs: ["get", "list", "watch"]
-    - apiGroups: [""]
-      resources: ["pods/log"]
-      verbs: ["get"]
+    - apiGroups:
+        - "*"
+      resources:
+        - "*"
+      verbs:
+        - "get"
+        - "list"
+        - "watch"
+    - apiGroups:
+        - ""
+      resources:
+        - "pods/log"
+      verbs:
+        - "get"
 
 service:
   # -- Service type.
@@ -188,7 +177,8 @@ securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
   capabilities:
-    drop: ["ALL"]
+    drop:
+      - ALL
 
 # -- Readiness probe. Overrides are merged over the chart defaults.
 readinessProbe:

@@ -16,15 +16,25 @@ just eyeball a screenshot.**
   ```yaml
   apiVersion: apiextensions.k8s.io/v1
   kind: CustomResourceDefinition
-  metadata: { name: clusterissuers.cert-manager.io }
+  metadata:
+    name: clusterissuers.cert-manager.io
   spec:
     group: cert-manager.io
     scope: Cluster
-    names: { plural: clusterissuers, singular: clusterissuer, kind: ClusterIssuer }
-    versions: [{ name: v1, served: true, storage: true,
-                 schema: { openAPIV3Schema: { type: object, x-kubernetes-preserve-unknown-fields: true } } }]
+    names:
+      plural: clusterissuers
+      singular: clusterissuer
+      kind: ClusterIssuer
+    versions:
+      - name: v1
+        served: true
+        storage: true
+        schema:
+          openAPIV3Schema:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
   ```
-  Restart kd after the CRD lands (GVRs are discovered at startup). Clean up after.
+  Wait for the new kind to appear, then remove the fixtures after the check.
 - **After a feature passes tests, dogfood it against the REAL resource shape that motivated it** —
   the actual shape (empty selector, never-run cron, unset field) routinely differs from the tidy
   fixture, and only live data exercises the default you guessed. (The PDB-guards edge skipped empty

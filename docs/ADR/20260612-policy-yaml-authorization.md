@@ -30,34 +30,7 @@ of "easy for a first-time human user".
 Authorization is a **declarative `policy.yaml`**, parsed and enforced by the same purpose-built
 matcher in `internal/rbac`. No CSV compatibility is kept (clean break, pre-1.0).
 
-**Format** — three concepts, no abbreviations:
-
-```yaml
-defaultRoles: [viewer]      # roles every authenticated user has; [] = lockdown
-
-roles:                      # custom roles; viewer + admin are built in
-  team-a:
-    description: Read everything in team-a's namespaces, except pod logs.
-    allow:
-      - namespaces: [team-a-*]    # each field: a list of *-glob patterns
-        resources: [pods, logs]   # omitted field = matches everything
-        actions: [get, list, watch]
-    deny:
-      - namespaces: [team-a-*]
-        resources: [logs]
-  cluster-viewer:
-    allow:
-      - clusterScoped: true       # cluster-scoped resources (Nodes, PVs, CRDs, …)
-
-users:                      # username (identity header) → roles
-  alice: [admin]
-groups:                     # group (groups header) → roles
-  platform-team: [admin]
-
-deny:                       # global guardrails — bind every caller, even admins
-  - namespaces: [secure]
-    resources: [logs]
-```
+**Format** — roles bundle rules, users and groups receive roles, and global denies apply to everyone. See the [policy reference](../reference/policy.md) and [chart example](../../charts/kd/README.md#authorization-policyyaml).
 
 **Evaluation** — for a caller `{user, groups[]}` the role set is
 `defaultRoles ∪ users[user] ∪ groups[g…]`; a request is allowed iff some allow rule of
