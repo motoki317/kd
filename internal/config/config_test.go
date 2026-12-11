@@ -207,3 +207,22 @@ func TestEffectiveDevUser(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadPolicyReloadInterval(t *testing.T) {
+	t.Setenv("KD_POLICY", "policy.yaml")
+	t.Setenv("KD_POLICY_RELOAD_INTERVAL", "0")
+	for _, args := range [][]string{nil, {"-policy-reload-interval", "-1s"}} {
+		if _, err := Load(args); err == nil {
+			t.Errorf("Load(%v) accepted a nonpositive policy reload interval", args)
+		}
+	}
+	for _, args := range [][]string{{"-policy="}, {"--version"}} {
+		if _, err := Load(args); err != nil {
+			t.Errorf("Load(%v) rejected an unused policy reload interval: %v", args, err)
+		}
+	}
+	c, err := Load([]string{"-policy-reload-interval", "1ns", "-resync", "0"})
+	if err != nil || c.PolicyReloadInterval != time.Nanosecond || c.Resync != 0 {
+		t.Errorf("positive reload interval with zero resync: reload=%v resync=%v err=%v", c.PolicyReloadInterval, c.Resync, err)
+	}
+}

@@ -95,6 +95,10 @@ func Load(args []string) (Config, error) {
 		return Config{}, err
 	}
 
+	if !c.Version && c.PolicyPath != "" && c.PolicyReloadInterval <= 0 {
+		return Config{}, fmt.Errorf("config: policy-reload-interval must be positive, got %s", c.PolicyReloadInterval)
+	}
+
 	prefixes, err := parsePrefixes(trustedProxies)
 	if err != nil {
 		return Config{}, err
