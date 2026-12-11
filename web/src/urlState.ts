@@ -4,7 +4,7 @@
 // them inside its component body so the signals/effects run under its root.
 
 import { createEffect, createSignal, type Accessor } from 'solid-js'
-import type { ContextsResponse } from './api'
+import { resourceKind, type ContextsResponse } from './api'
 import type { CapResource } from './resource'
 import { GROUP_OPTIONS } from './components/Topology'
 import { toggleInSet } from './filterToggle'
@@ -122,7 +122,7 @@ export function createUrlSync(deps: {
     // the Share link silently dropping it. Carry the namespace when it differs from the viewed scope
     // (the cluster-scope Nodes case) so the ref round-trips unambiguously.
     const n = selectedNode()
-    if (n) p.set('sel', n.namespace && n.namespace !== namespace() ? `${n.kind}/${n.namespace}/${n.name}` : `${n.kind}/${n.name}`)
+    if (n) p.set('sel', n.namespace && n.namespace !== namespace() ? `${resourceKind(n)}/${n.namespace}/${n.name}` : `${resourceKind(n)}/${n.name}`)
     if (kindFilter().size > 0) p.set('kinds', [...kindFilter()].sort().join(','))
     history.replaceState(null, '', `${location.pathname}?${p}`)
   })

@@ -17,13 +17,20 @@ import (
 // index resolves (kind, namespace, name) to a node ID, so inferred edges only ever point at
 // nodes that exist in the graph (no dangling edges). Cluster-scoped objects use namespace "".
 type index struct {
-	byKey map[string]string
+	byKey  map[string]string
+	unique map[string]string
 }
 
 func newIndex(nodes []Node) *index {
-	idx := &index{byKey: make(map[string]string, len(nodes))}
+	idx := &index{byKey: make(map[string]string, len(nodes)), unique: make(map[string]string, len(nodes))}
 	for _, n := range nodes {
-		idx.byKey[indexKey(n.Kind, n.Namespace, n.Name)] = n.ID
+		idx.byKey[indexKey(QualifiedKind(n.APIVersion, n.Kind), n.Namespace, n.Name)] = n.ID
+		key := indexKey(n.Kind, n.Namespace, n.Name)
+		if _, exists := idx.unique[key]; exists {
+			idx.unique[key] = ""
+		} else {
+			idx.unique[key] = n.ID
+		}
 	}
 	return idx
 }
@@ -91,11 +98,11 @@ func buildEdges(nodes []Node, objs []runtime.Object, idx *index) ([]Edge, map[st
 	}
 
 	for _, obj := range objs {
-		kind, _, m, ok := describe(obj)
+		kind, av, m, ok := describe(obj)
 		if !ok {
 			continue
 		}
-		id, ok := idx.id(kind, m.GetNamespace(), m.GetName())
+		id, ok := idx.id(QualifiedKind(av, kind), m.GetNamespace(), m.GetName())
 		if !ok {
 			continue
 		}
@@ -119,10 +126,10 @@ func buildEdges(nodes []Node, objs []runtime.Object, idx *index) ([]Edge, map[st
 				b.link(id, EdgeMounts, "PersistentVolume", "", o.Spec.VolumeName)
 			}
 		case *rbacv1.RoleBinding:
-			b.link(id, EdgeBinds, o.RoleRef.Kind, roleRefNamespace(o.RoleRef, ns), o.RoleRef.Name)
+			b.link(id, EdgeBinds, o.RoleRef.Kind+"."+rbacv1.GroupName, roleRefNamespace(o.RoleRef, ns), o.RoleRef.Name)
 			b.subjectEdges(id, ns, o.Subjects)
 		case *rbacv1.ClusterRoleBinding:
-			b.link(id, EdgeBinds, o.RoleRef.Kind, "", o.RoleRef.Name)
+			b.link(id, EdgeBinds, o.RoleRef.Kind+"."+rbacv1.GroupName, "", o.RoleRef.Name)
 			b.subjectEdges(id, "", o.Subjects)
 		case *unstructured.Unstructured:
 			// A Gateway API route (HTTPRoute/GRPCRoute/…) declares its backends in
@@ -239,7 +246,7 @@ func (b *edgeBuilder) serviceEdges(id, ns string, svc *corev1.Service, nodes []N
 	ep := &Endpoints{}
 	resolved := map[string]bool{}
 	for _, n := range nodes {
-		if n.Kind == "Pod" && n.Namespace == ns && labelsMatch(svc.Spec.Selector, n.Labels) {
+		if QualifiedKind(n.APIVersion, n.Kind) == "Pod" && n.Namespace == ns && labelsMatch(svc.Spec.Selector, n.Labels) {
 			b.link(id, EdgeSelects, "Pod", ns, n.Name)
 			ep.Total++
 			contributes := hasNumeric || len(namedPorts) == 0
@@ -323,6 +330,9 @@ func (b *edgeBuilder) gatewayRouteEdges(id, ns string, u *unstructured.Unstructu
 			if k, _ := ref["kind"].(string); k != "" && k != "Service" {
 				continue
 			}
+			if group, _ := ref["group"].(string); group != "" {
+				continue
+			}
 			toNS := ns
 			if n, _ := ref["namespace"].(string); n != "" {
 				toNS = n
@@ -373,7 +383,7 @@ func (b *edgeBuilder) pdbEdges(id, ns string, pdb *policyv1.PodDisruptionBudget,
 		return // malformed selector — LabelSelectorAsSelector already maps nil → matches-nothing
 	}
 	for _, n := range nodes {
-		if n.Kind == "Pod" && n.Namespace == ns && sel.Matches(labels.Set(n.Labels)) {
+		if QualifiedKind(n.APIVersion, n.Kind) == "Pod" && n.Namespace == ns && sel.Matches(labels.Set(n.Labels)) {
 			b.link(id, EdgeGuards, "Pod", ns, n.Name)
 		}
 	}
@@ -390,7 +400,7 @@ func (b *edgeBuilder) networkPolicyEdges(id, ns string, np *networkingv1.Network
 		return
 	}
 	for _, n := range nodes {
-		if n.Kind == "Pod" && n.Namespace == ns && sel.Matches(labels.Set(n.Labels)) {
+		if QualifiedKind(n.APIVersion, n.Kind) == "Pod" && n.Namespace == ns && sel.Matches(labels.Set(n.Labels)) {
 			b.link(id, EdgeGoverns, "Pod", ns, n.Name)
 		}
 	}
@@ -419,7 +429,7 @@ func (b *edgeBuilder) scrapeEdges(id, ns string, u *unstructured.Unstructured, n
 		return
 	}
 	for _, n := range nodes {
-		if n.Kind == "Service" && n.Namespace == ns && sel.Matches(labels.Set(n.Labels)) {
+		if QualifiedKind(n.APIVersion, n.Kind) == "Service" && n.Namespace == ns && sel.Matches(labels.Set(n.Labels)) {
 			b.link(id, EdgeScrapes, "Service", ns, n.Name)
 		}
 	}

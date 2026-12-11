@@ -37,7 +37,7 @@ func TestPodsForResourceMatchesDescendantsByNamespaceAndName(t *testing.T) {
 		}},
 	}
 
-	pods, rootExists := podsForResource(objs, "Node", "node-a")
+	pods, rootExists := podsForResource(objs, "", "Node", "node-a")
 	if !rootExists {
 		t.Fatal("node-a must resolve")
 	}

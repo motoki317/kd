@@ -124,10 +124,10 @@ func TestDescendantIDsCycleGuard(t *testing.T) {
 // name (a Pod and a Service of the same name must not collide), and returns "" when absent.
 func TestNodeID(t *testing.T) {
 	g := Build(decodeFixture(t, ownershipFixture))
-	if got := g.NodeID("Pod", "web-abc-1"); got != "pod1-uid" {
+	if got := g.NodeID("shop", "Pod", "web-abc-1"); got != "pod1-uid" {
 		t.Errorf("NodeID(Pod, web-abc-1) = %q, want pod1-uid", got)
 	}
-	if got := g.NodeID("Service", "web"); got != "" {
+	if got := g.NodeID("shop", "Service", "web"); got != "" {
 		t.Errorf("NodeID(Service, web) = %q, want \"\" (kind must match, not just name)", got)
 	}
 }

@@ -3,6 +3,8 @@ package graph
 import (
 	"cmp"
 	"slices"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // PodIdentity identifies a pod across a multi-namespace snapshot.
@@ -21,7 +23,7 @@ func (g *Graph) DescendantPods(id string) []PodIdentity {
 	}
 	var pods []PodIdentity
 	for _, descendantID := range g.DescendantIDs(id) {
-		if n := byID[descendantID]; n.Kind == "Pod" {
+		if n := byID[descendantID]; QualifiedKind(n.APIVersion, n.Kind) == "Pod" {
 			pods = append(pods, PodIdentity{Namespace: n.Namespace, Name: n.Name})
 		}
 	}
@@ -31,11 +33,15 @@ func (g *Graph) DescendantPods(id string) []PodIdentity {
 	return pods
 }
 
+func QualifiedKind(apiVersion, kind string) string {
+	return schema.FromAPIVersionAndKind(apiVersion, kind).GroupKind().String()
+}
+
 // NodeID returns the id of the node with the given kind and name, or "" if none — a small helper for
 // API handlers resolving a {kind}/{name} request path to a graph node.
-func (g *Graph) NodeID(kind, name string) string {
+func (g *Graph) NodeID(namespace, kind, name string) string {
 	for _, n := range g.Nodes {
-		if n.Kind == kind && n.Name == name {
+		if n.Namespace == namespace && QualifiedKind(n.APIVersion, n.Kind) == kind && n.Name == name {
 			return n.ID
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -226,6 +227,18 @@ func (c *Cache) registerEager(resources []discovery.Resource) {
 	skip := c.skipSet()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Partial discovery may omit whole groups; retire a GVR only when discovery
+	// positively identifies its replacement, never because it is absent.
+	preferred := make(map[schema.GroupResource]schema.GroupVersionResource, len(resources))
+	for _, r := range resources {
+		preferred[r.GVR.GroupResource()] = r.GVR
+	}
+	for gvr := range c.resources {
+		if next, ok := preferred[gvr.GroupResource()]; ok && next != gvr {
+			delete(c.resources, gvr)
+			delete(c.failedAt, gvr)
+		}
+	}
 	for _, r := range resources {
 		if r.GVR == crdsGVR {
 			c.crdDiscovered = true // record that the cluster has the CRD API, even if skipped
@@ -506,38 +519,13 @@ func (c *Cache) reconcile(ctx context.Context) {
 // GetLive fetches one object straight from the apiserver, bypassing the trimmed cache. The
 // detail view uses it for kinds whose cached copy is intentionally stripped (a CRD loses its
 // OpenAPI schema to stripForCache) so the drawer can still render the complete manifest on
-// demand. Resolves kind→GVR the same way GroupForKind does (smallest group on a collision) for
-// determinism. The kube.ClusterScope sentinel and cluster-scoped kinds are fetched without a namespace.
-func (c *Cache) GetLive(ctx context.Context, kind, namespace, name string) (*unstructured.Unstructured, error) {
-	c.mu.Lock()
-	r, found := c.resourceForKind(kind)
-	c.mu.Unlock()
-	if !found {
-		return nil, fmt.Errorf("store: no registered resource for kind %q", kind)
-	}
-	ri := c.dynClient.Resource(r.GVR)
-	if r.Namespaced && namespace != "" && namespace != kube.ClusterScope {
+// demand. Use the same discovered resource that authorized the request.
+func (c *Cache) GetLive(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
+	ri := c.dynClient.Resource(gvr)
+	if namespace != "" && namespace != kube.ClusterScope {
 		return ri.Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	}
 	return ri.Get(ctx, name, metav1.GetOptions{})
-}
-
-// resourceForKind returns the registered Resource whose Kind matches, choosing the
-// lexicographically smallest API group on a collision (two GVRs sharing a Kind, e.g. a CRD
-// shadowing a built-in) so kind→resource resolution is deterministic across map-iteration
-// order. Caller must hold c.mu.
-func (c *Cache) resourceForKind(kind string) (Resource, bool) {
-	var chosen Resource
-	found := false
-	for _, r := range c.resources {
-		if r.Kind != kind {
-			continue
-		}
-		if !found || r.GVR.Group < chosen.GVR.Group {
-			chosen, found = r, true
-		}
-	}
-	return chosen, found
 }
 
 // Client exposes the underlying typed clientset for operations that bypass the cache, e.g.
@@ -548,30 +536,31 @@ func (c *Cache) Client() kubernetes.Interface { return c.client }
 // metrics-server is unavailable; callers must treat nil as "metrics unavailable" (no-op).
 func (c *Cache) MetricsClient() metricsversioned.Interface { return c.metrics }
 
-// GroupForKind returns the API group of the registered resource whose Kind matches, so the
-// RBAC layer can authorize a kind-named URL against group-keyed policy rules. Returns
-// ("", false) when no registered resource has that kind. Empty string is the core group,
-// which is a valid (and common) result.
-//
-// When two registered resources share a Kind (e.g. a malicious CRD installed under a
-// different group than the legitimate one), GroupForKind returns the lexicographically
-// smallest group deterministically — so policy decisions are stable across map-iteration
-// orders and the same URL doesn't route to different RBAC rules between calls.
-func (c *Cache) GroupForKind(kind string) (string, bool) {
+var ErrAmbiguousKind = errors.New("ambiguous kind: specify Kind.group (Kind. for core)")
+
+// ResolveKind accepts a bare kind only when discovery identifies a single resource.
+func (c *Cache) ResolveKind(key string) (schema.GroupVersionResource, error) {
+	kind, group, qualified := strings.Cut(key, ".")
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	r, ok := c.resourceForKind(kind)
-	if !ok {
-		return "", false
+	var chosen schema.GroupVersionResource
+	for _, r := range c.resources {
+		if r.Kind != kind || qualified && r.GVR.Group != group {
+			continue
+		}
+		if !chosen.Empty() {
+			return schema.GroupVersionResource{}, ErrAmbiguousKind
+		}
+		chosen = r.GVR
 	}
-	return r.GVR.Group, true
+	return chosen, nil
 }
 
 // KindShortNames maps each registered kind to its preferred API short name (the first entry of
 // the SHORTNAMES the apiserver declares, e.g. ConfigMap→"cm", PodDisruptionBudget→"pdb"), so the
 // client can label cards with the same abbreviations kubectl uses — CRD-defined shorts included.
 // Kinds the API gives no short name are omitted. On a Kind collision (two GVRs share a Kind) the
-// lexicographically smallest group wins, matching GroupForKind's determinism.
+// lexicographically smallest group wins.
 func (c *Cache) KindShortNames() map[string]string {
 	c.mu.Lock()
 	defer c.mu.Unlock()

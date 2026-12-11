@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from 'solid-js'
-import { CLUSTER_SCOPE, streamEvents, type EventEntry } from '../api'
+import { CLUSTER_SCOPE, resourceKind, streamEvents, type EventEntry } from '../api'
 import { ExpandGlyph, kindFromRef, kindIcon } from '../icons'
 import { nextRovingIndex } from '../rovingFocus'
 import { relativeAge } from '../time'
@@ -208,10 +208,11 @@ export default function DetailDrawer(props: Props) {
     if (!n) return null
     // An empty {ns} path segment redirects 307 → 404, so cluster-scoped nodes substitute the sentinel.
     const ns = n.namespace || CLUSTER_SCOPE
-    if (prev && prev.ctx === props.ctx && prev.ns === ns && prev.kind === n.kind && prev.name === n.name) {
+    const kind = resourceKind(n)
+    if (prev && prev.ctx === props.ctx && prev.ns === ns && prev.kind === kind && prev.name === n.name) {
       return prev
     }
-    return { ctx: props.ctx, ns, kind: n.kind, name: n.name }
+    return { ctx: props.ctx, ns, kind, name: n.name }
   })
 
   // Events stream: a long-lived SSE keyed on the selected resource (the same identity-stable key the
@@ -449,7 +450,7 @@ export default function DetailDrawer(props: Props) {
               <LogViewer
                 ctx={props.ctx}
                 namespace={node().namespace ?? ''}
-                kind={node().kind}
+                kind={resourceKind(node())}
                 name={node().name}
                 aggregated={!isPod()}
                 containers={node().containers ?? []}

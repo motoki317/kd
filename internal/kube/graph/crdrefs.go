@@ -29,10 +29,7 @@ type crdRefRule struct {
 	// for v1 — operators with array-of-refs (Workflow templateRef inside steps) need a
 	// dedicated rule per shape, or fall back to the convention scanner.
 	jsonPath []string
-	// toKind is the kind name of the referenced resource; the index resolves by
-	// kind+namespace+name (the API group is not compared), so a well-known kind resolves
-	// regardless of its group.
-	toKind string
+	toKind   string
 	// namespaced reports whether the referenced kind is namespaced; cross-namespace refs
 	// in v1 only resolve when the target lives in the same namespace as the referrer.
 	namespaced bool
@@ -52,21 +49,21 @@ var crdRefRules = []crdRefRule{
 	// roots it under the cron instead — the cron carries the same template link (rule below).
 	{fromGroup: "argoproj.io", fromKind: "Workflow",
 		jsonPath: []string{"workflowTemplateRef", "name"},
-		toKind:   "WorkflowTemplate", namespaced: true, skipIfOwned: true},
+		toKind:   "WorkflowTemplate.argoproj.io", namespaced: true, skipIfOwned: true},
 	// A CronWorkflow references the template it instantiates (nested under spec.workflowSpec), so
 	// the template still anchors the tree (template → cronworkflow → workflows) even though each
 	// owned Workflow's own template edge is suppressed.
 	{fromGroup: "argoproj.io", fromKind: "CronWorkflow",
 		jsonPath: []string{"workflowSpec", "workflowTemplateRef", "name"},
-		toKind:   "WorkflowTemplate", namespaced: true},
+		toKind:   "WorkflowTemplate.argoproj.io", namespaced: true},
 	// cert-manager: a Certificate references its issuer through spec.issuerRef (kind is
 	// either Issuer or ClusterIssuer; we encode both as separate rules).
 	{fromGroup: "cert-manager.io", fromKind: "Certificate",
 		jsonPath: []string{"issuerRef", "name"},
-		toKind:   "Issuer", namespaced: true},
+		toKind:   "Issuer.cert-manager.io", namespaced: true},
 	{fromGroup: "cert-manager.io", fromKind: "Certificate",
 		jsonPath: []string{"issuerRef", "name"},
-		toKind:   "ClusterIssuer", namespaced: false},
+		toKind:   "ClusterIssuer.cert-manager.io", namespaced: false},
 	// cert-manager: a Certificate writes its rendered TLS material into a Secret it names.
 	{fromGroup: "cert-manager.io", fromKind: "Certificate",
 		jsonPath: []string{"secretName"},
@@ -75,10 +72,10 @@ var crdRefRules = []crdRefRule{
 	// for the backend, and writes into a target Secret.
 	{fromGroup: "external-secrets.io", fromKind: "ExternalSecret",
 		jsonPath: []string{"secretStoreRef", "name"},
-		toKind:   "SecretStore", namespaced: true},
+		toKind:   "SecretStore.external-secrets.io", namespaced: true},
 	{fromGroup: "external-secrets.io", fromKind: "ExternalSecret",
 		jsonPath: []string{"secretStoreRef", "name"},
-		toKind:   "ClusterSecretStore", namespaced: false},
+		toKind:   "ClusterSecretStore.external-secrets.io", namespaced: false},
 	{fromGroup: "external-secrets.io", fromKind: "ExternalSecret",
 		jsonPath: []string{"target", "name"},
 		toKind:   "Secret", namespaced: true},
@@ -86,7 +83,7 @@ var crdRefRules = []crdRefRule{
 	// project (an AppProject CR in the same namespace, usually "argocd").
 	{fromGroup: "argoproj.io", fromKind: "Application",
 		jsonPath: []string{"project"},
-		toKind:   "AppProject", namespaced: true},
+		toKind:   "AppProject.argoproj.io", namespaced: true},
 }
 
 // hasControllerOwner reports whether the object has a controller ownerReference — i.e. something
@@ -139,7 +136,6 @@ func (b *edgeBuilder) conventionRefEdges(fromID string, u *unstructured.Unstruct
 	if err != nil || !found {
 		return
 	}
-	walked := map[string]bool{} // dedupe (kind|ns|name) so a nested struct doesn't double-emit
 	const maxDepth = 8
 	var walk func(node any, depth int)
 	walk = func(node any, depth int) {
@@ -156,10 +152,15 @@ func (b *edgeBuilder) conventionRefEdges(fromID string, u *unstructured.Unstruct
 				if toKind == "" {
 					return // an untyped "name" alone is too ambiguous to link
 				}
-				key := toKind + "|" + toNS + "|" + toName
-				if !walked[key] {
-					walked[key] = true
+				if group, explicit := v["apiGroup"].(string); explicit {
+					if group != "" {
+						toKind += "." + group
+					}
 					b.link(fromID, EdgeRefers, toKind, toNS, toName)
+				} else if version, explicit := v["apiVersion"].(string); explicit {
+					b.link(fromID, EdgeRefers, QualifiedKind(version, toKind), toNS, toName)
+				} else if to := b.idx.unique[indexKey(toKind, toNS, toName)]; to != "" {
+					b.add(Edge{From: fromID, To: to, Type: EdgeRefers})
 				}
 				return // matched as a leaf reference; don't keep descending into it
 			}
@@ -179,8 +180,7 @@ func (b *edgeBuilder) conventionRefEdges(fromID string, u *unstructured.Unstruct
 // string; kind/namespace are optional. Returns false for maps that happen to have a "name" field
 // but also carry non-ref fields (presence of "spec"/"status"/"metadata"/"data" rules out a leaf
 // ref — it's a top-level object inside the CR), so we don't mistake an embedded workload spec for a
-// reference. (The convention's optional apiGroup is ignored: kd resolves refs by name/kind, so
-// storing it was dead — re-add when group-aware disambiguation is actually needed.)
+// reference.
 type conventionRef struct{ kind, name, namespace string }
 
 func asConventionRef(m map[string]any) (conventionRef, bool) {

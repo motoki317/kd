@@ -13,6 +13,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	metricsversioned "k8s.io/metrics/pkg/client/clientset/versioned"
 
@@ -46,16 +47,13 @@ type Store interface {
 	// MetricsClient exposes the metrics-server client for the live usage feed; nil when
 	// metrics-server is unavailable (the usage feed then degrades to a no-op).
 	MetricsClient() metricsversioned.Interface
-	// GroupForKind returns the GVR group of the first registered resource matching kind,
-	// so the API can authorize a kind-named URL against group-keyed policy rules.
-	// Returns ("", false) when no registered resource has that kind.
-	GroupForKind(kind string) (string, bool)
+	ResolveKind(key string) (schema.GroupVersionResource, error)
 	// KindShortNames maps each registered kind to its API short name, for client-side labels.
 	KindShortNames() map[string]string
 	// GetLive fetches one object straight from the apiserver, bypassing the trimmed cache. The
 	// detail view uses it for kinds whose cached copy is intentionally stripped (CRDs lose their
 	// OpenAPI schema) so the drawer can still render the complete manifest.
-	GetLive(ctx context.Context, kind, namespace, name string) (*unstructured.Unstructured, error)
+	GetLive(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error)
 }
 
 // Contexts is the registry surface the API depends on. *registry.Registry satisfies it;
@@ -161,12 +159,19 @@ func (a *API) authorizeAny(w http.ResponseWriter, r *http.Request, namespace str
 	return id, true
 }
 
-// authorizeKind authorizes a kind-named URL by resolving the GVR group from the store and
-// expanding to both the coarse resource class and the group, so policy rules written
-// against either grant access. Single call site for what was three lines of glue.
-func (a *API) authorizeKind(w http.ResponseWriter, r *http.Request, s Store, namespace, kind, action string) (auth.Identity, bool) {
-	group, _ := s.GroupForKind(kind)
-	return a.authorizeAny(w, r, namespace, resourceClasses(kind, group), action)
+// Resolve once so both authorization and retrieval use the same API group.
+func resolveKind(w http.ResponseWriter, r *http.Request, s Store) (schema.GroupKind, schema.GroupVersionResource, bool) {
+	key := r.PathValue("kind")
+	gvr, err := s.ResolveKind(key)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return schema.GroupKind{}, gvr, false
+	}
+	if gvr.Empty() {
+		http.Error(w, "not found", http.StatusNotFound)
+		return schema.GroupKind{}, gvr, false
+	}
+	return schema.GroupKind{Kind: schema.ParseGroupKind(key).Kind, Group: gvr.Group}, gvr, true
 }
 
 // requireIdentity returns the authenticated identity, writing a 401 and reporting false when the
@@ -312,15 +317,19 @@ func (a *API) handleGraph(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleResource(w http.ResponseWriter, r *http.Request) {
-	ns, kind, name := r.PathValue("ns"), r.PathValue("kind"), r.PathValue("name")
+	ns, name := r.PathValue("ns"), r.PathValue("name")
 	store, ok := a.resolveStore(w, r)
 	if !ok {
 		return
 	}
-	if _, ok := a.authorizeKind(w, r, store, ns, kind, "get"); !ok {
+	kind, gvr, ok := resolveKind(w, r, store)
+	if !ok {
 		return
 	}
-	obj, found := findResource(store.SnapshotNamespace(ns), kind, name)
+	if _, ok := a.authorizeAny(w, r, ns, resourceClasses(kind.Kind, kind.Group), "get"); !ok {
+		return
+	}
+	obj, found := findResource(store.SnapshotNamespace(ns), objectNamespace(ns), kind.String(), name)
 	if !found {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -329,8 +338,8 @@ func (a *API) handleResource(w http.ResponseWriter, r *http.Request) {
 	// fetch the full object live so the drawer renders the complete manifest. The cache decides
 	// existence/authorization above; the live copy only enriches what's already visible, and a
 	// fetch error falls back to the trimmed cache copy.
-	if kind == "CustomResourceDefinition" {
-		if live, err := store.GetLive(r.Context(), kind, ns, name); err == nil {
+	if kind.String() == "CustomResourceDefinition.apiextensions.k8s.io" {
+		if live, err := store.GetLive(r.Context(), gvr, ns, name); err == nil {
 			obj = live
 		}
 	}

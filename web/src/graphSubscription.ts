@@ -112,7 +112,7 @@ export function createGraphSubscription(deps: {
         // watchdog can replace its EventSource and deliver another snapshot through this same closure.
         // Capacity nodes participate because the Nodes view can select a pod outside this namespace.
         const selectionNodes = g.nodes.concat(untrack(capacity)?.nodes ?? [])
-        const sel = resolveSelectionOnSnapshot(selectionNodes, untrack(selectedId), pendingSel())
+        const sel = resolveSelectionOnSnapshot(selectionNodes, untrack(selectedId), pendingSel(), ns)
         if (sel.consumedPending) clearPendingSel()
         setGraph(reconcile(fromSnapshot(g)))
         setConnState('live')
