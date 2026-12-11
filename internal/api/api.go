@@ -119,12 +119,22 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}/events", a.handleResourceEvents)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}/events/stream", a.handleResourceEventStream)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}/log/stream", a.handleResourceLogStream)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		stop := context.AfterFunc(a.enforcer.Lifetime(), cancel)
+		defer stop()
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // resolveStore looks up the per-context cache named by the {ctx} path parameter. Returns
 // nil + writes an HTTP error (404 for unknown context, 503 for build failures) on miss.
-func (a *API) resolveStore(w http.ResponseWriter, r *http.Request) (Store, bool) {
+func (a *API) resolveStore(w http.ResponseWriter, r *http.Request, action string) (*viewerStore, bool) {
+	id, ok := a.requireIdentity(w, r)
+	if !ok {
+		return nil, false
+	}
 	name := r.PathValue("ctx")
 	store, err := a.contexts.Get(r.Context(), name)
 	if err != nil {
@@ -135,7 +145,7 @@ func (a *API) resolveStore(w http.ResponseWriter, r *http.Request) (Store, bool)
 		http.Error(w, "context unavailable: "+err.Error(), http.StatusServiceUnavailable)
 		return nil, false
 	}
-	return store, true
+	return &viewerStore{Store: store, id: id, policy: a.enforcer, action: action}, true
 }
 
 // authorize resolves the caller and checks the policy, writing 401/403 and returning false on
@@ -235,7 +245,7 @@ func (a *API) handleNamespaces(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	store, ok := a.resolveStore(w, r)
+	store, ok := a.resolveStore(w, r, "list")
 	if !ok {
 		return
 	}
@@ -295,7 +305,7 @@ type kindsResponse struct {
 }
 
 func (a *API) handleKinds(w http.ResponseWriter, r *http.Request) {
-	store, ok := a.resolveStore(w, r)
+	store, ok := a.resolveStore(w, r, "list")
 	if !ok {
 		return
 	}
@@ -307,7 +317,7 @@ func (a *API) handleGraph(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.authorize(w, r, ns, "pods", "list"); !ok {
 		return
 	}
-	store, ok := a.resolveStore(w, r)
+	store, ok := a.resolveStore(w, r, "list")
 	if !ok {
 		return
 	}
@@ -318,7 +328,7 @@ func (a *API) handleGraph(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) handleResource(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
-	store, ok := a.resolveStore(w, r)
+	store, ok := a.resolveStore(w, r, "get")
 	if !ok {
 		return
 	}

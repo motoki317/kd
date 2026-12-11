@@ -558,3 +558,16 @@ func TestGlobMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyLifetimeEndsOnReplace(t *testing.T) {
+	e := mustEnforcer(t, "")
+	original := e.Lifetime()
+	p, err := Parse([]byte("defaultRoles: []"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Replace(p)
+	if original.Err() == nil || e.Lifetime().Err() != nil {
+		t.Fatal("only requests opened before replacement should be canceled")
+	}
+}

@@ -57,7 +57,7 @@ func (a *API) handleResourceLogStream(w http.ResponseWriter, r *http.Request) {
 	canReadPodLogs := func(podNS string) bool {
 		return a.enforcer.Enforce(id.User, id.Groups, podNS, "logs", "get")
 	}
-	store, ok := a.resolveStore(w, r)
+	store, ok := a.resolveStore(w, r, "logs")
 	if !ok {
 		return
 	}

@@ -73,7 +73,7 @@ refinement). What an agent editing it must keep in mind:
 - **Per-bar totals (proximity):** each bar carries its own `value / capacity` label past its right end
   (`.cap-bar-value`); the header keeps only node identity + pod count.
 - **Cluster-wide by nature.** Draws from a dedicated cluster-wide `capacity` SSE event
-  (`{ nodes: KNode[]; usage }`, ALL nodes + ALL pods tagged with namespace + per-UID usage) built from
+  (`{ nodes: KNode[]; usage }`, policy-visible nodes and pods + per-UID usage) built from
   `store.SnapshotNodesAndPods()`. Only the SELECTED namespace's pods are bright/individual; every other
   namespace folds into a gray `other` `CapAggregate` per bar. Cluster scope → every pod individual.
 - The node's TOTAL usage (NodeMetrics) is a faint `.cap-track-nodeuse` backdrop on the Use bar; its
