@@ -74,6 +74,17 @@ func Load(args []string) (Config, error) {
 		logLevel       string
 		logFormat      string
 	)
+	invalidDurationEnv := make(map[string]error)
+	durationVar := func(p *time.Duration, name, env string, fallback time.Duration, usage string) {
+		if raw, ok := os.LookupEnv(env); ok {
+			if d, err := time.ParseDuration(raw); err != nil {
+				invalidDurationEnv[name] = fmt.Errorf("config: %s: %w", env, err)
+			} else {
+				fallback = d
+			}
+		}
+		fs.DurationVar(p, name, fallback, usage)
+	}
 	fs.BoolVar(&c.Version, "version", false, "print the build version and commit, then exit")
 	fs.StringVar(&c.Addr, "addr", envOr("KD_ADDR", ":9123"), "HTTP listen address")
 	fs.StringVar(&c.UserHeader, "user-header", envOr("KD_USER_HEADER", DefaultUserHeader), "request header carrying the authenticated username")
@@ -82,9 +93,9 @@ func Load(args []string) (Config, error) {
 	fs.StringVar(&trustedProxies, "trusted-proxies", envOr("KD_TRUSTED_PROXIES", ""), "comma-separated CIDRs allowed to assert the identity header (empty = trust all)")
 	fs.StringVar(&c.DevUser, "dev-user", envOr("KD_DEV_USER", ""), "inject a fixed identity and skip header/proxy checks (local dev)")
 	fs.StringVar(&c.PolicyPath, "policy", envOr("KD_POLICY", ""), "path to the policy.yaml authorization file (empty = every authenticated user may read everything)")
-	fs.DurationVar(&c.PolicyReloadInterval, "policy-reload-interval", envDurationOr("KD_POLICY_RELOAD_INTERVAL", 10*time.Second), "how often to poll the policy file for changes")
+	durationVar(&c.PolicyReloadInterval, "policy-reload-interval", "KD_POLICY_RELOAD_INTERVAL", 10*time.Second, "how often to poll the policy file for changes")
 	fs.StringVar(&c.Kubeconfig, "kubeconfig", envOr("KUBECONFIG", ""), "path to kubeconfig (empty = in-cluster, then default)")
-	fs.DurationVar(&c.Resync, "resync", envDurationOr("KD_RESYNC", 10*time.Minute), "informer resync period")
+	durationVar(&c.Resync, "resync", "KD_RESYNC", 10*time.Minute, "informer resync period")
 	fs.StringVar(&skipKinds, "skip-kinds", envOr("KD_SKIP_KINDS", ""), "comma-separated extra resource names to skip from eager informer startup, on top of the built-in defaults ("+strings.Join(store.DefaultSkipKinds, ", ")+")")
 	fs.StringVar(&eagerKinds, "eager-kinds", envOr("KD_EAGER_KINDS", ""), "comma-separated resource names to force-include in eager startup, overriding both --skip-kinds and the built-in defaults")
 	fs.StringVar(&c.PprofAddr, "pprof-addr", envOr("KD_PPROF_ADDR", ""), "if set, serve net/http/pprof on this address for diagnostics (empty = disabled)")
@@ -107,6 +118,16 @@ func Load(args []string) (Config, error) {
 	}
 	if c.LogFormat, err = clilog.ParseFormat(logFormat); err != nil {
 		return Config{}, err
+	}
+	fs.Visit(func(f *flag.Flag) { delete(invalidDurationEnv, f.Name) })
+	var envErr error
+	fs.VisitAll(func(f *flag.Flag) {
+		if envErr == nil {
+			envErr = invalidDurationEnv[f.Name]
+		}
+	})
+	if envErr != nil {
+		return Config{}, envErr
 	}
 	return c, nil
 }
@@ -158,15 +179,6 @@ func parsePrefixes(csv string) ([]netip.Prefix, error) {
 func envOr(key, fallback string) string {
 	if v, ok := os.LookupEnv(key); ok {
 		return v
-	}
-	return fallback
-}
-
-func envDurationOr(key string, fallback time.Duration) time.Duration {
-	if v, ok := os.LookupEnv(key); ok {
-		if d, err := time.ParseDuration(v); err == nil {
-			return d
-		}
 	}
 	return fallback
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 )
@@ -130,19 +131,44 @@ func TestEnvOr(t *testing.T) {
 	}
 }
 
-func TestEnvDurationOr(t *testing.T) {
-	const key = "KD_TEST_ENVDUR"
-	if got := envDurationOr(key, 5*time.Second); got != 5*time.Second {
-		t.Errorf("envDurationOr(unset) = %v, want 5s", got)
+func TestLoadDurationOverridesAreIndependent(t *testing.T) {
+	t.Setenv("KD_POLICY_RELOAD_INTERVAL", "bad")
+	t.Setenv("KD_RESYNC", "bad")
+	for _, tc := range []struct {
+		args []string
+		key  string
+	}{{nil, "KD_POLICY_RELOAD_INTERVAL"}, {[]string{"-policy-reload-interval=5s"}, "KD_RESYNC"}} {
+		if _, err := Load(tc.args); err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("Load(%v): want error for %s, got %v", tc.args, tc.key, err)
+		}
 	}
-	t.Setenv(key, "90s")
-	if got := envDurationOr(key, 5*time.Second); got != 90*time.Second {
-		t.Errorf("envDurationOr(90s) = %v, want 90s", got)
-	}
-	// A malformed duration falls back rather than erroring — a typo must not zero the timeout.
-	t.Setenv(key, "not-a-duration")
-	if got := envDurationOr(key, 5*time.Second); got != 5*time.Second {
-		t.Errorf("envDurationOr(malformed) = %v, want the 5s fallback", got)
+}
+
+func TestLoadDurationEnv(t *testing.T) {
+	for _, tc := range []struct {
+		key, flag string
+		value     func(Config) time.Duration
+	}{
+		{"KD_RESYNC", "-resync", func(c Config) time.Duration { return c.Resync }},
+		{"KD_POLICY_RELOAD_INTERVAL", "-policy-reload-interval", func(c Config) time.Duration { return c.PolicyReloadInterval }},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			t.Setenv(tc.key, "90s")
+			c, err := Load(nil)
+			if err != nil || tc.value(c) != 90*time.Second {
+				t.Fatalf("valid env: duration=%v err=%v", tc.value(c), err)
+			}
+			for _, bad := range []string{"10", ""} {
+				t.Setenv(tc.key, bad)
+				if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), tc.key) {
+					t.Errorf("%s=%q: want error naming the variable, got %v", tc.key, bad, err)
+				}
+			}
+			c, err = Load([]string{tc.flag, "2s"})
+			if err != nil || tc.value(c) != 2*time.Second {
+				t.Errorf("flag override: duration=%v err=%v", tc.value(c), err)
+			}
+		})
 	}
 }
 
