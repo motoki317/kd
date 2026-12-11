@@ -344,9 +344,17 @@ func TestStoreSubscribeReceivesChange(t *testing.T) {
 		t.Fatal("did not receive change signal after pod creation")
 	}
 
+	c.notify()
 	unsubscribe()
-	if _, ok := <-ch; ok {
-		t.Error("channel should be closed after unsubscribe")
+	for {
+		select {
+		case _, open := <-ch:
+			if !open {
+				return
+			}
+		default:
+			t.Fatal("subscriber channel is still open after unsubscribe")
+		}
 	}
 }
 
