@@ -37,16 +37,21 @@ type Discoverer interface {
 }
 
 // FromClient returns a Discoverer backed by a real Kubernetes discovery client.
-func FromClient(d discovery.DiscoveryInterface) Discoverer { return clientDiscoverer{d: d} }
+func FromClient(d discovery.ServerResourcesInterfaceWithContext) Discoverer {
+	return clientDiscoverer{d: d}
+}
 
-type clientDiscoverer struct{ d discovery.DiscoveryInterface }
+type clientDiscoverer struct {
+	d discovery.ServerResourcesInterfaceWithContext
+}
 
-// Discover calls ServerPreferredResources (one preferred version per group, which is what we
-// want — informers should not run twice for v1beta1+v1 of the same kind) and filters to
-// resources that support list+watch and aren't subresources (which carry "/" in Name and are
-// served by their parent informer's writes).
+// Discover uses preferred versions so informers do not watch two versions of the same kind.
 func (c clientDiscoverer) Discover(ctx context.Context) ([]Resource, error) {
-	lists, err := c.d.ServerPreferredResources()
+	lists, err := c.d.ServerPreferredResourcesWithContext(ctx)
+	// Client-go can report cancellation during a group lookup as a partial discovery failure.
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	// Partial discovery is normal on a cluster with broken or stale APIService aggregations
 	// (e.g. a metrics-server that's down). Return what we got rather than failing the whole
 	// startup; the caller logs the per-group errors.

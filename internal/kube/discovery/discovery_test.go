@@ -2,24 +2,31 @@ package discovery
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net/http"
 	"reflect"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/rest/fake"
 )
 
-// stubDiscovery satisfies the only DiscoveryInterface method clientDiscoverer calls. The
-// stock client-go FakeDiscovery returns nil for ServerPreferredResources, which is what
-// kd actually uses (we want preferred versions, not every version).
+// FakeDiscovery does not supply preferred resources.
 type stubDiscovery struct {
-	discovery.DiscoveryInterface
+	discovery.ServerResourcesInterfaceWithContext
 	resources []*metav1.APIResourceList
+	err       error
 }
 
-func (s *stubDiscovery) ServerPreferredResources() ([]*metav1.APIResourceList, error) {
-	return s.resources, nil
+func (s *stubDiscovery) ServerPreferredResourcesWithContext(context.Context) ([]*metav1.APIResourceList, error) {
+	return s.resources, s.err
 }
 
 func TestFromClientFiltersAndSorts(t *testing.T) {
@@ -56,6 +63,17 @@ func TestFromClientFiltersAndSorts(t *testing.T) {
 	}
 }
 
+func TestDiscoverKeepsPartialResults(t *testing.T) {
+	stub := &stubDiscovery{
+		resources: []*metav1.APIResourceList{{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "pods", Verbs: metav1.Verbs{"list", "watch"}}}}},
+		err:       &discovery.ErrGroupDiscoveryFailed{},
+	}
+	got, err := FromClient(stub).Discover(t.Context())
+	if err != nil || len(got) != 1 || got[0].GVR.Resource != "pods" {
+		t.Fatalf("Discover() = %v, %v; want pods despite group failure", got, err)
+	}
+}
+
 func TestStatic(t *testing.T) {
 	res := []Resource{
 		{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}, Kind: "Pod", Namespaced: true},
@@ -85,4 +103,37 @@ func TestIsSubresource(t *testing.T) {
 			t.Errorf("isSubresource(%q) = %v, want %v", name, got, want)
 		}
 	}
+}
+
+func TestDiscoverCancelsInFlightRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		httpClient := fake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/api":
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"versions":["v1"]}`))}, nil
+			case "/apis":
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"groups":[]}`))}, nil
+			case "/api/v1":
+			default:
+				return nil, errors.New("unexpected discovery request: " + req.URL.Path)
+			}
+			cancel()
+			select {
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			case <-time.After(time.Second):
+				t.Error("in-flight discovery request ignored cancellation")
+				return nil, errors.New("request timed out")
+			}
+		})
+		client, err := discovery.NewDiscoveryClientForConfigAndClient(&rest.Config{}, httpClient)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := FromClient(client).Discover(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Discover() error = %v, want context.Canceled", err)
+		}
+	})
 }
