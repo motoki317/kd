@@ -9,6 +9,7 @@
 package rbac
 
 import (
+	"context"
 	"strings"
 	"sync"
 
@@ -110,17 +111,27 @@ type Policy struct {
 // Enforcer evaluates requests against a Policy. It is safe for concurrent use and supports
 // atomic policy replacement for hot reload.
 type Enforcer struct {
-	mu     sync.RWMutex
-	policy *Policy
+	mu       sync.RWMutex
+	policy   *Policy
+	lifetime context.Context
+	cancel   context.CancelFunc
 }
 
 // NewEnforcer wraps a parsed Policy.
-func NewEnforcer(p *Policy) *Enforcer { return &Enforcer{policy: p} }
+func NewEnforcer(p *Policy) *Enforcer {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Enforcer{policy: p, lifetime: ctx, cancel: cancel}
+}
+
+// Lifetime ends when grants change, so open streams reconnect and authorize again.
+func (e *Enforcer) Lifetime() context.Context { e.mu.RLock(); defer e.mu.RUnlock(); return e.lifetime }
 
 // Replace swaps in a new policy atomically (used by the hot-reload watcher).
 func (e *Enforcer) Replace(p *Policy) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.cancel()
+	e.lifetime, e.cancel = context.WithCancel(context.Background())
 	e.policy = p
 }
 

@@ -996,3 +996,36 @@ func contains(s []string, v string) bool {
 	}
 	return false
 }
+
+func TestDashboardScopesCapacityAndNamespaceObjects(t *testing.T) {
+	objs := append([]runtime.Object{}, fixtureObjs...)
+	objs = append(objs, &corev1.Pod{ObjectMeta: meta("secret-ns", "hidden-pod", "hidden-uid"), Status: corev1.PodStatus{Phase: corev1.PodRunning}}, &corev1.Node{ObjectMeta: meta("", "host-a", "host-uid")})
+	srv := newServer(t, `deny:
+  - namespaces: [secret-ns]
+  - clusterScoped: true
+    resources: [nodes]
+`, objs...)
+	g := readSSEEvent[graph.Graph](t, srv, ctxPath+"/namespaces/shop/graph/stream", "alice", "capacity")
+	if len(g.Nodes) != 1 || g.Nodes[0].ID != "pod-uid" {
+		t.Errorf("capacity nodes = %+v, want only permitted pod", g.Nodes)
+	}
+	for _, path := range []string{"/graph", "/resources/Namespace/secret-ns"} {
+		_, body := get(t, srv, ctxPath+"/namespaces/"+api.ClusterScopeNamespace+path, "alice")
+		if strings.Contains(string(body), "secret-ns") {
+			t.Errorf("%s exposed a denied namespace", path)
+		}
+	}
+}
+
+func TestClusterResourceEventsExcludeDeniedNamespaces(t *testing.T) {
+	objs := []runtime.Object{&corev1.Node{ObjectMeta: meta("", "host-a", "host-uid")}}
+	for _, ns := range []string{"team-a", "team-b"} {
+		objs = append(objs, &corev1.Event{ObjectMeta: meta(ns, "host-event", ns), InvolvedObject: corev1.ObjectReference{UID: "host-uid", Kind: "Node", Name: "host-a"}, Reason: ns})
+	}
+	srv := newServer(t, `deny: [{namespaces: [team-b]}]`, objs...)
+	path := ctxPath + "/namespaces/" + api.ClusterScopeNamespace + "/resources/Node/host-a/events"
+	resp, body := get(t, srv, path, "alice")
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "team-a") || strings.Contains(string(body), "team-b") {
+		t.Fatalf("events: %d %s", resp.StatusCode, body)
+	}
+}

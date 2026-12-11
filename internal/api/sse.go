@@ -33,7 +33,7 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	store, ok := a.resolveStore(w, r)
+	store, ok := a.resolveStore(w, r, "list")
 	if !ok {
 		return
 	}
@@ -113,7 +113,7 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	store, ok := a.resolveStore(w, r)
+	store, ok := a.resolveStore(w, r, "list")
 	if !ok {
 		return
 	}
@@ -145,12 +145,7 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 		return full, graph.SummarizeBuilt(full, clusterScope)
 	}
 
-	// buildCapacity assembles the Nodes group-by (capacity view) payload: the WHOLE cluster's
-	// Nodes + Pods (not just this namespace's), each with allocatable/requests/limits/health, plus
-	// live per-UID usage from metrics-server. The capacity view is cluster-wide by nature — a node
-	// hosts pods from every namespace — so it always carries all pods and the client dims those
-	// outside the selected namespace. Usage is built with clusterScope=true so every namespace's
-	// pod metrics resolve. metrics-server absence leaves Usage nil (bars fall back to requests).
+	// Nodes, log sources, and metric UID resolvers must use the same viewer-scoped snapshot.
 	buildCapacity := func() capacityPayload {
 		snap := store.SnapshotNodesAndPods()
 		sourcePods := authorizedLogSourcePods(snap, canReadPodLogs)

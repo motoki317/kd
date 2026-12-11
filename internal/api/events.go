@@ -39,7 +39,7 @@ type eventsResponse struct {
 // resource is enough to see what happened to it.
 func (a *API) handleResourceEvents(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
-	store, ok := a.resolveStore(w, r)
+	store, ok := a.resolveStore(w, r, "get")
 	if !ok {
 		return
 	}
@@ -68,7 +68,7 @@ func (a *API) handleResourceEvents(w http.ResponseWriter, r *http.Request) {
 // drawer holds one connection instead of polling. See docs/ADR/20260527-realtime-transport-sse.md.
 func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
-	store, ok := a.resolveStore(w, r)
+	store, ok := a.resolveStore(w, r, "get")
 	if !ok {
 		return
 	}
@@ -138,7 +138,7 @@ func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) 
 // false when the resource is absent from the graph; err is a non-nil apiserver List failure. Events
 // are NOT in the informer cache (DefaultSkipKinds), so they're listed live; the cluster sentinel
 // lists across all namespaces (a cluster-scoped resource's events have no fixed namespace).
-func resourceEvents(ctx context.Context, store Store, ns, kind, name string) (events []eventEntry, found bool, err error) {
+func resourceEvents(ctx context.Context, store *viewerStore, ns, kind, name string) (events []eventEntry, found bool, err error) {
 	g := graph.Build(store.SnapshotNamespace(ns))
 	rootID := g.NodeID(objectNamespace(ns), kind, name)
 	if rootID == "" {
@@ -162,7 +162,7 @@ func resourceEvents(ctx context.Context, store Store, ns, kind, name string) (ev
 	for i := range list.Items {
 		evs[i] = &list.Items[i]
 	}
-	return eventsFor(evs, uids, kind, name), true, nil
+	return eventsFor(store.visible(evs), uids, kind, name), true, nil
 }
 
 // eventsFor collects the events whose involvedObject is in the uid set (the resource and its
