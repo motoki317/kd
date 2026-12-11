@@ -89,3 +89,34 @@ func TestServerRouting(t *testing.T) {
 		}
 	})
 }
+
+func TestSPACacheControl(t *testing.T) {
+	fsys := fstest.MapFS{
+		"asset-manifest.json":        {Data: []byte(`{"index.html":{"file":"assets/app-Ab_0-Z12.js","css":["assets/app-12345678.css"],"assets":["assets/font-AbC12345.woff2"]}}`)},
+		"index.html":                 {Data: []byte("INDEX")},
+		"assets/app-Ab_0-Z12.js":     {},
+		"assets/app-12345678.css":    {},
+		"assets/font-AbC12345.woff2": {},
+		"assets/public-Ab_0-Z12.js":  {},
+		"favicon.svg":                {},
+	}
+	h := spaHandler(fsys)
+	const immutable = "public, max-age=31536000, immutable"
+	for path, want := range map[string]string{
+		"/assets/app-Ab_0-Z12.js":     immutable,
+		"/assets/app-12345678.css":    immutable,
+		"/assets/font-AbC12345.woff2": immutable,
+		"/assets/public-Ab_0-Z12.js":  "",
+		"/favicon.svg":                "",
+		"/":                           "no-cache",
+		"/contexts/x":                 "no-cache",
+	} {
+		t.Run(path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if got := rec.Result().Header.Get("Cache-Control"); rec.Code != http.StatusOK || got != want {
+				t.Errorf("status=%d Cache-Control=%q, want 200 %q", rec.Code, got, want)
+			}
+		})
+	}
+}
