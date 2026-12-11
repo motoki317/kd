@@ -13,7 +13,7 @@ export interface SegBounds {
 }
 // PodShare is one replica's usage total plus its own summed request/limit — the by-pod segment carries
 // its bound so hiding the replica drops it from the ceiling too.
-export interface PodShare extends ContainerUsage, SegBounds {}
+interface PodShare extends ContainerUsage, SegBounds {}
 
 export interface WorkloadUsage {
   usage: ResourceUsage

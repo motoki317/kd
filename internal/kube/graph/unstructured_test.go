@@ -75,10 +75,6 @@ func TestPersistentVolumeUnstructuredRoundTrip(t *testing.T) {
 	}
 }
 
-// AsTyped / AsTypedSlice are the exported entry points used by the events/log handlers that walk
-// a snapshot directly (not through Build). Pin their contract head-on: a known unstructured kind
-// converts to its typed struct, an already-typed object and an unknown CR both pass through by
-// identity, nil maps to nil, and the input slice is never mutated.
 func TestAsTypedSlice(t *testing.T) {
 	podU := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Pod",

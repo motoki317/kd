@@ -71,12 +71,10 @@ func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) 
 	if _, ok := a.authorizeKind(w, r, store, ns, kind, "get"); !ok {
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+	flusher := prepareSSE(w)
+	if flusher == nil {
 		return
 	}
-	setSSEHeaders(w)
 
 	// Push the current list only when it differs from the last sent one. A resource absent from the
 	// graph (deleted mid-stream, or a connect-time race) pushes an empty list rather than erroring:

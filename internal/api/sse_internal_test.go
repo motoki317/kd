@@ -64,7 +64,6 @@ func TestGraphStreamMetricsTimeoutKeepsEventsFlowing(t *testing.T) {
 	}
 	reg := registry.NewInCluster(
 		registry.Clients{Typed: typed, Dynamic: dyn, Metrics: metricsClient},
-		0,
 		store.Options{Discoverer: discovery.Static(resources)},
 	)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -211,7 +210,7 @@ func TestFollowLogStreamPicksUpNewPods(t *testing.T) {
 		{GVR: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, Kind: "ReplicaSet", Namespaced: true},
 	}
 	opts := store.Options{Discoverer: discovery.Static(resources)}
-	reg := registry.NewInCluster(registry.Clients{Typed: client, Dynamic: dyn}, 0, opts)
+	reg := registry.NewInCluster(registry.Clients{Typed: client, Dynamic: dyn}, opts)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := reg.Prewarm(ctx, registry.InClusterContext); err != nil {

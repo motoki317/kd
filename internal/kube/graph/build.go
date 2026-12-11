@@ -48,10 +48,7 @@ func buildGraph(objs, sourcePods []runtime.Object, keepCompletedPods bool) *Grap
 	// Graph Nodes and Edges must marshal as `[]`, never `null`: a null once threw inside the client's
 	// SSE listener and silently killed it. Initialize Nodes here; buildEdges reassigns Edges below.
 	g := &Graph{Nodes: []Node{}}
-	objs = slices.Clone(objs)
-	for i, o := range objs {
-		objs[i] = toTyped(o)
-	}
+	objs = AsTypedSlice(objs)
 	loggable := loggableUIDs(objs, sourcePods)
 	objs = slices.DeleteFunc(objs, func(o runtime.Object) bool { return excludedFromBuild(o, keepCompletedPods) })
 	for _, obj := range objs {

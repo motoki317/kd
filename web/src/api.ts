@@ -11,9 +11,9 @@ const base = '/api/v1'
 // is currently rendering.
 const ctxBase = (ctx: string) => `${base}/contexts/${encodeURIComponent(ctx)}`
 
-export type ContextStatus = 'pending' | 'syncing' | 'ready' | 'error'
+type ContextStatus = 'pending' | 'syncing' | 'ready' | 'error'
 
-export interface ContextInfo {
+interface ContextInfo {
   name: string
   status: ContextStatus
   error?: string

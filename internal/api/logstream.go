@@ -1,10 +1,5 @@
 package api
 
-// Log streaming: the `log` SSE endpoint that tails a resource's logs — a single pod's, or the merged
-// logs of every descendant pod of a workload. Split from sse.go (which owns the graph stream) so the
-// two SSE endpoints read as separate files; they share only the writeSSE / setSSEHeaders helpers and
-// the API/Store types in this package.
-
 import (
 	"bufio"
 	"context"
@@ -64,9 +59,8 @@ func (a *API) handleResourceLogStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+	flusher := prepareSSE(w)
+	if flusher == nil {
 		return
 	}
 
@@ -79,7 +73,6 @@ func (a *API) handleResourceLogStream(w http.ResponseWriter, r *http.Request) {
 	follow := !previous && r.URL.Query().Get("follow") != "false"
 	timestamps := r.URL.Query().Get("timestamps") == "true"
 
-	setSSEHeaders(w)
 	flusher.Flush() // commit 200 + headers even before the first line (or when there are no pods)
 
 	// This loop is the only writer to w; pod streamers fan into the shared channel.

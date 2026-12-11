@@ -4,6 +4,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/cache"
+
+	"github.com/motoki317/kd/internal/kube"
 )
 
 // Snapshot building: turn the live informer caches into a flat []runtime.Object for the graph
@@ -24,15 +26,24 @@ func (c *Cache) listResources() []Resource {
 	return out
 }
 
+func appendObjects(out []runtime.Object, objects []any) []runtime.Object {
+	for _, obj := range objects {
+		if o, ok := obj.(runtime.Object); ok {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 // SnapshotNamespace returns every cached object in the given namespace, plus the
 // cluster-scoped objects associated with it: those a namespaced object references (one hop via
 // ownerReferences or a spec-field reference) and the ClusterRoleBindings that grant a ClusterRole
 // to a ServiceAccount in this namespace. See ride-along policy in
 // docs/ADR/20260528-dynamic-informers-and-cluster-scope.md.
 //
-// For the cluster sentinel (ClusterScope) returns every cluster-scoped object.
+// For the cluster sentinel (kube.ClusterScope) returns every cluster-scoped object.
 func (c *Cache) SnapshotNamespace(namespace string) []runtime.Object {
-	if namespace == ClusterScope {
+	if namespace == kube.ClusterScope {
 		return c.SnapshotCluster()
 	}
 	resources := c.listResources()
@@ -46,11 +57,7 @@ func (c *Cache) SnapshotNamespace(namespace string) []runtime.Object {
 		if err != nil {
 			continue
 		}
-		for _, obj := range objs {
-			if o, ok := obj.(runtime.Object); ok {
-				out = append(out, o)
-			}
-		}
+		out = appendObjects(out, objs)
 	}
 	out = appendRideAlong(out, resources)
 	return out
@@ -63,11 +70,7 @@ func (c *Cache) SnapshotCluster() []runtime.Object {
 		if r.Namespaced {
 			continue
 		}
-		for _, obj := range r.Informer.GetIndexer().List() {
-			if o, ok := obj.(runtime.Object); ok {
-				out = append(out, o)
-			}
-		}
+		out = appendObjects(out, r.Informer.GetIndexer().List())
 	}
 	return out
 }
@@ -89,11 +92,7 @@ func (c *Cache) SnapshotNodesAndPods() []runtime.Object {
 		if !ok {
 			return
 		}
-		for _, obj := range r.Informer.GetIndexer().List() {
-			if o, ok := obj.(runtime.Object); ok {
-				out = append(out, o)
-			}
-		}
+		out = appendObjects(out, r.Informer.GetIndexer().List())
 	}
 	add(nodes, hasNodes)
 	add(pods, hasPods)

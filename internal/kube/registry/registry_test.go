@@ -43,7 +43,7 @@ func nsObj(name string) *unstructured.Unstructured {
 }
 
 func TestInClusterServesSingleContext(t *testing.T) {
-	r := registry.NewInCluster(fakeClients(nsObj("shop")), 0, store.Options{})
+	r := registry.NewInCluster(fakeClients(nsObj("shop")), store.Options{})
 
 	if r.Enabled() {
 		t.Error("Enabled() = true, want false in in-cluster mode (UI switcher hidden)")
@@ -81,7 +81,7 @@ func TestInClusterServesSingleContext(t *testing.T) {
 func TestConcurrentGetBuildsOnce(t *testing.T) {
 	var builds int32
 	clients := fakeClients()
-	r := registry.NewWithBuilder("alpha", []string{"alpha"}, 0, store.Options{}, func(name string) (registry.Clients, error) {
+	r := registry.NewWithBuilder("alpha", []string{"alpha"}, store.Options{}, func(name string) (registry.Clients, error) {
 		atomic.AddInt32(&builds, 1)
 		return clients, nil
 	})
@@ -105,7 +105,7 @@ func TestConcurrentGetBuildsOnce(t *testing.T) {
 }
 
 func TestGetUnknownContext(t *testing.T) {
-	loader := registry.NewWithBuilder("alpha", []string{"alpha", "beta"}, 0, store.Options{}, func(string) (registry.Clients, error) {
+	loader := registry.NewWithBuilder("alpha", []string{"alpha", "beta"}, store.Options{}, func(string) (registry.Clients, error) {
 		return fakeClients(), nil
 	})
 	if _, err := loader.Get(context.Background(), "gamma"); !errors.Is(err, registry.ErrUnknownContext) {
@@ -115,7 +115,7 @@ func TestGetUnknownContext(t *testing.T) {
 
 func TestBuildErrorSurfacesInList(t *testing.T) {
 	want := errors.New("boom")
-	r := registry.NewWithBuilder("alpha", []string{"alpha"}, 0, store.Options{}, func(string) (registry.Clients, error) {
+	r := registry.NewWithBuilder("alpha", []string{"alpha"}, store.Options{}, func(string) (registry.Clients, error) {
 		return registry.Clients{}, want
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

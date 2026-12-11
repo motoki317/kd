@@ -37,12 +37,10 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+	flusher := prepareSSE(w)
+	if flusher == nil {
 		return
 	}
-	setSSEHeaders(w)
 
 	changes, unsubscribe := store.Subscribe()
 	defer unsubscribe()
@@ -119,12 +117,10 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+	flusher := prepareSSE(w)
+	if flusher == nil {
 		return
 	}
-	setSSEHeaders(w)
 
 	changes, unsubscribe := store.Subscribe()
 	defer unsubscribe()
@@ -169,7 +165,7 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 		if mc := store.MetricsClient(); mc != nil {
 			resolvePod, resolveNode := uidResolvers(snap)
 			ctx, cancel := context.WithTimeout(r.Context(), a.usageTimeout)
-			u, err := graph.BuildUsage(ctx, mc, "", true, resolvePod, resolveNode)
+			u, err := graph.BuildUsage(ctx, mc, resolvePod, resolveNode)
 			cancel()
 			if err == nil {
 				usage = u
@@ -352,13 +348,19 @@ type capacityPayload struct {
 	Usage *graph.Usage `json:"usage,omitempty"`
 }
 
-func setSSEHeaders(w http.ResponseWriter) {
+func prepareSSE(w http.ResponseWriter) http.Flusher {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return nil
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("Connection", "keep-alive")
 	// Disable proxy buffering so events are delivered promptly through nginx/traefik.
 	h.Set("X-Accel-Buffering", "no")
+	return flusher
 }
 
 // writeSSE emits one event; it reports success so the caller can stop on a broken connection.
