@@ -7,7 +7,9 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"log/slog"
@@ -163,7 +165,7 @@ type drainMark struct {
 // Matching texts rather than counting lines keeps a new line that happens to share the timestamp.
 type logResume struct {
 	stamp time.Time
-	lines map[string]int
+	lines map[[sha256.Size]byte]int
 }
 
 // pruneLogResumes drops the records of pods the follow no longer resolves, so a long workload follow
@@ -399,28 +401,58 @@ func streamContainerLogs(ctx context.Context, client kubernetes.Interface, pod *
 // and its end-of-stream reporting are testable over a plain io.Reader.
 func scanLogStream(ctx context.Context, rc io.Reader, pod *corev1.Pod, container string, timestamps bool, resume *logResume, out chan<- logLine) (cleanEOF bool) {
 	var previous time.Time
-	var remaining map[string]int
+	var remaining map[[sha256.Size]byte]int
 	if resume != nil {
 		previous = resume.stamp
 		remaining = maps.Clone(resume.lines)
 	}
+	const maxLogLine = 1 << 20
 	scanner := bufio.NewScanner(rc)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner.Buffer(make([]byte, 64<<10), maxLogLine+2)
+	var more bool
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		// Leave room for CRLF so a delimiter at the display limit isn't mistaken for content.
+		more = len(data) == maxLogLine+2 && bytes.IndexByte(data, '\n') < 0
+		if more {
+			return maxLogLine, data[:maxLogLine], nil
+		}
+		return bufio.ScanLines(data, atEOF)
+	})
 	for scanner.Scan() {
-		ll := logLine{Pod: pod.Name, Container: container, Line: scanner.Text()}
+		raw := scanner.Text()
+		ll := logLine{Pod: pod.Name, Container: container, Line: raw}
 		var stamp time.Time
 		if timestamps || resume != nil {
-			// kubelet prepends "<RFC3339Nano> " to each line; split it into its own field so the
-			// client can render it dimmed (and the raw line stays clean for copy).
-			ll.Time, ll.Line, stamp = splitLogTimestamp(ll.Line)
+			ll.Time, ll.Line, stamp = splitLogTimestamp(raw)
 		}
 		stamped := ll.Time != ""
+		var key [sha256.Size]byte
+		bodyOffset := len(raw) - len(ll.Line)
+		digest := sha256.New()
+		if resume != nil && stamped {
+			digest.Write(scanner.Bytes()[bodyOffset:])
+		}
+		if more || len(raw) > maxLogLine {
+			ll.Line = strings.ToValidUTF8(ll.Line[:max(0, maxLogLine-bodyOffset)], "") + " [truncated]"
+		}
+		// Replays at the same timestamp may differ only in the discarded suffix.
+		for more && scanner.Scan() {
+			if ctx.Err() != nil {
+				return false
+			}
+			if resume != nil && stamped {
+				digest.Write(scanner.Bytes())
+			}
+		}
+		if resume != nil && stamped {
+			digest.Sum(key[:0])
+		}
 		if remaining != nil && stamped {
 			if stamp.Before(previous) {
 				continue
 			}
-			if stamp.Equal(previous) && remaining[ll.Line] > 0 {
-				remaining[ll.Line]--
+			if stamp.Equal(previous) && remaining[key] > 0 {
+				remaining[key]--
 				continue
 			}
 		}
@@ -433,23 +465,19 @@ func scanLogStream(ctx context.Context, rc io.Reader, pod *corev1.Pod, container
 				if resume.lines == nil || stamp.After(resume.stamp) {
 					resume.stamp = stamp
 					if resume.lines == nil {
-						resume.lines = make(map[string]int)
+						resume.lines = make(map[[sha256.Size]byte]int)
 					}
 					clear(resume.lines)
 				}
 				if stamp.Equal(resume.stamp) {
-					resume.lines[ll.Line]++
+					resume.lines[key]++
 				}
 			}
 		case <-ctx.Done():
 			return false
 		}
 	}
-	// Closing the log viewer cancels ctx, which propagates to the underlying body read and surfaces
-	// here as context.Canceled (sometimes wrapped) — that's the normal teardown path on every open
-	// stream, not an anomaly, so it must stay quiet (else a routine close logs one WARN per tailed
-	// pod/container). Warn only on a genuine abnormal end, e.g. a line over the 1MB token cap ending
-	// the scan with bufio.ErrTooLong, so a truncated stream stays diagnosable.
+	// Closing the viewer cancels the body read; only transport failures warrant a warning.
 	err := scanner.Err()
 	if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 		slog.Warn("log stream ended early", "namespace", pod.Namespace, "pod", pod.Name, "container", container, "err", err)
