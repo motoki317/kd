@@ -281,8 +281,6 @@
   font-size: var(--fs-meta);
   color: var(--text-dim);
 }
-/* Live CPU/memory usage gauges for a Pod (cycle: pod metrics). One row per resource: a fixed-width
-   label, the bar, and a right-aligned value — aligned columns so CPU and Mem read as a small table. */
 .pod-metrics {
   display: flex;
   flex-direction: column;

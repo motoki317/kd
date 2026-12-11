@@ -79,11 +79,7 @@
 .ctx-switcher:hover {
   border-color: var(--border-strong);
 }
-/* Phone-width topbar: the row's intrinsic widths total ~480px, pushing the conn pill (the
-   offline-retry control!) and the theme/help buttons off a 375px screen. Tighten gaps, drop the
-   decorative brand text (the glyph + title keep the reset affordance), and let the switcher and
-   crumb truncate — the right-side utilities must always stay reachable.
-   NARROW_SCREEN_QUERY: keep this query in sync with the constant in App.tsx. */
+/* Keep the connection and help controls reachable even when the context name is long. */
 @media (max-width: 640px) {
   .topbar {
     gap: 8px;

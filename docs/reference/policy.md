@@ -4,6 +4,8 @@ kd decides what a signed-in user can see. Kubernetes RBAC decides what kd itself
 
 kd combines the caller's default, user, and group roles. A request needs a matching allow. Any matching deny wins, including a deny from a different role. kd rejects an invalid policy at startup. On reload it logs the error and keeps the last valid policy.
 
+**Deployment limit:** The Nodes capacity view uses cluster-wide data. Do not rely on a namespace policy to isolate tenants who share a kd instance.
+
 ## defaultRoles
 
 List of roles assigned to every authenticated user. Defaults to `viewer` when omitted. Set `defaultRoles: []` explicitly for access by assignment only. Omitting the key does **not** lock down access.

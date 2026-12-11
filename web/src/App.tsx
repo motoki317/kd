@@ -97,12 +97,7 @@ export default function App() {
   // Topology search lives here (not in Topology) so it resets on namespace/view change.
   const [search, setSearch] = createSignal('')
   const [showHelp, setShowHelp] = createSignal(false)
-  // Collapsible sidebar: operators with wide ownership graphs sometimes want every
-  // pixel for the canvas. Toggled from the topbar; state persists in localStorage so a
-  // reload doesn't surprise them with the sidebar re-appearing. Default expanded — except on a
-  // phone-width screen with no stored pref, where the 220px sidebar would leave a sliver of
-  // canvas: there it starts hidden and overlays the topology when opened (see the
-  // NARROW_SCREEN_QUERY media blocks in index.css; constants in screen.ts).
+  // Without a saved preference, leave the phone canvas unobstructed.
   const [sidebarHidden, setSidebarHidden] = createSignal(
     (readRawPref('kd:sidebarHidden') ?? (isNarrowScreen() ? '1' : '0')) === '1',
   )

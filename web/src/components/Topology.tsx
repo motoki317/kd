@@ -871,14 +871,8 @@ export default function Topology(props: Props) {
         // it stays viewable, with as much of the surrounding subtree in view as the floor allows.
         const sel = inSet.find((n) => n.id === id)
         const focus = sel ? { x: sel.x, y: sel.y } : undefined
-        // Run the fit only once the canvas is at its post-drawer width (see pendingSelFit). If the
-        // drawer is ALREADY open (a re-selection: the SVG is narrower than its .main column), the
-        // width is settled — fit on the next frame. Otherwise the drawer is opening; the SVG
-        // ResizeObserver fires when it shrinks and runs the fit then, framing the visible canvas.
+        // The drawer changes the canvas width. A first selection fits after resize; a re-selection can fit now.
         pendingSelFit = { inSet, focus }
-        // Try to fit next frame: if the drawer is already open (re-selection) the canvas is already
-        // shrunk and runSelFit fits immediately; on a first selection the canvas is still full width,
-        // so runSelFit bails and the SVG ResizeObserver re-invokes it once the drawer's shrink lands.
         cancelAnimationFrame(selFitFrame)
         selFitFrame = requestAnimationFrame(runSelFit)
       },
@@ -886,29 +880,7 @@ export default function Topology(props: Props) {
     ),
   )
 
-  // Auto-fit to the lit subset when a DISCRETE filter (health legend / kind chips) toggles, so a
-  // triage action — "show me what's Degraded" — frames the matches instead of leaving the operator
-  // staring at faded healthy cards while the few matches sit off-screen ("11 of 336" with nothing
-  // visible). The manual Fit already frames the lit subset; this just does it on the
-  // toggle so the operator doesn't have to also reach for Fit. Deliberately scoped:
-  //   - Search is excluded — it is incremental per-keystroke, so fitting on every character would
-  //     make the viewport jump around while typing; the manual Fit covers it.
-  //   - A selection owns the viewport (its own fit effect), so skip while one is active.
-  //   - CLEARING a filter does not re-fit — leave the operator where they are (Fit/'f' reframe on
-  //     demand), mirroring the deselect branch that preserves pan/zoom.
-  //   - READABILITY GUARD: only fit-ALL when the matches cluster tightly enough to frame at a legible
-  //     scale (≥ MIN_FIT_SCALE). When matches are SCATTERED across a tall layout (e.g. 55 degraded
-  //     resources spread down a 340-resource namespace), their bounding box spans the whole canvas,
-  //     so fitting it zooms to an unreadable speck (~0.04×) — strictly worse than not moving. But
-  //     LEAVING the view put is its own dead end: the matches sit off-screen behind faded healthy
-  //     cards, and the Enter-cycle / clickable-count affordance that would reach them is search-only
-  //     (absent under a health/kind filter) — so a "show me what's Degraded" triage in a big namespace
-  //     stranded the operator staring at greyed-out healthy resources (found live on team-a). So
-  //     instead of bailing, we frame the SINGLE most-troubled match (severity-ordered) at a legible
-  //     scale: a triage filter then ALWAYS lands the operator on a real result — the worst one — from
-  //     which they can drill in or pan to the rest. (The manual Fit still frames all, speck or not.)
-  // This does not weaken the "preserve pan/zoom on churn" rule: it keys on the filter signature, not
-  // node count, so an SSE add/remove or a collapse expand never triggers it.
+  // Fit on a deliberate filter change, not on keystrokes or stream updates that interrupt navigation.
   const filterKey = () =>
     `${props.healthFilter ?? ''}|${[...(props.kindFilter ?? [])].sort().join(',')}`
   createEffect(
@@ -921,8 +893,7 @@ export default function Topology(props: Props) {
       if (lit.length === 0) return // filter matched nothing laid out — don't fly to an empty box
       const target = fitLit(lit)
       if (target.scale < MIN_FIT_SCALE) {
-        // Scattered: framing all of them is a speck. Fall back to the single worst match so the
-        // operator lands on a real result instead of faded healthy cards (see the guard comment).
+        // Scattered matches cannot all fit legibly; land on the worst one instead.
         const litIds = new Set(lit.map((n) => n.id))
         const worst = orderedForNav(props.nodes.filter((n) => litIds.has(n.id)))[0]
         const ln = worst && lit.find((n) => n.id === worst.id)

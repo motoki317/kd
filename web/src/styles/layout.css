@@ -47,18 +47,12 @@ body.resizing-col {
   cursor: col-resize;
   user-select: none;
 }
-/* Phone-width: side-by-side would leave the topology a ~155px sliver, so an OPEN sidebar overlays
-   the canvas instead of squeezing it (App also seeds the sidebar hidden at this width when no pref
-   is stored). The shadow marks it as a layer over the graph, not a column beside it. z-index sits
-   above the canvas/drawer chrome (≤25) and below full-screen overlays like the help panel (60).
-   NARROW_SCREEN_QUERY: keep this query in sync with the constant in App.tsx. */
+/* An overlay leaves the canvas usable when there is no room for a second column. */
 @media (max-width: 640px) {
   .body {
     position: relative;
   }
-  /* The sidebar overlays the canvas here, so there's no shared edge to drag — and the absolute
-     overlay ignores the resizer's flow width anyway. Hide it to avoid a dead handle on the canvas.
-     The drawer goes full-width too, so its left-edge handle would land mid-content — hide it as well. */
+  /* Overlays have no shared edge to drag. */
   .sidebar-resizer,
   .drawer-resizer {
     display: none;
@@ -71,11 +65,7 @@ body.resizing-col {
     z-index: 40;
     box-shadow: 4px 0 18px rgba(0, 0, 0, 0.18);
   }
-  /* The drawer overlays the canvas full-width too: side-by-side left the topology toolbar's
-     absolutely-positioned chips overflowing their ~110px column straight across the drawer text
-     (chips can't shrink below content width and nothing clips them). Full-width also beats the
-     263px reading column. Below the sidebar (z 40): the namespace list was opened deliberately,
-     and picking a namespace dismisses it while clearing the selection anyway. */
+  /* The sidebar sits above the drawer so an open namespace picker stays usable. */
   .main {
     position: relative;
   }

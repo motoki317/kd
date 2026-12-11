@@ -16,18 +16,10 @@ import (
 	"github.com/motoki317/kd/internal/kube/graph"
 )
 
-// namespacesRefreshInterval bounds how often the namespaces stream re-summarizes the cluster. Unlike
-// the graph stream — which rebuilds ONE namespace per change and can afford a 300ms debounce — this
-// rolls up EVERY visible namespace, so recomputing on each store change would turn constant lease
-// churn (leases renew every few seconds in every cluster) into a full-cluster re-summarization several
-// times a second. Recompute on this coarse cadence instead, gated by whether anything changed, so CPU
-// matches the old 15s client poll while only diffs reach the wire. The OPEN namespace stays instantly
-// fresh via the graph stream's `summary` event; this feed keeps the OTHER namespaces coarsely current.
+// Sidebar health spans every visible namespace. Throttle that rollup independently of the
+// open namespace, whose graph stream carries its own summary.
 const namespacesRefreshInterval = 15 * time.Second
 
-// handleNamespacesStream streams the sidebar's per-namespace health: a `namespaces` event with the
-// full list on connect, then again whenever the rolled-up health changes. Replaces the client's 15s
-// /namespaces poll. See docs/ADR/20260527-realtime-transport-sse.md.
 func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 	id, ok := a.requireIdentity(w, r)
 	if !ok {
@@ -231,14 +223,8 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 				flusher.Flush()
 			}
 			prev, prevSummary = next, nextSummary
-			// Re-send the capacity payload only when THIS namespace's graph actually changed (pods
-			// added/removed). The store's change signal is cluster-wide and fires on unrelated churn —
-			// notably Lease heartbeats, which renew every few seconds in EVERY cluster — so the old
-			// unconditional re-send pushed the ~40KB cluster-wide capacity payload on every debounce
-			// tick. On an idle namespace that flooded the stream (hundreds of KB/s of redundant data)
-			// and could swamp the client before it rendered. Cross-namespace pod changes that don't
-			// touch this graph still refresh on the 15s usageTick below (metrics sample at ~that rate
-			// anyway), so the Nodes view stays current without the flood.
+			// Unrelated cache churn must not resend the cluster-wide payload on every debounce tick.
+			// The usage timer picks up changes outside this namespace.
 			if graphChanged {
 				if !writeSSE(w, "capacity", buildCapacity()) {
 					return
@@ -368,13 +354,8 @@ func writeSSE(w http.ResponseWriter, event string, data any) bool {
 	return err == nil
 }
 
-// writeHeartbeat emits a `ping` event to hold an idle stream open through proxies AND to give the
-// client a liveness signal it can act on: an SSE COMMENT (`: heartbeat`) keeps the connection warm
-// but EventSource never surfaces it to JS, so a client can't tell a quiet-but-alive stream from one a
-// proxy has silently half-closed (which fires no `error`). A dispatched event can. The `data: {}` is
-// required — the SSE spec dispatches an event only when its data buffer is non-empty, so a bare
-// `event: ping` would be parsed and silently dropped. Like writeSSE it reports success so the caller
-// can stop on a broken connection. The caller flushes.
+// EventSource hides SSE comments from JavaScript. A ping with non-empty data both keeps
+// proxies connected and lets the dashboard distinguish idle streams from stalled ones.
 func writeHeartbeat(w http.ResponseWriter) bool {
 	return writeSSE(w, "ping", struct{}{})
 }

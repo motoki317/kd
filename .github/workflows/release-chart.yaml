@@ -1,6 +1,3 @@
-# Chart release: pushing a chart-vX.Y.Z tag publishes the Helm chart as an OCI artifact
-# at ghcr.io/motoki317/charts/kd. Independent of app releases (vX.Y.Z → release.yaml);
-# bump Chart.yaml `version` (and `appVersion` when pinning a new kd image) before tagging.
 name: Release chart
 
 on:

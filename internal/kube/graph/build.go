@@ -45,8 +45,6 @@ func loggableFloor(kind string) bool {
 }
 
 func buildGraph(objs, sourcePods []runtime.Object, keepCompletedPods bool) *Graph {
-	// Graph Nodes and Edges must marshal as `[]`, never `null`: a null once threw inside the client's
-	// SSE listener and silently killed it. Initialize Nodes here; buildEdges reassigns Edges below.
 	g := &Graph{Nodes: []Node{}}
 	objs = AsTypedSlice(objs)
 	loggable := loggableUIDs(objs, sourcePods)

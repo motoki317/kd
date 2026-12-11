@@ -49,16 +49,13 @@ jobs:
       - name: Web tests
         run: npm test
         working-directory: web
-      # Hand the built client to the embed job so the embed_web compile gate
-      # doesn't repeat the npm work.
+      # Compile the embed target against the same assets that passed the client build.
       - uses: actions/upload-artifact@v7
         with:
           name: webdist
           path: internal/server/webdist
           retention-days: 1
 
-  # The embed_web-tagged source is excluded from the plain go build above; compile it
-  # against the real client output so the release path can't rot unnoticed.
   embed:
     runs-on: ubuntu-latest
     needs: web

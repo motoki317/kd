@@ -342,9 +342,6 @@ func TestBuildIsDeterministic(t *testing.T) {
 	}
 }
 
-// A graph with no edges (a namespace of standalone resources, or an empty build) must marshal its
-// edges/nodes as `[]`, never JSON `null` — the client's snapshot reducer iterates them, and a `null`
-// hung such namespaces forever on "connecting…".
 func TestBuildSlicesNeverNil(t *testing.T) {
 	g := Build(nil)
 	if g.Nodes == nil || g.Edges == nil {

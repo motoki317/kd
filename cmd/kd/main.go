@@ -42,12 +42,8 @@ func main() {
 }
 
 func run() error {
-	// kd is a read-mostly informer-cache server whose heap is dominated by a long-lived working
-	// set, so the default GOGC=100 (collect when the heap doubles) leaves ~2x the live set
-	// committed as headroom kd never uses. A tighter target trades a little GC CPU — kd idles near
-	// zero — for a materially smaller resident set: measured ~12% lower peak RSS on a medium
-	// cluster. An operator who sets GOGC explicitly keeps full control; the runtime already applied
-	// their value, so we only install kd's default when the env is absent.
+	// The informer cache is long-lived: a smaller GC target saved about 12% peak RSS on a medium cluster.
+	// Respect GOGC when the operator has chosen a different CPU/memory trade-off.
 	if _, ok := os.LookupEnv("GOGC"); !ok {
 		debug.SetGCPercent(50)
 	}
@@ -140,24 +136,12 @@ func run() error {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	// Both auto- and explicit -dev-user collapse to the same fact for an operator: auth is off and
-	// this is a local run. Kept at INFO (not WARN) and jargon-free so a normal local startup reads
-	// as calm status, not something demanding action — auto dev mode is already gated to non-cluster,
-	// no-proxy-auth hosts (see EffectiveDevUser), so the alarming wording was misplaced there.
 	if devUser != "" {
 		slog.Info("running in local mode, authentication disabled", "user", devUser)
 	}
 	console.Ready(ln.Addr().String(), time.Since(started))
 
-	// Warm the default context's cache in the background instead of blocking the banner on it.
-	// The build's only foreground cost used to be discovery (ServerPreferredResources), which
-	// takes no context and runs against a Timeout-less client, so a momentarily-slow apiserver
-	// discovery endpoint stalled startup for seconds — the "stuck on launch" an operator hit
-	// intermittently. Decoupling makes kd reachable in well under the time a human takes to reach
-	// the browser; the cache fills in concurrently and the first request shares this in-flight
-	// build via the registry's single-flight. A genuinely unreachable cluster now surfaces in the
-	// UI (the context's error status) and the result log rather than as a terminal hang — the local
-	// fail-fast paths an operator can act on (bad kubeconfig, port in use) already ran above.
+	// Discovery can stall on a slow API server. The first request shares this background build.
 	slog.Info("connecting to cluster", "context", reg.Default())
 	go func() {
 		connStart := time.Now()
