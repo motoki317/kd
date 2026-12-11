@@ -120,8 +120,21 @@ describe('resolveSelectionOnSnapshot', () => {
 })
 
 describe('matchSel', () => {
+  it('refuses ambiguous legacy links and restores qualified links', () => {
+    const a = { kind: 'Widget', name: 'sample', apiVersion: 'team.example/v1', id: 'a' } as KNode
+    const b = { ...a, apiVersion: 'other.example/v2', id: 'b' }
+    expect(resolveSelectionOnSnapshot([a, b], null, 'Widget/sample').id).toBeNull()
+    expect(resolveSelectionOnSnapshot([a, b], null, 'Widget.other.example/sample').id).toBe('b')
+  })
   const podA: KNode = { id: 'a', kind: 'Pod', name: 'redis', namespace: 'team-a', health: 'Healthy' }
   const podB: KNode = { id: 'b', kind: 'Pod', name: 'redis', namespace: 'team-b', health: 'Healthy' }
+
+  it('does not consume a two-part link from another namespace in capacity', () => {
+    const a = { ...podA, apiVersion: 'v1' }
+    const b = { ...podB, apiVersion: 'v1' }
+    expect(resolveSelectionOnSnapshot([b], null, 'Pod./redis', 'team-a').consumedPending).toBe(false)
+    expect(resolveSelectionOnSnapshot([b, a], null, 'Pod./redis', 'team-a').id).toBe('a')
+  })
 
   it('matches the back-compatible two-part Kind/name form', () => {
     expect(matchSel(podA, 'Pod/redis')).toBe(true)

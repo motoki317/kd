@@ -16,7 +16,7 @@ func TestEventsForResource(t *testing.T) {
 	ev := func(reason string, t string, secsAgo int, uid, kind, name string) *corev1.Event {
 		return &corev1.Event{
 			ObjectMeta:     metav1.ObjectMeta{Name: reason, Namespace: "shop"},
-			InvolvedObject: corev1.ObjectReference{Kind: kind, Name: name, UID: types.UID(uid)},
+			InvolvedObject: corev1.ObjectReference{APIVersion: "v1", Kind: kind, Name: name, UID: types.UID(uid)},
 			Reason:         reason,
 			Type:           t,
 			Message:        reason + " happened",

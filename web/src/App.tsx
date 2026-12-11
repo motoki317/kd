@@ -3,7 +3,7 @@ import { createStore } from 'solid-js/store'
 import { CLUSTER_SCOPE } from './api'
 import { showCommitChip } from './buildInfo'
 import { emptyState, type GraphState } from './graphState'
-import { matchSel } from './nav'
+import { uniqueSelection } from './nav'
 import { namespaceLabel } from './ns'
 import type { Capacity, Health } from './types'
 import { readRawPref, writePref } from './prefs'
@@ -250,8 +250,7 @@ export default function App() {
   createEffect(() => {
     if (!pendingSel) return
     const match =
-      Object.values(graph.nodes).find((n) => matchSel(n, pendingSel!)) ??
-      [...capById().values()].find((n) => matchSel(n, pendingSel!))
+      uniqueSelection([...Object.values(graph.nodes), ...capById().values()], pendingSel, namespace())
     if (match) {
       setSelectedId(match.id)
       pendingSel = null
@@ -599,7 +598,7 @@ export default function App() {
             // the resource the operator came from. selectAndRemember pushes the prior selection only
             // when changing to a different node — so re-selecting the same node is a no-op.
             onNavigateRef={(ref) => {
-              const match = Object.values(graph.nodes).find((n) => matchSel(n, ref))
+              const match = uniqueSelection(Object.values(graph.nodes), ref)
               if (match) selectAndRemember(match.id)
               return !!match
             }}

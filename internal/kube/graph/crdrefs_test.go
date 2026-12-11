@@ -318,7 +318,7 @@ func TestAsConventionRef(t *testing.T) {
 	if ref, ok := asConventionRef(map[string]any{"name": "db"}); !ok || ref.name != "db" {
 		t.Errorf("bare name = (%+v, %v), want a ref named db", ref, ok)
 	}
-	// A full ref populates kind and namespace (apiGroup in the map is ignored — kd resolves by name/kind).
+	// A full ref populates kind and namespace.
 	if ref, _ := asConventionRef(map[string]any{"name": "db", "kind": "Secret", "apiGroup": "v1", "namespace": "ns"}); ref.kind != "Secret" || ref.namespace != "ns" {
 		t.Errorf("full ref = %+v, want kind/namespace populated", ref)
 	}
@@ -329,5 +329,23 @@ func TestAsConventionRef(t *testing.T) {
 	// But a name+value that ALSO names a kind is still a ref (the kind disambiguates).
 	if ref, ok := asConventionRef(map[string]any{"name": "p", "value": "x", "kind": "Thing"}); !ok || ref.kind != "Thing" {
 		t.Errorf("name+value+kind = (%+v, %v), want a ref of kind Thing", ref, ok)
+	}
+}
+
+func TestConventionRefRequiresUnambiguousGroup(t *testing.T) {
+	target := func(group string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": group + ".example/v1", "kind": "Target", "metadata": map[string]any{"name": "shared", "namespace": "shop", "uid": group}}}
+	}
+	consumer := func(id string, ref map[string]any) *unstructured.Unstructured {
+		u := target(id)
+		u.SetName(id)
+		u.SetKind("Widget")
+		u.Object["spec"] = map[string]any{"ref": ref}
+		return u
+	}
+	objs := []runtime.Object{target("first"), target("second"), consumer("consumer", map[string]any{"kind": "Target", "name": "shared", "apiGroup": "first.example"}), consumer("legacy", map[string]any{"kind": "Target", "name": "shared"})}
+	g := Build(objs)
+	if len(g.Edges) != 1 || g.Edges[0].From != "consumer" || g.Edges[0].To != "first" {
+		t.Fatalf("edges = %+v, want consumer -> first only", g.Edges)
 	}
 }

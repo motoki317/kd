@@ -185,6 +185,13 @@ export class ApiError extends Error {
 // the one failure that should never render as a generic "unavailable".
 export const isForbidden = (err: unknown): boolean => err instanceof ApiError && err.status === 403
 
+// The trailing dot explicitly selects the core group; a bare kind is the legacy lookup.
+export function resourceKind(node: { kind: string; apiVersion?: string }): string {
+  if (!node.apiVersion) return node.kind
+  const slash = node.apiVersion.indexOf('/')
+  return `${node.kind}.${slash < 0 ? '' : node.apiVersion.slice(0, slash)}`
+}
+
 // fetchResource returns the resource manifest already rendered as text by the server (YAML or
 // JSON), so the client just displays it — the structure is never inspected on this path.
 export async function fetchResource(

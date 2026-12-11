@@ -8,6 +8,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/motoki317/kd/internal/kube/graph"
@@ -65,12 +66,12 @@ func TestFindResource(t *testing.T) {
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "shop"}}, // same name, different kind
 	}
 	// Kind AND name must both match — a Pod and a Service named "web" must not collide.
-	if obj, ok := findResource(objs, "Service", "web"); !ok {
+	if obj, ok := findResource(objs, "shop", "Service", "web"); !ok {
 		t.Error("findResource(Service, web) should find the Service")
 	} else if graph.KindOf(obj) != "Service" {
 		t.Errorf("findResource returned a %s, want Service", graph.KindOf(obj))
 	}
-	if _, ok := findResource(objs, "Pod", "absent"); ok {
+	if _, ok := findResource(objs, "shop", "Pod", "absent"); ok {
 		t.Error("findResource(Pod, absent) should be (_, false)")
 	}
 }
@@ -164,4 +165,20 @@ func TestWriteManifestFormats(t *testing.T) {
 			t.Errorf("JSON body should be indented:\n%s", body)
 		}
 	})
+}
+
+func TestFindResourceQualifiedCollision(t *testing.T) {
+	objs := []runtime.Object{}
+	for _, av := range []string{"first.example/v1", "other.example/v2"} {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion(av)
+		u.SetKind("Widget")
+		u.SetNamespace("shop")
+		u.SetName("sample")
+		objs = append(objs, u)
+	}
+	obj, ok := findResource(objs, "shop", "Widget.other.example", "sample")
+	if !ok || obj != objs[1] {
+		t.Fatalf("selected %v, want second group's object", obj)
+	}
 }

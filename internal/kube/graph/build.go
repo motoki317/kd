@@ -58,7 +58,7 @@ func buildGraph(objs, sourcePods []runtime.Object, keepCompletedPods bool) *Grap
 		}
 		h := health(obj)
 		node := Node{
-			ID:                  nodeID(kind, m),
+			ID:                  nodeID(QualifiedKind(apiVersion, kind), m),
 			Kind:                kind,
 			APIVersion:          apiVersion,
 			Namespace:           m.GetNamespace(),

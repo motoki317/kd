@@ -38,15 +38,19 @@ type eventsResponse struct {
 // section): the answer to "why is this Pending/Degraded?". Authorized like the manifest — seeing a
 // resource is enough to see what happened to it.
 func (a *API) handleResourceEvents(w http.ResponseWriter, r *http.Request) {
-	ns, kind, name := r.PathValue("ns"), r.PathValue("kind"), r.PathValue("name")
+	ns, name := r.PathValue("ns"), r.PathValue("name")
 	store, ok := a.resolveStore(w, r)
 	if !ok {
 		return
 	}
-	if _, ok := a.authorizeKind(w, r, store, ns, kind, "get"); !ok {
+	kind, _, ok := resolveKind(w, r, store)
+	if !ok {
 		return
 	}
-	events, found, err := resourceEvents(r.Context(), store, ns, kind, name)
+	if _, ok := a.authorizeAny(w, r, ns, resourceClasses(kind.Kind, kind.Group), "get"); !ok {
+		return
+	}
+	events, found, err := resourceEvents(r.Context(), store, ns, kind.String(), name)
 	if !found {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -63,12 +67,16 @@ func (a *API) handleResourceEvents(w http.ResponseWriter, r *http.Request) {
 // eventStreamInterval and diffs, so an idle resource's stream stays silent between heartbeats — the
 // drawer holds one connection instead of polling. See docs/ADR/20260527-realtime-transport-sse.md.
 func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) {
-	ns, kind, name := r.PathValue("ns"), r.PathValue("kind"), r.PathValue("name")
+	ns, name := r.PathValue("ns"), r.PathValue("name")
 	store, ok := a.resolveStore(w, r)
 	if !ok {
 		return
 	}
-	if _, ok := a.authorizeKind(w, r, store, ns, kind, "get"); !ok {
+	kind, _, ok := resolveKind(w, r, store)
+	if !ok {
+		return
+	}
+	if _, ok := a.authorizeAny(w, r, ns, resourceClasses(kind.Kind, kind.Group), "get"); !ok {
 		return
 	}
 	flusher := prepareSSE(w)
@@ -83,7 +91,7 @@ func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) 
 	var sent []eventEntry
 	have := false
 	push := func() bool {
-		events, _, err := resourceEvents(r.Context(), store, ns, kind, name)
+		events, _, err := resourceEvents(r.Context(), store, ns, kind.String(), name)
 		if err != nil {
 			return true // transient apiserver error: keep the stream open and retry next tick
 		}
@@ -132,7 +140,7 @@ func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) 
 // lists across all namespaces (a cluster-scoped resource's events have no fixed namespace).
 func resourceEvents(ctx context.Context, store Store, ns, kind, name string) (events []eventEntry, found bool, err error) {
 	g := graph.Build(store.SnapshotNamespace(ns))
-	rootID := g.NodeID(kind, name)
+	rootID := g.NodeID(objectNamespace(ns), kind, name)
 	if rootID == "" {
 		return nil, false, nil
 	}
@@ -169,7 +177,7 @@ func eventsFor(objs []runtime.Object, uids map[string]bool, rootKind, rootName s
 		}
 		io := ev.InvolvedObject
 		byUID := io.UID != "" && uids[string(io.UID)]
-		byName := io.UID == "" && io.Kind == rootKind && io.Name == rootName
+		byName := io.UID == "" && io.APIVersion != "" && graph.QualifiedKind(io.APIVersion, io.Kind) == rootKind && io.Name == rootName
 		if !byUID && !byName {
 			continue
 		}

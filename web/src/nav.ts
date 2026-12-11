@@ -1,3 +1,4 @@
+import { resourceKind } from './api'
 import { healthSeverity } from './health'
 import { byName } from './layout'
 import { nodeMatches } from './search'
@@ -13,10 +14,11 @@ export function resolveSelectionOnSnapshot(
   nodes: KNode[],
   keepId: string | null,
   pendingSel: string | null,
+  namespace?: string | null,
 ): { id: string | null; consumedPending: boolean } {
   if (keepId && nodes.some((n) => n.id === keepId)) return { id: keepId, consumedPending: false }
   if (pendingSel) {
-    const match = nodes.find((n) => matchSel(n, pendingSel))
+    const match = uniqueSelection(nodes, pendingSel, namespace)
     if (match) return { id: match.id, consumedPending: true }
   }
   return { id: null, consumedPending: false }
@@ -29,8 +31,22 @@ export function resolveSelectionOnSnapshot(
 // are DNS labels (no "/"), so the split is unambiguous. The two-part form stays back-compatible.
 export function matchSel(n: KNode, sel: string): boolean {
   const parts = sel.split('/')
-  if (parts.length === 3) return n.kind === parts[0] && (n.namespace ?? '') === parts[1] && n.name === parts[2]
-  return `${n.kind}/${n.name}` === sel
+  const kind = parts[0].includes('.') ? resourceKind(n) : n.kind
+  if (kind !== parts[0]) return false
+  if (parts.length === 3) return (n.namespace ?? '') === parts[1] && n.name === parts[2]
+  return parts.length === 2 && n.name === parts[1]
+}
+
+export function uniqueSelection(nodes: KNode[], ref: string, namespace?: string | null): KNode | undefined {
+  let match: KNode | undefined
+  const implicitScope = ref.split('/').length === 2
+  for (const node of nodes) {
+    if (implicitScope && namespace && node.namespace && node.namespace !== namespace) continue
+    if (!matchSel(node, ref)) continue
+    if (match && match.id !== node.id) return undefined
+    match = node
+  }
+  return match
 }
 
 // navCandidates is the set keyboard stepping (j/k) walks through. When ANY filter is active,

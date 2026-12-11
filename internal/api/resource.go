@@ -52,17 +52,24 @@ func coarseClass(kind string) string {
 	}
 }
 
+func objectNamespace(scope string) string {
+	if scope == ClusterScopeNamespace {
+		return ""
+	}
+	return scope
+}
+
 // findResource locates a cached object by kind and name within a namespace snapshot.
-func findResource(objs []runtime.Object, kind, name string) (runtime.Object, bool) {
+func findResource(objs []runtime.Object, namespace, kind, name string) (runtime.Object, bool) {
 	for _, obj := range objs {
-		if graph.KindOf(obj) != kind {
+		if graph.QualifiedKind(graph.GVKOf(obj)) != kind {
 			continue
 		}
 		m, err := meta.Accessor(obj)
 		if err != nil {
 			continue
 		}
-		if m.GetName() == name {
+		if m.GetNamespace() == namespace && m.GetName() == name {
 			return obj, true
 		}
 	}

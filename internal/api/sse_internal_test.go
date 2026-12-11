@@ -445,7 +445,7 @@ func TestSuperviseLogStreamsReportsResourceGone(t *testing.T) {
 	t.Cleanup(cancel2)
 	gone2 := make(chan struct{}, 1)
 	setSnapshot(dep) // Deployment exists, no pods yet
-	go superviseLogStreams(ctx2, st, "shop", "Deployment", "web", "", false, nil, func(string) bool { return true }, lines, gone2)
+	go superviseLogStreams(ctx2, st, "shop", "Deployment.apps", "web", "", false, nil, func(string) bool { return true }, lines, gone2)
 	select {
 	case <-gone2:
 		t.Fatal("gone fired for a zero-pod gap with the resource still present")

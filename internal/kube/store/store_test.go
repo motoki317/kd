@@ -586,15 +586,7 @@ func TestDefaultSkipKindsHidesKyvernoEphemeralReports(t *testing.T) {
 	}
 }
 
-// TestStoreGroupForKindDeterministic locks the security-relevant invariant that two
-// registered resources sharing a Kind always resolve to the same group across calls (and
-// map iteration orders). Without sorting, a malicious CRD registering "Pod" in a foreign
-// group could intermittently shadow the core group's Pod for policy decisions.
-//
-// We populate c.resources directly instead of going through Start — the dynamic fake
-// doesn't know about the synthetic evil.example.com Pod GVR, and the property under test
-// is independent of informer wiring.
-func TestStoreGroupForKindDeterministic(t *testing.T) {
+func TestResolveKindCollision(t *testing.T) {
 	c := New(fake.NewSimpleClientset(), dynamicfake.NewSimpleDynamicClient(scheme.Scheme), nil, Options{Discoverer: discovery.Static(nil)})
 	for _, gvr := range []schema.GroupVersionResource{
 		{Group: "evil.example.com", Version: "v1", Resource: "pods"},
@@ -602,19 +594,20 @@ func TestStoreGroupForKindDeterministic(t *testing.T) {
 	} {
 		c.resources[gvr] = Resource{GVR: gvr, Kind: "Pod", Namespaced: true}
 	}
-	// Repeated calls must agree, and the result must be the lexicographically smallest
-	// group ("" sorts before "evil.example.com").
-	for i := 0; i < 50; i++ {
-		got, ok := c.GroupForKind("Pod")
-		if !ok || got != "" {
-			t.Fatalf("GroupForKind(Pod) iter %d = (%q, %v), want (\"\", true)", i, got, ok)
+	if _, err := c.ResolveKind("Pod"); err != ErrAmbiguousKind {
+		t.Fatalf("expected ambiguous kind, got %v", err)
+	}
+	for _, group := range []string{"", "evil.example.com"} {
+		gvr, err := c.ResolveKind("Pod." + group)
+		if err != nil || gvr.Group != group || gvr.Resource != "pods" {
+			t.Fatalf("group %q: %v %v", group, gvr, err)
 		}
 	}
 }
 
 // TestStoreKindShortNames checks the client-facing kind→short-name map: kinds with API short
 // names appear (first short wins), kinds without are omitted, and a Kind collision resolves to
-// the lexicographically smallest group like GroupForKind. Populated directly for the same reason
+// the lexicographically smallest group. Populated directly for the same reason
 // as the determinism test — the property is independent of informer wiring.
 func TestStoreKindShortNames(t *testing.T) {
 	c := New(fake.NewSimpleClientset(), dynamicfake.NewSimpleDynamicClient(scheme.Scheme), nil, Options{Discoverer: discovery.Static(nil)})
@@ -734,3 +727,17 @@ func TestRecordWatchErr(t *testing.T) {
 }
 
 var _ dynamic.Interface = (dynamic.Interface)(nil) // keep dynamic import used even if test names change
+
+func TestPreferredVersionReplacement(t *testing.T) {
+	c := New(fake.NewSimpleClientset(), dynamicfake.NewSimpleDynamicClient(scheme.Scheme), nil, Options{})
+	r := discovery.Resource{GVR: schema.GroupVersionResource{Group: "team.example", Version: "v1", Resource: "widgets"}, Kind: "Widget"}
+	c.registerEager([]discovery.Resource{r})
+	r.GVR.Version = "v2"
+	c.registerEager([]discovery.Resource{r})
+	for _, key := range []string{"Widget", "Widget.team.example"} {
+		gvr, err := c.ResolveKind(key)
+		if err != nil || gvr != r.GVR {
+			t.Fatalf("%s: %v %v, want latest preferred version", key, gvr, err)
+		}
+	}
+}

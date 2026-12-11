@@ -44,7 +44,7 @@ const allContainers = "__all__"
 // every descendant pod, so the developer reads one stream instead of opening each pod. Each line
 // carries its source pod name.
 func (a *API) handleResourceLogStream(w http.ResponseWriter, r *http.Request) {
-	ns, kind, name := r.PathValue("ns"), r.PathValue("kind"), r.PathValue("name")
+	ns, name := r.PathValue("ns"), r.PathValue("name")
 	id, ok := a.authorize(w, r, ns, "logs", "get")
 	if !ok {
 		return
@@ -58,6 +58,10 @@ func (a *API) handleResourceLogStream(w http.ResponseWriter, r *http.Request) {
 		return a.enforcer.Enforce(id.User, id.Groups, podNS, "logs", "get")
 	}
 	store, ok := a.resolveStore(w, r)
+	if !ok {
+		return
+	}
+	kind, _, ok := resolveKind(w, r, store)
 	if !ok {
 		return
 	}
@@ -85,10 +89,10 @@ func (a *API) handleResourceLogStream(w http.ResponseWriter, r *http.Request) {
 		// created mid-rollout join the stream. It never closes `lines`; the writer loop below ends
 		// only when the client disconnects (ctx done), so a momentary zero-pod gap mid-rollout no
 		// longer tears the stream down.
-		go superviseLogStreams(r.Context(), store, ns, kind, name, container, timestamps, tail, canReadPodLogs, lines, gone)
+		go superviseLogStreams(r.Context(), store, ns, kind.String(), name, container, timestamps, tail, canReadPodLogs, lines, gone)
 	} else {
 		// One-shot: resolve the descendant pods once, dump each, and close when all are done.
-		pods, _ := podsForResource(logSnapshot(store, ns, canReadPodLogs), kind, name)
+		pods, _ := podsForResource(logSnapshot(store, ns, canReadPodLogs), objectNamespace(ns), kind.String(), name)
 		var wg sync.WaitGroup
 		for _, pod := range pods {
 			wg.Add(1)
@@ -188,7 +192,7 @@ func superviseLogStreams(ctx context.Context, store Store, ns, kind, name, conta
 
 	wasGone := false
 	resolve := func() {
-		pods, rootExists := podsForResource(logSnapshot(store, ns, canReadPodLogs), kind, name)
+		pods, rootExists := podsForResource(logSnapshot(store, ns, canReadPodLogs), objectNamespace(ns), kind, name)
 		presentUIDs := make(map[string]bool, len(pods))
 		for _, pod := range pods {
 			presentUIDs[string(pod.UID)] = true
@@ -310,12 +314,12 @@ func logSnapshot(store Store, ns string, canReadPodLogs func(string) bool) []run
 // and excluding them (as the displayed graph does) made its Logs tab silently empty. The second
 // return distinguishes "resource gone" from "resource exists, zero pods right now" (a mid-rollout
 // gap) — the supervisor reports the former to the client, never the latter.
-func podsForResource(objs []runtime.Object, kind, name string) ([]*corev1.Pod, bool) {
+func podsForResource(objs []runtime.Object, namespace, kind, name string) ([]*corev1.Pod, bool) {
 	// Snapshots arrive as *unstructured.Unstructured from the dynamic-informer store. Convert
 	// known kinds (Pod included) so the type assertion below works regardless of input shape.
 	objs = graph.AsTypedSlice(objs)
 	g := graph.BuildForLogs(objs)
-	rootID := g.NodeID(kind, name)
+	rootID := g.NodeID(namespace, kind, name)
 	if rootID == "" {
 		return nil, false
 	}
