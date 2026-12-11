@@ -39,7 +39,10 @@ Use this view to find a resource by its kind.
 
 ## Run locally
 
-kd reads your kubeconfig and serves the dashboard on http://localhost:9123/.
+kd reads your kubeconfig and serves the dashboard on http://127.0.0.1:9123/.
+Without proxy authentication, the local listener defaults to loopback. Set
+`--addr=:9123` or `KD_ADDR=:9123` to listen on all interfaces. Anyone who can
+reach that listener can use the development identity.
 
 - Download and run the `kd` binary from [the latest GitHub Releases](https://github.com/motoki317/kd/releases)
 - If you have [Nix](https://nixos.org/) (flakes enabled): `nix run github:motoki317/kd`

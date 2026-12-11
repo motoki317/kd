@@ -15,7 +15,7 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(nil) error: %v", err)
 	}
-	if c.Addr != ":9123" || c.UserHeader != DefaultUserHeader || c.PolicyPath != "" {
+	if c.Addr != "" || c.UserHeader != DefaultUserHeader || c.PolicyPath != "" {
 		t.Errorf("defaults = addr %q, user-header %q, policy %q", c.Addr, c.UserHeader, c.PolicyPath)
 	}
 	if c.PolicyReloadInterval != 10*time.Second || c.Resync != 10*time.Minute {
@@ -250,5 +250,15 @@ func TestLoadPolicyReloadInterval(t *testing.T) {
 	c, err := Load([]string{"-policy-reload-interval", "1ns", "-resync", "0"})
 	if err != nil || c.PolicyReloadInterval != time.Nanosecond || c.Resync != 0 {
 		t.Errorf("positive reload interval with zero resync: reload=%v resync=%v err=%v", c.PolicyReloadInterval, c.Resync, err)
+	}
+}
+
+func TestListenAddr(t *testing.T) {
+	for _, tc := range []struct{ addr, devUser, want string }{
+		{"", AutoDevUser, "127.0.0.1:9123"}, {"", "", ":9123"}, {":8123", AutoDevUser, ":8123"},
+	} {
+		if got := (Config{Addr: tc.addr}).ListenAddr(tc.devUser); got != tc.want {
+			t.Errorf("ListenAddr(%q, %q) = %q, want %q", tc.addr, tc.devUser, got, tc.want)
+		}
 	}
 }
