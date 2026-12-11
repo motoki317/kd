@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -58,9 +59,9 @@ func TestLogStreamKeyIncludesPodUIDAndContainer(t *testing.T) {
 
 func TestPruneLogResumesKeepsLiveAndStreamingTargets(t *testing.T) {
 	resumes := map[string]*logResume{
-		"live-uid/main":    {lines: map[string]int{"tail": 1}},
-		"active-uid/main":  {lines: map[string]int{"tail": 1}},
-		"removed-uid/main": {lines: map[string]int{"tail": 1}},
+		"live-uid/main":    {},
+		"active-uid/main":  {},
+		"removed-uid/main": {},
 	}
 	streaming := map[string]bool{"active-uid/main": true}
 	pruneLogResumes(resumes, streaming, map[string]bool{"live-uid": true})
@@ -1092,7 +1093,7 @@ func TestScanLogStreamResumeComparesParsedTimesAndPassesUnstampedLines(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	resume := &logResume{stamp: parsed, lines: map[string]int{"repeated": 1}}
+	resume := &logResume{stamp: parsed, lines: map[[sha256.Size]byte]int{sha256.Sum256([]byte("repeated")): 1}}
 	out := make(chan logLine, 8)
 	pod := testLogPod("shop-0-uid", corev1.PodRunning, "main")
 	input := strings.Join([]string{
@@ -1162,11 +1163,56 @@ func TestStreamContainerLogsOneShotKeepsTimestampOptionsAndRepeatedLines(t *test
 	}
 }
 
-// scanLogStream must stay quiet when the client closes the viewer (ctx cancelled → context.Canceled
-// from the body read) — that is normal teardown on every tailed pod/container, not an anomaly. It must
-// still warn on a genuine abnormal end (an oversized line → bufio.ErrTooLong; a mid-stream read
-// failure) so a truncated stream stays diagnosable. Reproduces the "log stream ended early
-// err=context canceled" warning spam seen on open/close.
+func TestScanLogStreamLongLines(t *testing.T) {
+	const limit = 1 << 20
+	pod := testLogPod("shop-0-uid", corev1.PodRunning, "main")
+	prefix := strings.Repeat("x", limit)
+	input := "before\r\n" + prefix + "\r\n" + prefix + prefix + "z\r\n" + prefix[1:] + "界\n\nafter"
+	out := make(chan logLine, 8)
+	if !scanLogStream(t.Context(), strings.NewReader(input), pod, "main", false, nil, out) {
+		t.Fatal("oversized line interrupted the stream")
+	}
+	close(out)
+	var got []string
+	for line := range out {
+		got = append(got, line.Line)
+	}
+	if !slices.Equal(got, []string{"before", prefix, prefix + " [truncated]", prefix[1:] + " [truncated]", "", "after"}) {
+		t.Fatalf("unexpected line content or boundaries (%d lines)", len(got))
+	}
+}
+
+func TestScanLogStreamLongLineReplay(t *testing.T) {
+	const stamp = "2021-05-21T12:00:00Z "
+	long := stamp + strings.Repeat("a", 2<<20)
+	visible := strings.Repeat("a", (1<<20)-len(stamp)) + " [truncated]"
+	pod := testLogPod("shop-0-uid", corev1.PodRunning, "main")
+	resume := &logResume{}
+	for _, step := range []struct {
+		input string
+		want  []string
+	}{
+		{long + "A\r\n", []string{visible}},
+		{long + "B\n" + stamp + "after\n" + long + "A", []string{visible, "after"}},
+	} {
+		out := make(chan logLine, 4)
+		if !scanLogStream(t.Context(), strings.NewReader(step.input), pod, "main", false, resume, out) {
+			t.Fatal("replay interrupted")
+		}
+		close(out)
+		var got []string
+		for line := range out {
+			if line.Time != "" {
+				t.Fatal("resume timestamp leaked into output")
+			}
+			got = append(got, line.Line)
+		}
+		if !slices.Equal(got, step.want) {
+			t.Fatal("replay must deliver the new suffix before 'after' and suppress the old suffix")
+		}
+	}
+}
+
 func TestScanLogStreamEndReporting(t *testing.T) {
 	pod := &corev1.Pod{}
 	pod.Namespace, pod.Name = "team-a", "api-b-0"
@@ -1192,10 +1238,10 @@ func TestScanLogStreamEndReporting(t *testing.T) {
 			wantCleanEOF: true,
 		},
 		{
-			name:         "oversized line warns (bufio.ErrTooLong)",
+			name:         "unterminated oversized line stays quiet",
 			reader:       func(context.Context) io.Reader { return strings.NewReader(strings.Repeat("x", 2*1024*1024)) },
-			wantWarn:     true,
-			wantCleanEOF: false,
+			wantWarn:     false,
+			wantCleanEOF: true,
 		},
 		{
 			name: "mid-stream read failure warns",
