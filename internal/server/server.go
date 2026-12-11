@@ -38,8 +38,7 @@ func clientHandler() http.Handler {
 	return spaHandler(fsys)
 }
 
-// spaHandler serves static files, falling back to index.html for unknown paths so client-side
-// routes resolve.
+// Client-side routes need the SPA entry point, but missing bundles must not return HTML.
 func spaHandler(fsys fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(fsys))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +47,10 @@ func spaHandler(fsys fs.FS) http.Handler {
 			p = "index.html"
 		}
 		if _, err := fs.Stat(fsys, p); err != nil {
+			if strings.HasPrefix(p, "assets/") {
+				http.NotFound(w, r)
+				return
+			}
 			http.ServeFileFS(w, r, fsys, "index.html")
 			return
 		}
