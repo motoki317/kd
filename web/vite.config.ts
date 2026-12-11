@@ -10,6 +10,7 @@ export default defineConfig({
   build: {
     outDir: '../internal/server/webdist',
     emptyOutDir: true,
+    manifest: 'asset-manifest.json',
   },
   server: {
     proxy: {

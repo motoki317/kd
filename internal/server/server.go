@@ -3,6 +3,7 @@
 package server
 
 import (
+	"encoding/json"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -38,15 +39,45 @@ func clientHandler() http.Handler {
 	return spaHandler(fsys)
 }
 
+// Public files can look fingerprinted too; only Vite knows which URLs it generated.
+func builtAssets(fsys fs.FS) map[string]bool {
+	data, err := fs.ReadFile(fsys, "asset-manifest.json")
+	if err != nil {
+		return nil
+	}
+	var manifest map[string]struct {
+		File        string
+		CSS, Assets []string
+	}
+	if json.Unmarshal(data, &manifest) != nil {
+		return nil
+	}
+	files := make(map[string]bool)
+	for _, chunk := range manifest {
+		files[chunk.File] = true
+		for _, file := range append(chunk.CSS, chunk.Assets...) {
+			files[file] = true
+		}
+	}
+	return files
+}
+
 // Client-side routes need the SPA entry point, but missing bundles must not return HTML.
 func spaHandler(fsys fs.FS) http.Handler {
+	immutable := builtAssets(fsys)
 	fileServer := http.FileServer(http.FS(fsys))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/")
 		if p == "" {
 			p = "index.html"
 		}
-		if _, err := fs.Stat(fsys, p); err != nil {
+		_, err := fs.Stat(fsys, p)
+		if err != nil || p == "index.html" {
+			w.Header().Set("Cache-Control", "no-cache")
+		} else if immutable[p] {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		if err != nil {
 			if strings.HasPrefix(p, "assets/") {
 				http.NotFound(w, r)
 				return
