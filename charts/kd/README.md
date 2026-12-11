@@ -1,6 +1,6 @@
 # kd Helm chart
 
-Deploy kd when several people need a read-only dashboard. kd has no login. Before publishing a route, configure an authentication proxy that replaces the identity header and restrict access to kd to that proxy.
+Deploy kd when several people need a read-only dashboard. kd has no login. Before publishing a route, restrict access to the authentication proxy. Have it strip incoming username and group headers and set them from the authenticated identity.
 
 ```bash
 helm install kd oci://ghcr.io/motoki317/charts/kd --namespace kd --create-namespace
@@ -28,11 +28,11 @@ All values are documented inline in [`values.yaml`](values.yaml) and validated a
 
 The chart deploys the official image `ghcr.io/motoki317/kd` at the chart's `appVersion` — a
 release tag. Set `image.tag` to pin a different kd version, or `image.repository`
-to use an image from your own registry. The root [Dockerfile](../../Dockerfile) builds the image from source.
+to use an image from your own registry. The root [Dockerfile](https://github.com/motoki317/kd/blob/main/Dockerfile) builds the image from source.
 
 ### Authorization (policy.yaml)
 
-The chart mounts the `policy` values below as `policy.yaml` (except the chart switch `enabled`). Set `config.groupsHeader` to the group header your proxy supplies if you assign group roles. In this example every authenticated user starts as a viewer. The team role denies logs in team namespaces, and the global rule denies logs in `secure` to everyone.
+The chart mounts the `policy` values below as `policy.yaml` (except the chart switch `enabled`). Set `config.groupsHeader` only if your proxy supplies trusted groups; otherwise leave it unset. In this example every authenticated user starts as a viewer. The team role denies logs in team namespaces, and the global rule denies logs in `secure` to everyone.
 
 ```yaml
 policy:
@@ -72,7 +72,7 @@ policy:
         - logs
 ```
 
-Apply changes through your chart values. kd reloads the mounted policy without a restart. See the [policy reference](../../docs/reference/policy.md) for rule fields, defaults, precedence, and validation.
+Apply changes through your chart values. kd reloads the mounted policy without a restart. See the [policy reference](https://github.com/motoki317/kd/blob/main/docs/reference/policy.md) for rule fields, defaults, precedence, and validation.
 
 ### Identity header
 
@@ -190,7 +190,7 @@ rbac:
 
 ## Tuning eager-load
 
-kd starts watches for discovered kinds except those in [DefaultSkipKinds](../../internal/kube/store/store.go). Use the resource name (plural) when overriding this set.
+kd starts watches for discovered kinds except those in [DefaultSkipKinds](https://github.com/motoki317/kd/blob/main/internal/kube/store/store.go). Use the resource name (plural) when overriding this set.
 
 - `config.skipKinds: "workflows,leases"` — extra resource names to skip, on top of the defaults.
 - `config.eagerKinds: "leases"` — resource names to force-include, overriding both the defaults and

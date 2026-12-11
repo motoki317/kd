@@ -44,7 +44,7 @@ With a development identity, kd listens on `127.0.0.1:9123` by default. To allow
 
 ## `--dev-user`
 
-`KD_DEV_USER`, default unset. Use a fixed identity instead of proxy authentication. Without proxy settings, kd uses `dev` outside a cluster. Keep local use on loopback.
+`KD_DEV_USER`, default unset. Use a fixed identity instead of proxy authentication. Outside a cluster, the default username header alone does not disable automatic `dev` mode. Set `--trusted-proxies` when running behind a proxy. Keep local use on loopback.
 
 ## `--policy`
 
