@@ -37,7 +37,7 @@
           pname = "kd-web";
           inherit version;
           src = ./web;
-          npmDepsHash = "sha256-YPZEGKDCLfmYw0WWHjy1ZnlTcJDFRlQtzB/hGw5C2l0=";
+          npmDepsHash = "sha256-TFO1yPIKgY66J0C8sp83js9kHItjDCUPFxaQAut58G8=";
           nodejs = pkgs.nodejs_24;
           installPhase = ''
             runHook preInstall
@@ -110,7 +110,7 @@
             # proxyVendor is what makes that file gate sound. (npmDepsHash has
             # no such hole: fetchNpmDeps reads only package-lock.json.)
             proxyVendor = true;
-            vendorHash = "sha256-DF+xnVskF0VgBzzblID85+1iHFd1F8Bc/pO+Uirzy2s=";
+            vendorHash = "sha256-dB3qE509KyVZomM33IRCm/F3Lca5oZ7jRHbAU0LX0fg=";
             subPackages = [ "cmd/kd" ];
             tags = [ "embed_web" ];
             ldflags = [
