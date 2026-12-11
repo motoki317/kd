@@ -142,5 +142,5 @@ The Helm chart carries the policy as **structured values** (`policy.defaultRoles
 - `viewer` = `get/list/watch` on everything; `admin` = `*` on everything. Actions beyond the
   read verbs exist only for future-proofing — kd is read-only today.
 - The wire/API surface is untouched; only `internal/rbac`'s input format and the cluster-
-  scope mapping in `internal/api` changed (`internal/api` passes `rbac.ClusterScope`, an
+  scope mapping in `internal/api` changed (`internal/api` passes `kube.ClusterScope`, an
   impossible-as-namespace sentinel, never a policy-author-visible token).

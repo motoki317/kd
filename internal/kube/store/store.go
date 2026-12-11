@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	metricsversioned "k8s.io/metrics/pkg/client/clientset/versioned"
 
+	"github.com/motoki317/kd/internal/kube"
 	"github.com/motoki317/kd/internal/kube/discovery"
 )
 
@@ -45,11 +46,6 @@ func uidIndexFunc(obj any) ([]string, error) {
 	}
 	return []string{string(uid)}, nil
 }
-
-// ClusterScope is the sentinel namespace name kd uses for cluster-scoped resources. It is
-// invalid as a real Kubernetes namespace (DNS-1123 disallows underscores) so it can never
-// collide with one. Path handlers and the client use this string in URLs.
-const ClusterScope = "__cluster__"
 
 // DefaultSkipKinds are the high-cardinality, low-signal kinds that are NOT eager-loaded by
 // default. They're served by dedicated handlers (events) or are implementation-detail noise
@@ -513,7 +509,7 @@ func (c *Cache) reconcile(ctx context.Context) {
 // detail view uses it for kinds whose cached copy is intentionally stripped (a CRD loses its
 // OpenAPI schema to stripForCache) so the drawer can still render the complete manifest on
 // demand. Resolves kind→GVR the same way GroupForKind does (smallest group on a collision) for
-// determinism. The ClusterScope sentinel and cluster-scoped kinds are fetched without a namespace.
+// determinism. The kube.ClusterScope sentinel and cluster-scoped kinds are fetched without a namespace.
 func (c *Cache) GetLive(ctx context.Context, kind, namespace, name string) (*unstructured.Unstructured, error) {
 	c.mu.Lock()
 	r, found := c.resourceForKind(kind)
@@ -522,7 +518,7 @@ func (c *Cache) GetLive(ctx context.Context, kind, namespace, name string) (*uns
 		return nil, fmt.Errorf("store: no registered resource for kind %q", kind)
 	}
 	ri := c.dynClient.Resource(r.GVR)
-	if r.Namespaced && namespace != "" && namespace != ClusterScope {
+	if r.Namespaced && namespace != "" && namespace != kube.ClusterScope {
 		return ri.Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	}
 	return ri.Get(ctx, name, metav1.GetOptions{})

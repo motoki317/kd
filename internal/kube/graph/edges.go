@@ -119,10 +119,10 @@ func buildEdges(nodes []Node, objs []runtime.Object, idx *index) ([]Edge, map[st
 				b.link(id, EdgeMounts, "PersistentVolume", "", o.Spec.VolumeName)
 			}
 		case *rbacv1.RoleBinding:
-			b.link(id, EdgeBinds, roleRefKind(o.RoleRef), roleRefNamespace(o.RoleRef, ns), o.RoleRef.Name)
+			b.link(id, EdgeBinds, o.RoleRef.Kind, roleRefNamespace(o.RoleRef, ns), o.RoleRef.Name)
 			b.subjectEdges(id, ns, o.Subjects)
 		case *rbacv1.ClusterRoleBinding:
-			b.link(id, EdgeBinds, roleRefKind(o.RoleRef), "", o.RoleRef.Name)
+			b.link(id, EdgeBinds, o.RoleRef.Kind, "", o.RoleRef.Name)
 			b.subjectEdges(id, "", o.Subjects)
 		case *unstructured.Unstructured:
 			// A Gateway API route (HTTPRoute/GRPCRoute/…) declares its backends in
@@ -452,10 +452,8 @@ func (b *edgeBuilder) subjectEdges(id, bindingNS string, subjects []rbacv1.Subje
 	}
 }
 
-// roleRefKind/Namespace resolve a RoleBinding's roleRef target: a namespaced Role lives in the
+// roleRefNamespace resolves a RoleBinding's roleRef target: a namespaced Role lives in the
 // binding's namespace, a ClusterRole is cluster-scoped.
-func roleRefKind(ref rbacv1.RoleRef) string { return ref.Kind }
-
 func roleRefNamespace(ref rbacv1.RoleRef, bindingNS string) string {
 	if ref.Kind == "ClusterRole" {
 		return ""

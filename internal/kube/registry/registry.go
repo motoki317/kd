@@ -16,6 +16,7 @@ import (
 
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	metricsversioned "k8s.io/metrics/pkg/client/clientset/versioned"
 
 	"github.com/motoki317/kd/internal/kube/kubeconfig"
@@ -56,14 +57,27 @@ type Clients struct {
 	Metrics metricsversioned.Interface
 }
 
+// ClientsForConfig constructs the clients shared by both registry modes.
+func ClientsForConfig(cfg *rest.Config) (Clients, error) {
+	typed, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return Clients{}, err
+	}
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return Clients{}, err
+	}
+	// Tolerate a missing metrics client: metrics-server may not be installed. A nil
+	// Metrics degrades the usage feed to a no-op rather than failing cache construction.
+	metricsClient, _ := metricsversioned.NewForConfig(cfg)
+	return Clients{Typed: typed, Dynamic: dyn, Metrics: metricsClient}, nil
+}
+
 // Registry resolves a context name to its *store.Cache, lazily.
 type Registry struct {
-	resync  time.Duration
-	mode    mode
-	current string
-	build   func(name string) (Clients, error)
-	// storeOpts is forwarded to store.New (eager/skip kind overrides, …). Resync is
-	// supplied from r.resync; SkipKinds/EagerKinds come from this template.
+	mode      mode
+	current   string
+	build     func(name string) (Clients, error)
 	storeOpts store.Options
 
 	// listed contexts (kubeconfig only; "in-cluster" mode keeps this empty so the API can
@@ -91,9 +105,8 @@ type entry struct {
 
 // NewInCluster returns a single-context registry over the given in-cluster clients. The
 // reported default context name is InClusterContext.
-func NewInCluster(clients Clients, resync time.Duration, storeOpts store.Options) *Registry {
+func NewInCluster(clients Clients, storeOpts store.Options) *Registry {
 	return &Registry{
-		resync:    resync,
 		mode:      modeInCluster,
 		current:   InClusterContext,
 		build:     func(string) (Clients, error) { return clients, nil },
@@ -105,32 +118,20 @@ func NewInCluster(clients Clients, resync time.Duration, storeOpts store.Options
 // NewKubeconfig returns a registry that lazily builds one cache per declared kubeconfig
 // context. The default context is the kubeconfig's current-context. Each context's typed +
 // dynamic clients are built from its rest.Config on first access.
-func NewKubeconfig(loader *kubeconfig.Loader, resync time.Duration, storeOpts store.Options) *Registry {
-	return NewWithBuilder(loader.Current(), loader.Contexts(), resync, storeOpts, func(name string) (Clients, error) {
+func NewKubeconfig(loader *kubeconfig.Loader, storeOpts store.Options) *Registry {
+	return NewWithBuilder(loader.Current(), loader.Contexts(), storeOpts, func(name string) (Clients, error) {
 		cfg, err := loader.RESTConfig(name)
 		if err != nil {
 			return Clients{}, err
 		}
-		typed, err := kubernetes.NewForConfig(cfg)
-		if err != nil {
-			return Clients{}, err
-		}
-		dyn, err := dynamic.NewForConfig(cfg)
-		if err != nil {
-			return Clients{}, err
-		}
-		// Tolerate a missing metrics client: metrics-server may not be installed. A nil
-		// Metrics degrades the usage feed to a no-op rather than failing cache construction.
-		metricsClient, _ := metricsversioned.NewForConfig(cfg)
-		return Clients{Typed: typed, Dynamic: dyn, Metrics: metricsClient}, nil
+		return ClientsForConfig(cfg)
 	})
 }
 
 // NewWithBuilder is the lower-level constructor behind NewKubeconfig. Tests use it to inject
 // a fake clients builder; production callers should prefer NewKubeconfig / NewInCluster.
-func NewWithBuilder(current string, contexts []string, resync time.Duration, storeOpts store.Options, build func(name string) (Clients, error)) *Registry {
+func NewWithBuilder(current string, contexts []string, storeOpts store.Options, build func(name string) (Clients, error)) *Registry {
 	return &Registry{
-		resync:    resync,
 		mode:      modeKubeconfig,
 		current:   current,
 		contexts:  append([]string(nil), contexts...),
@@ -260,11 +261,9 @@ func (r *Registry) runBuild(name string, e *entry) {
 		r.setStatus(e, StatusError, err)
 		return
 	}
-	opts := r.storeOpts
-	opts.Resync = r.resync
 	// nil disc → store.New defaults to discovery.FromClient(clients.Typed.Discovery()), so the
 	// default wiring lives in exactly one place.
-	c := store.New(clients.Typed, clients.Dynamic, clients.Metrics, opts)
+	c := store.New(clients.Typed, clients.Dynamic, clients.Metrics, r.storeOpts)
 	// Cache lifetime is tied to the process — once started, informers run until the kd
 	// process exits. A dedicated context keeps Start() independent of any single HTTP request.
 	startCtx := context.Background()

@@ -17,17 +17,15 @@ import (
 	metricsversioned "k8s.io/metrics/pkg/client/clientset/versioned"
 
 	"github.com/motoki317/kd/internal/auth"
+	"github.com/motoki317/kd/internal/kube"
 	"github.com/motoki317/kd/internal/kube/graph"
 	"github.com/motoki317/kd/internal/kube/registry"
-	"github.com/motoki317/kd/internal/kube/store"
 	"github.com/motoki317/kd/internal/rbac"
 	"github.com/motoki317/kd/internal/version"
 )
 
-// ClusterScopeNamespace is the sentinel namespace value used in API URLs for cluster-scoped
-// resources. The client uses this exact string in `?ns=`; handlers route it into the cluster
-// snapshot and authorize it as the cluster scope (rbac.ClusterScope).
-const ClusterScopeNamespace = store.ClusterScope
+// ClusterScopeNamespace identifies cluster-scoped resources in API URLs.
+const ClusterScopeNamespace = kube.ClusterScope
 
 // Store is the read surface the API needs from a single context's informer cache.
 type Store interface {
@@ -144,10 +142,6 @@ func (a *API) resolveStore(w http.ResponseWriter, r *http.Request) (Store, bool)
 
 // authorize resolves the caller and checks the policy, writing 401/403 and returning false on
 // failure so handlers can `if id, ok := a.authorize(...); !ok { return }`.
-//
-// The URL sentinel for cluster scope (ClusterScopeNamespace) is mapped to the enforcer's
-// cluster scope (rbac.ClusterScope) — policy rules opt into it with `clusterScoped: true`,
-// and rules without any scope field cover it along with every namespace.
 func (a *API) authorize(w http.ResponseWriter, r *http.Request, namespace, resource, action string) (auth.Identity, bool) {
 	return a.authorizeAny(w, r, namespace, []string{resource}, action)
 }
@@ -159,9 +153,6 @@ func (a *API) authorizeAny(w http.ResponseWriter, r *http.Request, namespace str
 	id, ok := a.requireIdentity(w, r)
 	if !ok {
 		return id, false
-	}
-	if namespace == ClusterScopeNamespace {
-		namespace = rbac.ClusterScope
 	}
 	if !a.enforcer.EnforceAny(id.User, id.Groups, namespace, resources, action) {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -280,7 +271,7 @@ func (a *API) namespaceEntries(store Store, id auth.Identity) []namespaceEntry {
 	// (FR-004). Gate on the exact check the cluster graph drill-in performs (pods/list — see
 	// handleGraph), so the entry appears iff opening it would succeed; a different class here (it used
 	// to be nodes) shows rows that then 403.
-	if a.enforcer.Enforce(id.User, id.Groups, rbac.ClusterScope, "pods", "list") {
+	if a.enforcer.Enforce(id.User, id.Groups, kube.ClusterScope, "pods", "list") {
 		cs := graph.SummarizeCluster(store.SnapshotNamespace(ClusterScopeNamespace))
 		out = append(out, namespaceEntry{Name: ClusterScopeNamespace, Health: string(cs.Health), NonReady: cs.NonReady})
 	}

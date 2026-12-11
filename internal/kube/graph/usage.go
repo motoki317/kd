@@ -46,20 +46,13 @@ type UIDResolver func(namespace, name string) (uid string, ok bool)
 // the supplied resolvers. It returns (nil, nil) when mc is nil (metrics-server absent) so the
 // SSE handler can treat "no metrics" as a graceful no-op rather than an error.
 //
-// Pod metrics are listed for the given namespace (or every namespace for a cluster scope); Node
-// metrics are always listed (nodes are cluster-scoped and the capacity view wants node draw
-// regardless of the selected namespace). A metric whose object cannot be resolved to a UID is
-// skipped — it has no graph node to attach to.
-func BuildUsage(ctx context.Context, mc metricsversioned.Interface, ns string, clusterScope bool, resolvePod, resolveNode UIDResolver) (*Usage, error) {
+// Capacity spans every namespace. Metrics without a matching graph node are skipped.
+func BuildUsage(ctx context.Context, mc metricsversioned.Interface, resolvePod, resolveNode UIDResolver) (*Usage, error) {
 	if mc == nil {
 		return nil, nil
 	}
 
-	podNS := ns
-	if clusterScope {
-		podNS = metav1.NamespaceAll
-	}
-	podList, err := mc.MetricsV1beta1().PodMetricses(podNS).List(ctx, metav1.ListOptions{})
+	podList, err := mc.MetricsV1beta1().PodMetricses(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
 	}

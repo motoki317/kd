@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -98,28 +99,14 @@ func (c clientDiscoverer) Discover(ctx context.Context) ([]Resource, error) {
 // canListWatch reports whether a resource exposes both list and watch verbs — the minimum an
 // informer needs. A resource with only get (e.g. a virtual /me endpoint) can't be cached.
 func canListWatch(r metav1.APIResource) bool {
-	var hasList, hasWatch bool
-	for _, v := range r.Verbs {
-		switch v {
-		case "list":
-			hasList = true
-		case "watch":
-			hasWatch = true
-		}
-	}
-	return hasList && hasWatch
+	return slices.Contains(r.Verbs, "list") && slices.Contains(r.Verbs, "watch")
 }
 
 // isSubresource reports whether the resource is a subresource like pods/log or
 // deployments/scale, which a dynamic informer cannot handle (and shouldn't — the parent
 // informer's events already cover changes to the parent object).
 func isSubresource(r metav1.APIResource) bool {
-	for _, c := range r.Name {
-		if c == '/' {
-			return true
-		}
-	}
-	return false
+	return strings.Contains(r.Name, "/")
 }
 
 // Static returns a Discoverer that yields a fixed list of resources. Tests use it to bypass

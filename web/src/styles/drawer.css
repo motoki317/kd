@@ -274,10 +274,6 @@
 .drawer-name .copy-btn:focus-visible {
   opacity: 1;
 }
-.drawer-ns {
-  font-size: var(--fs-meta);
-  color: var(--text-dim);
-}
 .drawer-meta {
   display: flex;
   flex-wrap: wrap;
@@ -977,8 +973,6 @@ summary.container-group-head::before,
   color: var(--health-healthy);
   background: color-mix(in srgb, var(--health-healthy) 14%, transparent);
 }
-/* (.drawer-section + h3 styles removed: no markup ever used them — the drawer's sections are
-   class-based with implicit spacing.) */
 
 /* Tab bar: the tablist plus the full-screen toggle on one row. The bottom keyline lives here so it
    spans the whole row (toggle included), not just the tabs. */

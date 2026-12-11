@@ -20,10 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	metricsversioned "k8s.io/metrics/pkg/client/clientset/versioned"
 
 	"github.com/motoki317/kd/internal/api"
 	"github.com/motoki317/kd/internal/auth"
@@ -89,7 +86,8 @@ func run() error {
 		}()
 	}
 
-	reg, inCluster, err := newRegistry(cfg.Kubeconfig, cfg.Resync, store.Options{
+	reg, inCluster, err := newRegistry(cfg.Kubeconfig, store.Options{
+		Resync:     cfg.Resync,
 		SkipKinds:  cfg.SkipKinds,
 		EagerKinds: cfg.EagerKinds,
 	})
@@ -183,26 +181,19 @@ func run() error {
 // given AND rest.InClusterConfig() succeeds — matching the prior single-client behavior. The
 // returned bool reports which branch was taken; callers use it to gate auto dev mode (off
 // in-cluster, candidate when local).
-func newRegistry(kubeconfigPath string, resync time.Duration, storeOpts store.Options) (*registry.Registry, bool, error) {
+func newRegistry(kubeconfigPath string, storeOpts store.Options) (*registry.Registry, bool, error) {
 	if kubeconfigPath == "" {
 		if cfg, err := rest.InClusterConfig(); err == nil {
-			typed, err := kubernetes.NewForConfig(cfg)
+			clients, err := registry.ClientsForConfig(cfg)
 			if err != nil {
 				return nil, false, err
 			}
-			dyn, err := dynamic.NewForConfig(cfg)
-			if err != nil {
-				return nil, false, err
-			}
-			// Tolerate a missing metrics client (metrics-server may be absent): a nil Metrics
-			// degrades the usage feed to a no-op rather than failing startup.
-			metricsClient, _ := metricsversioned.NewForConfig(cfg)
-			return registry.NewInCluster(registry.Clients{Typed: typed, Dynamic: dyn, Metrics: metricsClient}, resync, storeOpts), true, nil
+			return registry.NewInCluster(clients, storeOpts), true, nil
 		}
 	}
 	loader, err := kubeconfig.Load(kubeconfigPath)
 	if err != nil {
 		return nil, false, err
 	}
-	return registry.NewKubeconfig(loader, resync, storeOpts), false, nil
+	return registry.NewKubeconfig(loader, storeOpts), false, nil
 }

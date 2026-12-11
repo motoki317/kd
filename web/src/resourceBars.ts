@@ -12,7 +12,7 @@ import { resourceOf, type CapResource } from './resource'
 const RES: CapResource[] = ['cpu', 'memory']
 const LABEL: Record<CapResource, string> = { cpu: 'CPU', memory: 'Mem' }
 
-export interface ResBarModel {
+interface ResBarModel {
   key: string // 'lim' | 'req' | 'cap' | 'alloc' | 'node'
   label: string // the per-bar sublabel ("Lim" / "Req" / "Cap" / "Alloc" / "Node")
   ceil?: number // the bound this bar marks with a tick; undefined only for the unconstrained placeholder

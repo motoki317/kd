@@ -85,22 +85,15 @@ func kindFromType(obj runtime.Object) (kind, apiVersion string) {
 	return gvk.kind, gvk.apiVersion
 }
 
-// AsTyped converts a runtime.Object to its typed-struct form when the object is
-// *unstructured.Unstructured AND the GVK matches a kind in typedFactories. Already-typed
-// objects pass through unchanged. CRs (unknown GVK) also pass through as unstructured for
-// the CR-specific code paths to handle. Exported for API handlers that iterate snapshots
-// directly (events, logs) instead of going through Build.
-func AsTyped(obj runtime.Object) runtime.Object { return toTyped(obj) }
-
-// AsTypedSlice converts each entry of objs via AsTyped, returning a new slice so the input
-// isn't mutated. Returns nil for nil input.
+// AsTypedSlice copies the slice and converts known unstructured kinds. Typed objects and
+// unknown kinds pass through unchanged; a nil slice stays nil.
 func AsTypedSlice(objs []runtime.Object) []runtime.Object {
 	if objs == nil {
 		return nil
 	}
 	out := make([]runtime.Object, len(objs))
 	for i, o := range objs {
-		out[i] = AsTyped(o)
+		out[i] = toTyped(o)
 	}
 	return out
 }
@@ -111,7 +104,6 @@ func gvkKey(gvk schema.GroupVersionKind) string {
 	return gvk.GroupVersion().String() + "/" + gvk.Kind
 }
 
-// toTyped is the unexported worker. See AsTyped.
 func toTyped(obj runtime.Object) runtime.Object {
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {

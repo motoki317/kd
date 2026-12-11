@@ -67,7 +67,7 @@ func newServer(t *testing.T, policy string, objs ...runtime.Object) *httptest.Se
 	opts := store.Options{
 		Discoverer: discovery.Static(fixtureResources),
 	}
-	reg := registry.NewInCluster(registry.Clients{Typed: typed, Dynamic: dyn}, 0, opts)
+	reg := registry.NewInCluster(registry.Clients{Typed: typed, Dynamic: dyn}, opts)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := reg.Prewarm(ctx, registry.InClusterContext); err != nil {

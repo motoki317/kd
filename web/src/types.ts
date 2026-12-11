@@ -63,7 +63,7 @@ export interface ContainerUsage {
 
 // Usage is live consumption keyed by object UID (both Nodes and Pods). Kept separate from KNode so
 // the ~15s usage refresh never re-diffs the graph store. Delivered inside the `capacity` event.
-export interface Usage {
+interface Usage {
   items: Record<string, ResourceUsage>
 }
 

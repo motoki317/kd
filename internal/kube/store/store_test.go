@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/motoki317/kd/internal/kube"
 	"github.com/motoki317/kd/internal/kube/discovery"
 )
 
@@ -241,11 +242,11 @@ func TestStoreSnapshotNodesAndPods(t *testing.T) {
 }
 
 func TestStoreSnapshotClusterSentinel(t *testing.T) {
-	// SnapshotNamespace(ClusterScope) is the same as SnapshotCluster — API handlers use
+	// SnapshotNamespace(kube.ClusterScope) is the same as SnapshotCluster — API handlers use
 	// the sentinel namespace name to route into the cluster scope.
 	c := startTestStore(t, ns("alpha"), node("node-1"))
-	if len(c.SnapshotNamespace(ClusterScope)) == 0 {
-		t.Error("SnapshotNamespace(ClusterScope) returned empty; want cluster-scoped objects")
+	if len(c.SnapshotNamespace(kube.ClusterScope)) == 0 {
+		t.Error("SnapshotNamespace(kube.ClusterScope) returned empty; want cluster-scoped objects")
 	}
 }
 

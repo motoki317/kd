@@ -11,13 +11,9 @@ package rbac
 import (
 	"strings"
 	"sync"
-)
 
-// ClusterScope is the scope value callers pass as Enforce's namespace argument to authorize
-// cluster-scoped resources (Nodes, PersistentVolumes, CRDs, …). The underscores make it
-// impossible as a real namespace name (not a DNS label), so it can never collide. Policy
-// authors never write it — a rule opts into cluster scope with `clusterScoped: true`.
-const ClusterScope = "__cluster__"
+	"github.com/motoki317/kd/internal/kube"
+)
 
 // Built-in role names, always defined regardless of the loaded policy file.
 const (
@@ -51,7 +47,7 @@ func (r rule) matches(scope string, resources []string, action string) bool {
 // scope field at all matches everything, so a bare deny guardrail (and the built-in roles)
 // cannot be sidestepped through cluster-scoped resources.
 func (r rule) matchesScope(scope string) bool {
-	if scope == ClusterScope {
+	if scope == kube.ClusterScope {
 		if r.clusterScoped != nil {
 			return *r.clusterScoped
 		}
@@ -129,7 +125,7 @@ func (e *Enforcer) Replace(p *Policy) {
 }
 
 // Enforce reports whether the caller {user, groups} may perform action on resource in
-// namespace — a real namespace name, or ClusterScope for cluster-scoped resources.
+// namespace — a real namespace name, or kube.ClusterScope for cluster-scoped resources.
 func (e *Enforcer) Enforce(user string, groups []string, namespace, resource, action string) bool {
 	return e.EnforceAny(user, groups, namespace, []string{resource}, action)
 }

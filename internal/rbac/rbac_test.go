@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/motoki317/kd/internal/kube"
 )
 
 // mustEnforcer builds an Enforcer from a policy.yaml document.
@@ -181,7 +183,7 @@ roles:
 users:
   ops: [node-viewer]
 `,
-			user: "ops", ns: ClusterScope, resource: "nodes",
+			user: "ops", ns: kube.ClusterScope, resource: "nodes",
 			want: true,
 		},
 		{
@@ -209,12 +211,12 @@ roles:
 users:
   dev: [all-namespaces]
 `,
-			user: "dev", ns: ClusterScope, resource: "nodes",
+			user: "dev", ns: kube.ClusterScope, resource: "nodes",
 			want: false,
 		},
 		{
 			name: "a rule with no scope field covers the cluster scope (viewer default)",
-			user: "anyone", ns: ClusterScope, resource: "nodes", action: "list",
+			user: "anyone", ns: kube.ClusterScope, resource: "nodes", action: "list",
 			want: true,
 		},
 		{
@@ -228,7 +230,7 @@ roles:
 users:
   dev: [namespaced-only]
 `,
-			user: "dev", ns: ClusterScope, resource: "nodes",
+			user: "dev", ns: kube.ClusterScope, resource: "nodes",
 			want: false,
 		},
 		{

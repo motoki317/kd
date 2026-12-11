@@ -32,7 +32,7 @@ func rl(cpu, mem string) corev1.ResourceList {
 // A nil metrics client means metrics-server is absent: BuildUsage must return (nil, nil) so the SSE
 // handler treats it as a graceful no-op, not an error (the documented contract).
 func TestBuildUsageNilClient(t *testing.T) {
-	u, err := BuildUsage(context.Background(), nil, "shop", false, nil, nil)
+	u, err := BuildUsage(context.Background(), nil, nil, nil)
 	if u != nil || err != nil {
 		t.Errorf("BuildUsage(nil mc) = (%v, %v), want (nil, nil)", u, err)
 	}
