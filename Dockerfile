@@ -1,5 +1,3 @@
-# Build the client, embed it into the Go binary, and ship a minimal static image.
-
 FROM node:24-alpine AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
@@ -10,14 +8,11 @@ RUN npm run build
 
 FROM golang:1.26-alpine AS server
 WORKDIR /src
-# git: the build stamps internal/version from `git describe` (the .git dir rides in via COPY . .),
-# matching `just build`, so a local `docker build .` carries the same identity. Keep .git in the
-# build context (do not add a .dockerignore that drops it) or the stamp falls back to "dev".
+# The image version falls back to dev when the build context lacks usable Git metadata.
 RUN apk add --no-cache git
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-# Bring in the built client so go:embed (embed_web tag) can include it.
 COPY --from=web /internal/server/webdist ./internal/server/webdist
 # safe.directory clears git's dubious-ownership guard on the root-owned copy; --match 'v[0-9]*'
 # picks the app tag (vX.Y.Z), never the chart-v* tags sharing the commit.

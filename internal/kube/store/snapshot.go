@@ -99,30 +99,8 @@ func (c *Cache) SnapshotNodesAndPods() []runtime.Object {
 	return out
 }
 
-// appendRideAlong adds cluster-scoped objects associated with the namespaced objects already in
-// `out`. Resolved references:
-//   - metadata.ownerReferences UID → any cluster-scoped object with that UID
-//   - PVC.spec.volumeName → PersistentVolume
-//   - RoleBinding.roleRef → ClusterRole (when roleRef.kind == ClusterRole)
-//   - a ClusterRoleBinding that binds a ServiceAccount in this namespace → that binding, plus a
-//     second hop to the ClusterRole it grants
-//
-// The RBAC chain is what lets a namespace's RBAC relationship view show the cluster-scoped grants
-// its ServiceAccounts actually hold: a namespaced RoleBinding can grant a ClusterRole, and a
-// cluster-scoped ClusterRoleBinding can grant one to a namespaced SA — both otherwise invisible
-// from inside the namespace, so their `binds` edges were dropped for want of a target node. The
-// ClusterRoleBinding is the one reference resolved in REVERSE (the cluster-scoped object names the
-// namespaced SA, not vice-versa), so it costs a scan of every ClusterRoleBinding — bounded by
-// ClusterRoleBinding cardinality (low in practice), unlike the others which stay bounded by the
-// namespace's own reference fan-out.
-//
-// A Pod's Node is deliberately NOT pulled in: the pod↔node story lives in the Nodes group-by
-// (capacity) view, and the `scheduledOn` edge isn't surfaced by any relationship category, so a
-// rode-along Node only ever appeared as a permanently-orphaned card in the namespace graph.
-//
-// Lookups go through the per-informer indexer: UID via the uidIndex secondary index
-// (installed by registerLocked), Node/PV/ClusterRole by name via the default key index. Each
-// keyed lookup is O(|refs|); the ClusterRoleBinding scan is O(|ClusterRoleBindings|).
+// Include cluster-scoped endpoints so namespace relationship edges have both ends. A Pod's Node
+// belongs in the capacity view, not as an isolated card in the namespace graph.
 func appendRideAlong(out []runtime.Object, resources []Resource) []runtime.Object {
 	if len(out) == 0 {
 		return out

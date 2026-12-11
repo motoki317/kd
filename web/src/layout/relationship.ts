@@ -393,25 +393,8 @@ function placeColumns(nodes: KNode[], edges: KEdge[], hubs: Hub[], wrapped: Set<
   let cx = 0
   for (const r of ranks) { colLeft.set(r, cx); cx += colWidth.get(r)! + COLUMN_GAP }
 
-  // Within each column we place one GROUP (same parent + same kind) at a time, vertically CENTRED on
-  // the MEAN of its referrers' already-placed centres — columns are processed left→right (ranks
-  // ascending), so by the time a child column is laid out every referrer in a shallower column has a
-  // real position recorded in `placedCenter`. With one referrer (the ownership view) that mean IS the
-  // parent's centre: this is what keeps children "right next to" their parent — re-packing a parent
-  // column moves a card off its raw Dagre seed, and a child centred on the seed (the old behaviour)
-  // drifted away. With several referrers (Ownership + Network: a Pod fed by both its ReplicaSet and a
-  // Service) the group sits midway between them, so every tree reads the same instead of each pod
-  // snapping to whichever single referrer happened to win the primary-parent pick. A group with no
-  // placed referrer (a root / fan-in source) falls back to its own seed. Units INSIDE a group are
-  // ordered by natural name (so a StatefulSet's pods read web-0,1,2) and packed tight (COL_V_GAP).
-  //
-  // Overlapping groups are de-overlapped by a standard 1-D cluster merge rather than a one-directional
-  // push-down: when a group would collide with the one above it the two merge into a CLUSTER laid out
-  // contiguously, and the cluster is positioned to minimise the squared distance of every member from its
-  // own desired centre (T = mean(desired − offset)). So a parent's many children straddle the parent's
-  // height instead of all starting at it and cascading down — the "centred around the parent" the user
-  // asked for. The connecting gap is kind-aware (same kind COL_V_GAP, different kinds the wider BLOCK_GAP)
-  // so each kind still reads as its own group and a dense column never blows up vertically.
+  // Center each sibling group on its referrers' final positions, not their Dagre seeds.
+  // Walking columns left to right makes shallower referrers available first.
   const placedCenter = new Map<string, number>()
   for (const r of ranks) {
     const col = units.filter((u) => u.rank === r)

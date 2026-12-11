@@ -36,9 +36,9 @@ type Status string
 
 const (
 	StatusPending Status = "pending" // never accessed; no build attempted yet
-	StatusSyncing Status = "syncing" // build started, informers not yet ready
-	StatusReady   Status = "ready"   // informers synced; cache serves snapshots
-	StatusError   Status = "error"   // build or sync failed; Err() carries the cause
+	StatusSyncing Status = "syncing" // cache build in progress
+	StatusReady   Status = "ready"   // watches started; snapshots can still be partial
+	StatusError   Status = "error"   // cache build failed; ContextInfo.Error carries the cause
 )
 
 // ContextInfo is a per-context status snapshot for the API surface.
@@ -202,11 +202,7 @@ func (r *Registry) Get(ctx context.Context, name string) (*store.Cache, error) {
 	}
 }
 
-// Prewarm builds the cache for the named context AND waits for its initial sync to complete,
-// returning the build error. Intended for the default context on startup so the cache lands fully
-// populated. Get alone returns as soon as the cache is serving (watches started) — Prewarm adds the
-// sync wait, so it is the "ready-to-use" signal. Production runs it in the background, so the wait
-// never delays startup; tests rely on it for a deterministic, fully-synced cache.
+// Prewarm also waits for the initial sync so startup can report the default context separately.
 func (r *Registry) Prewarm(ctx context.Context, name string) error {
 	c, err := r.Get(ctx, name)
 	if err != nil {
@@ -242,11 +238,7 @@ func (r *Registry) getOrCreate(name string) *entry {
 
 func (r *Registry) runBuild(name string, e *entry) {
 	defer close(e.ready)
-	// Log lazily-built contexts (a UI context switch) the same way main.go logs the default at
-	// startup, so the server log shows the switch being handled instead of going silent — the
-	// "nothing happens, no 'connecting to cluster' log" an operator sees on a multi-context switch.
-	// The default context is already logged (with a full-sync "connected") around the startup
-	// Prewarm, so skip it here to avoid a duplicate line.
+	// Prewarm logs the default context at startup; report context switches here.
 	lazy := name != r.current
 	connStart := time.Now()
 	if lazy {

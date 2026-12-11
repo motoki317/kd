@@ -60,11 +60,7 @@ var typedFactories = map[string]func() runtime.Object{
 
 type typedGVK struct{ kind, apiVersion string }
 
-// typeToGVK reverses typedFactories: a concrete Go pointer type → its apiVersion + kind. Built once from
-// typedFactories so the kind↔type mapping has ONE source of truth — kindFromType used to hand-maintain
-// the inverse as a type switch and had already drifted (missing NetworkPolicy/PodDisruptionBudget/
-// ResourceQuota, all kinds with real Node logic). The key split runs here at init, so kindFromType is a
-// total lookup and a malformed factory key fails loudly on package load rather than mid-request.
+// Derive the reverse lookup from the factories so typed objects without TypeMeta use the same GVK.
 var typeToGVK = func() map[reflect.Type]typedGVK {
 	m := make(map[reflect.Type]typedGVK, len(typedFactories))
 	for key, factory := range typedFactories {
@@ -76,10 +72,6 @@ var typeToGVK = func() map[reflect.Type]typedGVK {
 	return m
 }()
 
-// kindFromType recovers kind/apiVersion from a typed object's concrete Go type, for the describe() path
-// where TypeMeta is empty. Derived from typedFactories via typeToGVK so it cannot drift from the factory
-// list; a type kd has no typed factory for yields the zero value "","" (as the old type switch's default
-// did) rather than a panic.
 func kindFromType(obj runtime.Object) (kind, apiVersion string) {
 	gvk := typeToGVK[reflect.TypeOf(obj)]
 	return gvk.kind, gvk.apiVersion
@@ -98,8 +90,6 @@ func AsTypedSlice(objs []runtime.Object) []runtime.Object {
 	return out
 }
 
-// gvkKey is the string form used as the typedFactories map key. Centralized so the format
-// is defined once and changes (e.g. switching to a different separator) only happen here.
 func gvkKey(gvk schema.GroupVersionKind) string {
 	return gvk.GroupVersion().String() + "/" + gvk.Kind
 }

@@ -174,10 +174,6 @@ func resolveKind(w http.ResponseWriter, r *http.Request, s Store) (schema.GroupK
 	return schema.GroupKind{Kind: schema.ParseGroupKind(key).Kind, Group: gvr.Group}, gvr, true
 }
 
-// requireIdentity returns the authenticated identity, writing a 401 and reporting false when the
-// proxy-auth middleware attached none. The single "identity or 401" gate for handlers that need the
-// caller's identity but do their own authorization (namespace listing) or none — authorizeAny layers
-// the enforcer check on top of it.
 func (a *API) requireIdentity(w http.ResponseWriter, r *http.Request) (auth.Identity, bool) {
 	id, ok := auth.FromContext(r.Context())
 	if !ok {
@@ -203,9 +199,6 @@ type contextsResponse struct {
 	Build version.Info `json:"build"`
 }
 
-// handleContexts reports the available contexts so the client can render (or hide) the
-// switcher and pick a default. Unauthenticated callers are still served — the listing is
-// public so the page can render the switcher before any namespace fetch has authorized.
 func (a *API) handleContexts(w http.ResponseWriter, r *http.Request) {
 	infos := a.contexts.List()
 	entries := make([]contextEntry, 0, len(infos))
@@ -243,19 +236,8 @@ func (a *API) handleNamespaces(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, namespacesResponse{Namespaces: a.namespaceEntries(store, id)})
 }
 
-// waitForNamespaceSync blocks (bounded) until the informers have settled, so the namespace-health
-// rollup summarizes a real cache rather than a half-synced one. Shared by the REST handler and the
-// SSE stream's first push.
-//
-// Serve the FULL namespace list, not the half-synced partial a just-built context starts with: the
-// registry returns a cache the instant its watches start, so a UI context switch's first read
-// otherwise saw only the cluster sentinel. The list wait is bounded so a never-syncing informer
-// (RBAC-denied namespaces watch) falls through to whatever ListNamespaces has rather than hanging.
-// Then briefly wait for the RESOURCE informers too: a cold context otherwise summarizes a half-synced
-// snapshot — a Service whose endpoints haven't listed yet reads "no endpoints", pods aren't Running
-// yet — flashing many namespaces a transient Degraded (caught dogfooding a large remote cluster). The
-// resource wait is a shorter budget so a slow or denied GVR delays the sidebar at most a moment; if
-// sync outlasts it, the stream's next refresh self-corrects.
+// A partial cache can make healthy namespaces look degraded. Bound both waits so a denied
+// watch cannot hold the sidebar open indefinitely.
 func (a *API) waitForNamespaceSync(ctx context.Context, store Store) {
 	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	store.WaitForNamespacesSync(waitCtx)

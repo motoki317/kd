@@ -374,22 +374,8 @@ func (c *Cache) recordWatchErr(gvr schema.GroupVersionResource, err error) {
 	slog.Warn("store: watch error", "gvr", gvr.String(), "err", err)
 }
 
-// startCRDWatcher attaches an event handler to the CRD informer (starting one on-demand if CRDs
-// were not eager-loaded) so the store can track CRD installs and removals at runtime. An install
-// triggers a fresh discovery that registers the new GVR; a removal drops the GVR from the
-// cached resource set (see removeResourcesForCRD) so snapshots stop surfacing its objects.
-//
-// A burst of CRD installs (Helm chart with 30 CRDs) triggers many add events back-to-back.
-// Each is dispatched to triggerReconcile which coalesces via reconcileRunning/Pending so the
-// expensive discovery round-trip runs at most once per burst, off the informer goroutine.
-//
-// Deletes are handled directly rather than by rediscovering: the delete event names the gone
-// CRD precisely, whereas diffing a fresh discovery would be unsafe — Discover returns partial
-// results without error when an aggregated API is transiently down, so a flap could masquerade
-// as a removed resource and evict healthy GVRs. The removed CRD's underlying informer goroutine
-// is NOT stopped (the dynamic factory exposes no per-informer stop); it keeps retrying a watch
-// that 404s, throttled via recordWatchErr until process exit. That leak is bounded — one per
-// removed CRD — and acceptable; the user-visible ghost nodes are what removeResourcesForCRD fixes.
+// Evict only on an explicit CRD deletion: discovery can omit healthy kinds during a partial outage.
+// The dynamic factory cannot stop an individual informer, so the deleted kind's watch retries.
 func (c *Cache) startCRDWatcher(ctx context.Context) {
 	c.mu.Lock()
 	r, ok := c.resources[crdsGVR]
