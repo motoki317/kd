@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
 
+	"github.com/motoki317/kd/internal/kube/discovery"
 	"github.com/motoki317/kd/internal/kube/registry"
 	"github.com/motoki317/kd/internal/kube/store"
 )
@@ -134,3 +136,94 @@ var (
 	_ kubernetes.Interface = (kubernetes.Interface)(nil)
 	_ dynamic.Interface    = (dynamic.Interface)(nil)
 )
+
+func TestFailedBuildCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var builds atomic.Int32
+		want := errors.New("temporarily unavailable")
+		r := registry.NewWithBuilder("alpha", []string{"alpha"}, store.Options{}, func(string) (registry.Clients, error) {
+			builds.Add(1)
+			time.Sleep(2 * time.Second)
+			return registry.Clients{}, want
+		})
+		for attempt := 1; attempt <= 2; attempt++ {
+			var callers sync.WaitGroup
+			for range 32 {
+				callers.Go(func() {
+					if _, err := r.Get(t.Context(), ""); !errors.Is(err, want) {
+						t.Errorf("Get: %v, want %v", err, want)
+					}
+				})
+			}
+			callers.Wait()
+			time.Sleep(time.Second - time.Nanosecond)
+			if _, err := r.Get(t.Context(), ""); !errors.Is(err, want) {
+				t.Fatalf("Get during cooldown: %v, want %v", err, want)
+			}
+			if got := int(builds.Load()); got != attempt {
+				t.Fatalf("builds = %d, want %d", got, attempt)
+			}
+			time.Sleep(time.Nanosecond)
+		}
+	})
+}
+
+type discoverFunc func(context.Context) ([]discovery.Resource, error)
+
+func (f discoverFunc) Discover(ctx context.Context) ([]discovery.Resource, error) { return f(ctx) }
+
+func TestRetryAfterDiscoveryError(t *testing.T) {
+	want := errors.New("discovery unavailable")
+	started := make(chan context.Context, 1)
+	release := make(chan struct{})
+	defer close(release)
+	var calls atomic.Int32
+	disc := discoverFunc(func(ctx context.Context) ([]discovery.Resource, error) {
+		if calls.Add(1) == 1 {
+			return nil, want
+		}
+		started <- ctx
+		<-release
+		return nil, nil
+	})
+	r := registry.NewInCluster(fakeClients(), store.Options{Discoverer: disc})
+	if err := r.Prewarm(t.Context(), ""); !errors.Is(err, want) {
+		t.Fatalf("Prewarm: %v, want %v", err, want)
+	}
+	time.Sleep(time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { _, err := r.Get(ctx, ""); result <- err }()
+	select {
+	case buildCtx := <-started:
+		cancel()
+		select {
+		case err := <-result:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled Get: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Get did not return after caller cancellation")
+		}
+		if err := buildCtx.Err(); err != nil {
+			t.Fatalf("canceling Get canceled cache startup: %v", err)
+		}
+	case err := <-result:
+		t.Fatalf("retry did not start: %v", err)
+	}
+	if got := r.List()[0]; got.Status != registry.StatusSyncing || got.Error != "" {
+		t.Fatalf("during retry: %+v", got)
+	}
+	release <- struct{}{}
+	cache, err := r.Get(t.Context(), "")
+	if err != nil || cache == nil {
+		t.Fatalf("after retry: cache=%p err=%v", cache, err)
+	}
+	if got := r.List()[0]; got.Status != registry.StatusReady || got.Error != "" {
+		t.Fatalf("after retry: %+v", got)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("discovery calls = %d, want 2", calls.Load())
+	}
+}

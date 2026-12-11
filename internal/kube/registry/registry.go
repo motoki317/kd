@@ -95,12 +95,14 @@ const (
 	modeKubeconfig
 )
 
+const buildRetryDelay = time.Second
+
 type entry struct {
-	once   sync.Once
-	ready  chan struct{} // closed when the build finishes (success or error)
-	cache  *store.Cache
-	err    error
-	status Status // updated under registry.mu
+	retryAfter time.Time
+	ready      chan struct{} // closed when the build finishes (success or error)
+	cache      *store.Cache
+	err        error
+	status     Status // updated under registry.mu
 }
 
 // NewInCluster returns a single-context registry over the given in-cluster clients. The
@@ -181,8 +183,8 @@ func (r *Registry) knownNamesLocked() []string {
 	return out
 }
 
-// Get returns the cache for the named context, building it (and waiting for the initial
-// informer sync) on first access. Concurrent first-callers share one build via single-flight.
+// Get returns the cache once its watches have started. Callers share a build attempt;
+// after a failure, Get can start another attempt once the cooldown expires.
 // Empty name resolves to the default context.
 func (r *Registry) Get(ctx context.Context, name string) (*store.Cache, error) {
 	if name == "" {
@@ -192,8 +194,6 @@ func (r *Registry) Get(ctx context.Context, name string) (*store.Cache, error) {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownContext, name)
 	}
 	e := r.getOrCreate(name)
-	// Kick the build off lazily; once.Do guarantees a single build per entry across goroutines.
-	go e.once.Do(func() { r.runBuild(name, e) })
 	select {
 	case <-e.ready:
 		return e.cache, e.err
@@ -231,16 +231,15 @@ func (r *Registry) known(name string) bool {
 func (r *Registry) getOrCreate(name string) *entry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e, ok := r.entries[name]; ok {
+	if e := r.entries[name]; e != nil && (e.err == nil || time.Now().Before(e.retryAfter)) {
 		return e
 	}
 	e := &entry{ready: make(chan struct{}), status: StatusSyncing}
 	r.entries[name] = e
+	go r.runBuild(name, e)
 	return e
 }
 
-// runBuild constructs the clients + cache for one context and starts its informers. Runs
-// once per entry (guarded by entry.once). Closes ready so waiters can proceed.
 func (r *Registry) runBuild(name string, e *entry) {
 	defer close(e.ready)
 	// Log lazily-built contexts (a UI context switch) the same way main.go logs the default at
@@ -258,7 +257,7 @@ func (r *Registry) runBuild(name string, e *entry) {
 		if lazy {
 			slog.Error("cluster connection failed", "context", name, "err", err)
 		}
-		r.setStatus(e, StatusError, err)
+		r.failBuild(e, err)
 		return
 	}
 	// nil disc → store.New defaults to discovery.FromClient(clients.Typed.Discovery()), so the
@@ -271,7 +270,7 @@ func (r *Registry) runBuild(name string, e *entry) {
 		if lazy {
 			slog.Error("cluster connection failed", "context", name, "err", err)
 		}
-		r.setStatus(e, StatusError, fmt.Errorf("registry: start cache for %q: %w", name, err))
+		r.failBuild(e, fmt.Errorf("registry: start cache for %q: %w", name, err))
 		return
 	}
 	if lazy {
@@ -279,16 +278,14 @@ func (r *Registry) runBuild(name string, e *entry) {
 	}
 	r.mu.Lock()
 	e.cache = c
-	e.err = nil
 	e.status = StatusReady
 	r.mu.Unlock()
 }
 
-func (r *Registry) setStatus(e *entry, s Status, err error) {
+func (r *Registry) failBuild(e *entry, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	e.status = s
-	if err != nil {
-		e.err = err
-	}
+	e.err = err
+	e.status = StatusError
+	e.retryAfter = time.Now().Add(buildRetryDelay)
 }
