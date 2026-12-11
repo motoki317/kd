@@ -1,11 +1,6 @@
 package graph
 
-import (
-	"cmp"
-	"slices"
-
-	"k8s.io/apimachinery/pkg/runtime"
-)
+import "k8s.io/apimachinery/pkg/runtime"
 
 // severity orders health from most to least attention-worthy, for rolling many resources up into
 // a single namespace indicator.
@@ -46,10 +41,8 @@ func summarize(objs []runtime.Object, clusterScope bool) Summary {
 	return SummarizeBuilt(Build(objs), clusterScope)
 }
 
-// SummarizeBuilt rolls up an already-built graph (no rebuild), so callers that already have one
-// — the SSE stream computes both the filtered graph and the namespace's summary from the same
-// source — don't pay for two builds. clusterScope picks per-namespace (false) vs cluster-scope
-// (true) rollup, mirroring Summarize/SummarizeCluster.
+// SummarizeBuilt lets the stream summarize the same graph it sends, without rebuilding it.
+// clusterScope selects cluster-scoped nodes instead of namespaced nodes.
 func SummarizeBuilt(g *Graph, clusterScope bool) Summary {
 	s := Summary{Health: HealthHealthy}
 	for _, n := range g.Nodes {
@@ -75,69 +68,4 @@ func SummarizeBuilt(g *Graph, clusterScope bool) Summary {
 		}
 	}
 	return s
-}
-
-// PodIdentity identifies a pod across a multi-namespace snapshot.
-type PodIdentity struct {
-	Namespace string
-	Name      string
-}
-
-// DescendantPods returns every Pod reachable from the given node by following ownerReference edges
-// downward, qualified by namespace for multi-namespace snapshots. BuildForLogs keeps completed pods
-// reachable here even though the displayed graph drops them.
-func (g *Graph) DescendantPods(id string) []PodIdentity {
-	byID := make(map[string]Node, len(g.Nodes))
-	for _, n := range g.Nodes {
-		byID[n.ID] = n
-	}
-	var pods []PodIdentity
-	for _, descendantID := range g.DescendantIDs(id) {
-		if n := byID[descendantID]; n.Kind == "Pod" {
-			pods = append(pods, PodIdentity{Namespace: n.Namespace, Name: n.Name})
-		}
-	}
-	slices.SortFunc(pods, func(a, b PodIdentity) int {
-		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
-	})
-	return pods
-}
-
-// NodeID returns the id of the node with the given kind and name, or "" if none — a small helper for
-// API handlers resolving a {kind}/{name} request path to a graph node.
-func (g *Graph) NodeID(kind, name string) string {
-	for _, n := range g.Nodes {
-		if n.Kind == kind && n.Name == name {
-			return n.ID
-		}
-	}
-	return ""
-}
-
-// DescendantIDs returns the given node's id plus every node reachable from it through
-// ownerReference edges (the whole subtree). Used to aggregate a controller's events across its
-// ReplicaSets and Pods, where the actionable events (scheduling, image pull) actually land.
-func (g *Graph) DescendantIDs(id string) []string {
-	children := map[string][]string{}
-	for _, e := range g.Edges {
-		if e.Type == EdgeOwner {
-			children[e.From] = append(children[e.From], e.To)
-		}
-	}
-	var out []string
-	seen := map[string]bool{}
-	var walk func(string)
-	walk = func(cur string) {
-		if seen[cur] {
-			return
-		}
-		seen[cur] = true
-		out = append(out, cur)
-		for _, c := range children[cur] {
-			walk(c)
-		}
-	}
-	walk(id)
-	slices.Sort(out)
-	return out
 }

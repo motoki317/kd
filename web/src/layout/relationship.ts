@@ -50,7 +50,7 @@ function placeSkeletonNode(n: KNode, cx: number, cy: number): PositionedNode {
 
 // orphanBlock lays one kind's UNCONNECTED (parentless) nodes into a single collapsible grid block —
 // the same compact fold a hub's per-kind leaves get, but with no hub to hang off. The ownership view
-// keeps every resource in the namespace (filter.go allNodes), so a namespace's loose ConfigMaps,
+// keeps every resource in the namespace, so a namespace's loose ConfigMaps,
 // Secrets, EphemeralReports, … would otherwise be a wall of single cards; folded per kind they read as
 // one framed "+N more" block. Every cell carries the `orphan:<kind>` collapseGroup so connGroups draws
 // the dashed frame, and the pill drives expand/collapse through the same key as any other fold.
