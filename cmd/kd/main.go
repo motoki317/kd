@@ -128,7 +128,7 @@ func run() error {
 
 	// Bind before announcing so the banner's URLs are reachable the instant they're printed (and
 	// so a port conflict fails loudly here rather than after a misleading "ready").
-	ln, err := net.Listen("tcp", cfg.Addr)
+	ln, err := net.Listen("tcp", cfg.ListenAddr(devUser))
 	if err != nil {
 		return err
 	}

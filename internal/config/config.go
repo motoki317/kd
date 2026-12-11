@@ -86,7 +86,7 @@ func Load(args []string) (Config, error) {
 		fs.DurationVar(p, name, fallback, usage)
 	}
 	fs.BoolVar(&c.Version, "version", false, "print the build version and commit, then exit")
-	fs.StringVar(&c.Addr, "addr", envOr("KD_ADDR", ":9123"), "HTTP listen address")
+	fs.StringVar(&c.Addr, "addr", envOr("KD_ADDR", ""), "HTTP listen address (default 127.0.0.1:9123 in dev mode, otherwise :9123)")
 	fs.StringVar(&c.UserHeader, "user-header", envOr("KD_USER_HEADER", DefaultUserHeader), "request header carrying the authenticated username")
 	fs.StringVar(&c.GroupsHeader, "groups-header", envOr("KD_GROUPS_HEADER", ""), "optional request header carrying the user's groups")
 	fs.StringVar(&c.GroupsDelimiter, "groups-delimiter", envOr("KD_GROUPS_DELIMITER", ","), "delimiter splitting the groups header value")
@@ -185,4 +185,15 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// ListenAddr keeps a fixed development identity off the LAN unless the operator opts in.
+func (c Config) ListenAddr(devUser string) string {
+	if c.Addr != "" {
+		return c.Addr
+	}
+	if devUser != "" {
+		return "127.0.0.1:9123"
+	}
+	return ":9123"
 }
