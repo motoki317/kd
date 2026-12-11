@@ -2,7 +2,8 @@
 # explain the contradiction in words ("last exit: Completed — run one-shot work as a Job").
 apiVersion: v1
 kind: Namespace
-metadata: { name: diag-exit0 }
+metadata:
+  name: diag-exit0
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -12,12 +13,17 @@ metadata:
 spec:
   replicas: 1
   selector:
-    matchLabels: { app: exit0 }
+    matchLabels:
+      app: exit0
   template:
     metadata:
-      labels: { app: exit0 }
+      labels:
+        app: exit0
     spec:
       containers:
         - name: app
           image: busybox:1.36
-          command: ["sh", "-c", "echo done; exit 0"]
+          command:
+            - "sh"
+            - "-c"
+            - "echo done; exit 0"

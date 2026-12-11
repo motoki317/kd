@@ -68,7 +68,7 @@ KUBECONFIG=/tmp/kd-demo.kubeconfig ./kd -dev-user dev -addr :8099   # background
   (`Kind/ns/name` cross-namespace). URL-encode an ARN-style context name.
 - SSE settles ~6 s after open; a remote context's FIRST informer sync takes ~15–25 s (it shows
   `pending` in `/api/v1/contexts` until touched — trigger it by requesting its namespaces).
-- kd discovers GVRs at startup: after installing a CRD, restart kd or the new kind never appears.
+- kd watches CRDs and refreshes discovery when they change. A new kind needs list and watch permissions, not a restart.
 
 ## Driving the UI (agent-browser)
 

@@ -96,12 +96,15 @@ finds about zero high-value items.
 
 - Proxy auth trusts `X-Forwarded-User` from `github.com/motoki317/manifest/.common/traefik-forward-auth`;
   Grafana uses the same header via `auth.proxy`.
-- Toolchain: Go 1.26.2, Node 24.14.1 (npm/corepack only), kubectl 1.36.
+- Toolchain: [Go module](go.mod), [CI](.github/workflows/ci.yaml), and [Nix development shell](flake.nix).
 
 ## Traps
 
 - Plain `go build` serves a placeholder; `just build` sets `embed_web` (`internal/server/assets_*.go`).
 - Events are live, not cached: do NOT read them from `SnapshotNamespace` or enable them in the handler
   fixture (`internal/api/events.go`, `internal/api/api_test.go`).
-- Graph `nodes` and `edges` are `[]`, never `null`; preserve the server wire guard and defensive client
-  reducers (`internal/kube/graph/build.go`, `web/src/graphState.ts`).
+- Keep client reducers defensive against malformed stream payloads (`web/src/graphState.ts`).
+
+## Docs
+
+Keep the README short. [Run kd locally](docs/quickstart.md) is the only quick start: one worked example, commands first, readable in three minutes. Keep task instructions in guides and settings in dictionary-style references. Link to each topic rather than copying it. Use block YAML in documentation and examples; retain explicit empty collections when omission changes the meaning.

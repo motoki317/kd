@@ -29,7 +29,7 @@ emergency shapes (unschedulable, ImagePullBackOff, OOM crashloop, failed Workflo
 
 Small deferrals (reopen on operator ask): per-line truncation for multi-KB log
 lines; logs-header chip stacking at phone width; co-routed multi-type edges draw identical paths;
-drawer-overlay Tab-bleed at phone width + modal-help inert siblings; TopologyToolbar extraction;
+drawer-overlay Tab-bleed at phone width + modal-help inert siblings;
 manifest format-toggle drops the find scroll anchor; one unreproduced ghost-clear on SSE reconnect
 (watch for it); Volumes-lens typed/depth-limited spotlight walk (regression risk to the ownership
 spotlight).
@@ -90,11 +90,6 @@ inherits the analysis.
   idempotent (`graphState.fromSnapshot` + `reconcile`) and cheap (~100 ms); real resume needs a
   server-side patch ring buffer + overflow fallback for a payoff re-snapshot already delivers.
   *Reopen when:* a streaming-v2 effort is on the table anyway (e.g. exec/attach over WebSocket).
-- **Manifest syntax highlighting** — *dependency/bug cost on a secondary view.* Needs a highlighter
-  dependency (bundle cost) or a hand-rolled YAML+JSON tokenizer (real edge cases), for a
-  drill-into-raw view where in-manifest find already locates fields and plain output matches
-  `kubectl`. *Reopen when:* operators report the manifest is hard to scan — then prefer a
-  dependency-free "dim the keys" pass, verified against the format toggle + find overlay.
 - **Collapse non-leaf same-kind siblings** — *effectively absent in the model.* Connectivity collapse
   folds only degree-1 leaves; >8 subtree-owning same-kind siblings under one parent don't occur in
   kd's graph, and synthesizing bundle edges is real risk for no benefit. *Reopen when:* a concrete
