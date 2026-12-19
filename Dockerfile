@@ -6,7 +6,7 @@ COPY web/ ./
 # Emits into the Go server package (see web/vite.config.ts outDir).
 RUN npm run build
 
-FROM golang:1.26-alpine AS server
+FROM golang:1.27-alpine AS server
 WORKDIR /src
 # The image version falls back to dev when the build context lacks usable Git metadata.
 RUN apk add --no-cache git
