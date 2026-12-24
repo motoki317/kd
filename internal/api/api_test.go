@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -995,6 +996,39 @@ func contains(s []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// Shutdown waits for open requests, so a stream that outlives CloseStreams would hold it.
+func TestCloseStreamsEndsOnlyStreams(t *testing.T) {
+	reg := registry.NewInCluster(registry.Clients{Typed: fake.NewSimpleClientset(), Dynamic: dynamicfake.NewSimpleDynamicClient(scheme.Scheme)},
+		store.Options{Discoverer: discovery.Static(fixtureResources)})
+	if err := reg.Prewarm(t.Context(), registry.InClusterContext); err != nil {
+		t.Fatal(err)
+	}
+	p, err := rbac.Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := api.New(api.FromRegistry(reg), rbac.NewEnforcer(p))
+	srv := httptest.NewServer(auth.Config{UserHeader: "X-Forwarded-User"}.Middleware(a.Routes()))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+ctxPath+"/namespaces/shop/graph/stream", nil)
+	req.Header.Set("X-Forwarded-User", "alice")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	a.CloseStreams()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Errorf("the stream stayed open: %v", err)
+	}
+	if resp, _ := get(t, srv, ctxPath+"/namespaces/shop/graph", "alice"); resp.StatusCode != http.StatusOK {
+		t.Errorf("plain request = %d, want 200", resp.StatusCode)
+	}
 }
 
 func TestDashboardScopesCapacityAndNamespaceObjects(t *testing.T) {
