@@ -61,7 +61,7 @@ export function splitForFold(
 // running/failed ones own Pods (so they have degree > 1) and therefore never folded, leaving the
 // column cluttered no matter how many runs piled up. Here we fold across the WHOLE same-kind group,
 // status-agnostic: the head+tail of the natural-sorted run stay (with their subtrees), the hidden
-// middle — and its descendant subtrees — folds away behind one pill, all restored on expand.
+// middle — and the subtrees that only it uses — folds away behind one pill, all restored on expand.
 //
 // It runs as a pre-layout graph rewrite (returns reduced nodes+edges plus synthetic pill nodes) so
 // the intricate column / leaf-block placement downstream is untouched: a pill is just another child
@@ -75,6 +75,7 @@ export function foldSiblingSubtrees(
   edges: KEdge[],
   expanded: ReadonlySet<string>,
   prioritize?: (n: KNode) => boolean,
+  hiddenParents: ReadonlySet<string> = new Set(),
 ): { nodes: KNode[]; edges: KEdge[] } {
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const childEdgesOf = new Map<string, KEdge[]>()
@@ -86,22 +87,11 @@ export function foldSiblingSubtrees(
     else childEdgesOf.set(e.from, [e])
     isParent.add(e.from)
   }
-  // descendantsOf collects every node reachable downward from the given roots (excluding the roots),
-  // following child edges — the subtree that folds away with a hidden sibling. BFS, cycle-guarded.
-  const descendantsOf = (roots: string[]): KNode[] => {
+  // reach follows child edges down from the roots (included), never entering a blocked node.
+  const reach = (roots: Iterable<string>, blocked: ReadonlySet<string> = new Set()): Set<string> => {
     const seen = new Set(roots)
-    const out: KNode[] = []
-    const queue = [...roots]
-    while (queue.length) {
-      for (const e of childEdgesOf.get(queue.shift()!) ?? []) {
-        if (seen.has(e.to)) continue
-        seen.add(e.to)
-        const n = byId.get(e.to)
-        if (n) out.push(n)
-        queue.push(e.to)
-      }
-    }
-    return out
+    for (const id of seen) for (const e of childEdgesOf.get(id) ?? []) if (!blocked.has(e.to)) seen.add(e.to)
+    return seen
   }
 
   const removed = new Set<string>()
@@ -124,6 +114,7 @@ export function foldSiblingSubtrees(
   const pills: Array<KNode & { _collapse: CollapseMeta; _pillSlot: number; collapseGroup: string }> = []
   const pillEdges: KEdge[] = []
   for (const [parentId, childEdges] of childEdgesOf) {
+    if (removed.has(parentId) || hiddenParents.has(parentId)) continue
     const byKind = new Map<string, { node: KNode; type: EdgeType }[]>()
     for (const e of childEdges) {
       const child = byId.get(e.to)!
@@ -144,7 +135,14 @@ export function foldSiblingSubtrees(
       if (hidden.length < COLLAPSE_MIN_HIDDEN) continue
       for (const g of group) claimed.add(g.node.id) // own every member (visible + hidden) — fold it once
 
-      const descendants = descendantsOf(hidden.map((n) => n.id))
+      // The hidden siblings' subtrees fold with them, except what a card that stays can still reach
+      // (a ConfigMap that every replica mounts).
+      const hiddenIds = new Set(hidden.map((n) => n.id))
+      const below = reach(hiddenIds)
+      const anchored = new Set([parentId, ...visible.map((n) => n.id)])
+      const staying = nodes.map((n) => n.id).filter((id) => !removed.has(id) && !hiddenIds.has(id) && (!below.has(id) || anchored.has(id)))
+      const stillUsed = reach(staying, new Set([...hiddenIds, ...removed]))
+      const descendants = nodes.filter((n) => below.has(n.id) && !hiddenIds.has(n.id) && !removed.has(n.id) && !stillUsed.has(n.id))
       // _pillSlot is the pill's position among the visible siblings (between head and tail while
       // collapsed, at the bottom once expanded). placeColumns reads it to splice the pill into its
       // sibling column at the right row, instead of letting it float as its own __collapse__ group.
@@ -163,6 +161,10 @@ export function foldSiblingSubtrees(
     }
   }
   if (pills.length === 0) return { nodes, edges }
+  // Edges come in no depth order, so a later fold can hide the parent of an earlier one. Start over
+  // without that parent: its pill would float alone, and its claim could keep a visible parent from folding.
+  const nested = pillEdges.map((e) => e.from).filter((id) => removed.has(id))
+  if (nested.length) return foldSiblingSubtrees(nodes, edges, expanded, prioritize, new Set([...hiddenParents, ...nested]))
 
   const keptNodes = nodes
     .filter((n) => !removed.has(n.id))
