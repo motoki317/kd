@@ -20,6 +20,10 @@ the server had to know about.
 
 # Decision
 
+> **Update:** the selection spotlight now walks the projected edges, so it matches what is drawn. Only
+> name shortening still walks the full edge set. `nodes` uses `layoutGraphByCapacity`, `monitoring` is a
+> sixth category, and unconnected resources are hidden until "Show orphaned" is on.
+
 Replace the six fixed views with two **orthogonal, composable, client-side** controls, and have the
 server stream the **full** graph (every relationship) with no per-view projection.
 

@@ -1,26 +1,30 @@
 # Develop the dashboard
 
-From the repository root, enter `nix develop` for the project's toolchain, or install Go (see [go.mod](../go.mod)), Node (see [CI](../.github/workflows/ci.yaml)), npm, and just. Install the client dependencies:
+Run the Go API and Vite together. The page reloads when you edit `web/src/`.
 
-```sh
-(cd web && npm ci)
-```
+1. Run `nix develop` at the repository root, or install Go ([version](../go.mod)), Node ([version](../.github/workflows/ci.yaml)), and [just](https://just.systems/).
+2. Install the client packages:
 
-With a working kubeconfig, start the API and Vite together:
+   ```sh
+   (cd web && npm ci)
+   ```
 
-```sh
-KD_ADDR=127.0.0.1:9123 just dev
-```
+3. Start both servers. They use your current kubeconfig context.
 
-Open <http://localhost:5173/>. Vite proxies `/api` to the Go server. Work on the client with the [design guide](../docs/design.md) and [client gotchas](../docs/client-gotchas.md).
+   ```sh
+   just dev
+   ```
+
+4. Open <http://localhost:5173/>. Vite sends `/api` requests to the Go server.
+
+Follow the [design guide](../docs/design.md) and the [client gotchas](../docs/client-gotchas.md) for every client change.
 
 ## Check a change
 
 ```sh
-just test
+just test                        # Go and client tests
 (cd web && npm run typecheck)
-just build
-./kd --version
+just build                       # ./kd with the client embedded
 ```
 
-`just build` writes the client to `internal/server/webdist` and embeds it in `./kd`. A plain Go build serves a placeholder instead. For visual checks, use the [disposable cluster guide](../docs/live-debug.md).
+To see a change with sample data, use the [disposable cluster](../docs/live-debug.md).

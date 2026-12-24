@@ -1,162 +1,104 @@
-# Live debugging kd (agents)
+# Live debugging
 
-How to run kd against a real, disposable cluster and drive its actual UI. Unit tests miss real UI
-bugs (coalesced key events, frozen animations, layout overflow, silent SSE aborts) — any visible or
-interactive change gets verified live, and any "does the backend really send X" question gets
-answered against a running cluster, not by reading code alone.
+Run kd against a disposable k3d cluster. Measure the changed property in a real browser. Unit tests cannot see layout overflow, broken hit targets, or a stream that stops silently.
 
-## The disposable cluster (default)
+## Start the demo cluster
 
-k3d + tracked fixtures: no real cluster, no leakage risk, reproducible anywhere docker runs.
+The cluster needs Docker. Its kubeconfig is `/tmp/kd-demo.kubeconfig`. It is never merged into `~/.kube/config`, so kd sees only the context `k3d-kd-demo`.
 
 ```bash
-just demo-up      # k3d cluster "kd-demo" + healthy demo namespaces (shop/blog/team-a)
-just demo-down    # tear down
+just demo-up      # cluster with healthy namespaces: shop, blog, team-a
+just demo-down    # delete it
 ```
 
-The kubeconfig lands at `/tmp/kd-demo.kubeconfig` (never merged into `~/.kube/config`, so kd sees
-exactly one clean context, `k3d-kd-demo`). k3s bundles metrics-server: usage gauges and the Nodes
-view work ~30–60 s after pods start.
+Usage bars appear 30 to 60 seconds after Pods start.
 
-### Broken shapes — `docs/demo/diagnostics/`
+### Add a failure
 
-Tracked failure fixtures, one file per shape, each self-contained in its own `diag-<shape>`
-namespace. The header comment of each file names the UI signal to assert. Apply one or all:
+Each file in `docs/demo/diagnostics/` creates one failure in namespace `diag-<file name>`. Its first comment states what the UI must show. Most failures appear within one minute.
+
+Set `KUBECONFIG` in every command. Otherwise `kubectl` connects to your default cluster, which can be a real one.
 
 ```bash
-KUBECONFIG=/tmp/kd-demo.kubeconfig kubectl apply -f docs/demo/diagnostics/            # all shapes
-KUBECONFIG=/tmp/kd-demo.kubeconfig kubectl apply -f docs/demo/diagnostics/oom.yaml    # one shape
+KUBECONFIG=/tmp/kd-demo.kubeconfig kubectl apply -f docs/demo/diagnostics/oom.yaml   # one failure
+KUBECONFIG=/tmp/kd-demo.kubeconfig kubectl apply -f docs/demo/diagnostics/           # all of them
+KUBECONFIG=/tmp/kd-demo.kubeconfig kubectl delete namespace diag-oom                 # remove one
 ```
 
-crashloop · badimage · unschedulable · badconfig · readiness (never-ready, behind a Service) ·
-oom · nearoom (≥90 % of limit, not killed) · jobfail (terminal Job) · initfail · multicontainer
-(one bad sidecar) · quota (no child pod — ReplicaSet-only signal) · pendingpvc. Most reach their
-failure state within ~60 s; delete a namespace to clear a shape.
+For a new failure, add one file with a namespace, a BusyBox image, fictional names, and the first comment.
 
-Shapes that need interaction, not just a manifest:
+Some states need more than a manifest:
 
-- **Finalizer-stuck delete:** add a bogus finalizer to a pod, `kubectl delete --wait=false`. Clear
-  it with a JSON-patch `remove` on `/metadata/finalizers` — strategic-merge `finalizers: []` does
-  NOT clear it, and a stuck pod hangs its namespace in Terminating.
-- **Saturated HPA:** a busybox spin loop (`while :; do :; done`, cpu request 10m) under an HPA with
-  `maxReplicas: 2`, 50 % target → ScalingLimited in ~60 s.
-- **Node / status conditions:** patch the `status` subresource — the kubelet self-reverts within
-  seconds, so it is non-destructive; re-inject right before reading the render:
+- **Pod stuck in deletion:** add a finalizer. Run `kubectl delete --wait=false`. To clean up, remove `/metadata/finalizers` with a JSON patch. A merge patch with `finalizers: []` does not remove it.
+- **HPA at its limit:** run a BusyBox busy loop with CPU request `10m`. Put it under an HPA with `maxReplicas: 2` and a 50% target. It takes about one minute.
+- **Node condition or any other status:** patch the `status` subresource. Read the UI at once because the kubelet restores the value within seconds. Find `<idx>` in `.status.conditions`.
   ```bash
   KUBECONFIG=/tmp/kd-demo.kubeconfig kubectl patch node k3d-kd-demo-server-0 \
     --subresource=status --type=json \
     -p '[{"op":"replace","path":"/status/conditions/<idx>/status","value":"True"}]'
   ```
-  Find `<idx>` by listing `.status.conditions` and picking the type (e.g. DiskPressure). The same
-  trick fakes any rollup state (a Pod phase, unavailable replicas) without breaking anything.
+- **Custom resource without its operator:** apply a CRD with `x-kubernetes-preserve-unknown-fields: true` in its schema. Then apply one instance. kd reads the object without a controller.
 
-New fixture rule: fictional names only (`internal/leakcheck` enforces), busybox-based, one shape
-per file with its namespace inside, header naming what the UI must show.
-
-## Running kd
+## Run kd
 
 ```bash
-just build   # MUST rebuild — embed_web bakes the client into the binary, or you test stale JS
-KUBECONFIG=/tmp/kd-demo.kubeconfig ./kd -dev-user dev -addr :8099   # background task; poll /healthz
+just build   # required after each client change: the binary embeds the client
+KUBECONFIG=/tmp/kd-demo.kubeconfig ./kd --dev-user dev --addr 127.0.0.1:8099
 ```
 
-- Stop kd by its listening-port PID (`ss -ltnp 'sport = :8099'`) — `pkill -f 'kd -dev-user'` can
-  self-match the shell that launched it.
-- API base: `/api/v1/contexts/<ctx>/…` (not `/api/contexts/…`). Cluster scope is the namespace
-  sentinel `__cluster__`.
-- Deep-link: `?ctx=k3d-kd-demo&ns=diag-oom&group=relationship&sel=Kind/name`
-  (`Kind/ns/name` cross-namespace). URL-encode an ARN-style context name.
-- SSE settles ~6 s after open; a remote context's FIRST informer sync takes ~15–25 s (it shows
-  `pending` in `/api/v1/contexts` until touched — trigger it by requesting its namespaces).
-- kd refreshes discovery about a second after a CRD is added or updated, and drops the kind when its CRD is deleted. It needs list and watch access to CRDs to see those events, and to the new resource to cache its instances.
+- Run `kd` in the background. Wait until `/healthz` responds.
+- Stop it by the PID listening on port 8099 (`ss -ltnp 'sport = :8099'`). `pkill -f` can match your own shell.
+- API paths start with `/api/v1/contexts/<context>/`. Namespace `__cluster__` means cluster scope.
+- A link opens one state: `?ctx=k3d-kd-demo&ns=diag-oom&group=nodes&sel=Pod/<name>`. Use `sel=Kind/<namespace>/<name>` for another namespace.
+- A context stays `pending` until a client requests its namespaces. The first sync of a remote cluster can take 25 seconds.
 
-## Driving the UI (agent-browser)
+## Drive the UI
 
-Use the `agent-browser` CLI (the skill), not ad-hoc Playwright. Run it from a subshell so it never
-shifts the persistent cwd; JS for `eval --stdin` must be an IIFE `(() => { … })()` (each eval
-shares scope — bare `const` collides across evals).
+Use the `agent-browser` skill. Wait about six seconds for the stream after you open a page.
 
 ```bash
-(cd /tmp && agent-browser open "http://localhost:8099/?ctx=k3d-kd-demo&ns=diag-crashloop" --wait domcontentloaded)
-# sleep ~6s for SSE settle, then:
-(cd /tmp && agent-browser screenshot /tmp/x.png)   # then Read the PNG
+agent-browser open "http://127.0.0.1:8099/?ctx=k3d-kd-demo&ns=diag-crashloop"
+agent-browser screenshot /tmp/kd.png
 ```
 
-**Measure what you changed — don't just eyeball.** A screenshot confirms layout; an `eval`
-measurement confirms behaviour: assert a class, a computed style, a rect vs bounds, a count, an
-order. Dispatch real events on elements (`el.dispatchEvent(new MouseEvent('click',{bubbles:true}))`).
-Re-test from a narrow viewport (`agent-browser set viewport 375 667`, then reload) for overflow.
+- **Measure with `eval`.** Compare a class, computed style, count, or rectangle against its bounds. A screenshot proves only layout.
+- Wrap each `eval` script in `(() => { … })()`. All scripts share one scope.
+- Repeat the check at phone width. Run `agent-browser set viewport 375 667`, then reload.
 
-## Measuring CPU
+### False findings in a headless browser
 
-Never guess a CPU bottleneck — measure per thread. A main-thread-only view misleads: any continuous
-CSS animation forces a per-frame draw/swap on the GPU and compositor threads even while the main
-thread is ~100 % idle, so hitting ~0 % at rest requires nothing animating at rest. Targets: ~0–1 %
-CPU at idle, ~10 % under active data flow.
+Check this table before you report a bug.
 
-- Record with `agent-browser profiler start` / `profiler stop trace.json` (a CDP trace). Sum
-  `RunTask` durations (cat `disabled-by-default-devtools.timeline`, ph `X`) **per pid/tid**,
-  mapping names via the `thread_name`/`process_name` metadata events — watch the GPU Process and
-  Compositor threads, not just CrRendererMain. `DrawFrame`/s ≈ 0 at true idle; a steady
-  refresh-rate stream of them means a continuous animation is running.
-- Prove the page is truly idle BEFORE profiling: a `MutationObserver` must count 0 mutations and
-  `document.getAnimations()` must show 0 running animations — profiling while an animation still
-  runs once produced a false negative. To pin a cost causally, cancel the suspect
-  (`getAnimations().forEach(a => a.cancel())`), confirm 0 running, and re-profile.
-- MutationObserver trap: reading `record.target` in the callback returns the element's CURRENT
-  state, so a remove-then-add within one tick is counted twice. Use `record.oldValue` with
-  `attributeOldValue: true` for per-mutation truth.
-- Active CPU needs real churn — an idle cluster produces no sustained patches. On the demo
-  cluster, `kubectl create deployment` with `--replicas=5` in a throwaway namespace, then loop
-  `kubectl rollout restart` on it (~4 s cadence ≈ realistic deploys; ~1.3 s ≈ aggressive). Delete
-  the namespace after.
+| You see | Cause | Do this |
+| --- | --- | --- |
+| Pan or zoom does not change after a click | `requestAnimationFrame` may never fire | Test the math in `viewport.test.ts` ([ADR](ADR/20260605-testing-view-math-vs-headless-animation.md)) |
+| A new element is shifted or transparent | Its entry animation stays at the first frame | Set `el.style.animation = 'none'`, or run `agent-browser set media light reduced-motion` before loading |
+| Old colors after a theme change | The CSS transition does not advance | Set `kd:theme` in `localStorage`, then reload |
+| A wrong contrast value | The computed color is `color(srgb …)` or `oklab(…)`, or has alpha | Convert it and blend it with its background first |
+| Old attributes or counts after an action | The DOM updates later, or your reference points to a replaced element | Wait, then query the element again |
+| No drawer right after a selection | It loads lazily | Check again |
+| No "Copied" message | The clipboard rejects a page without focus | Test the handler in a unit test |
+| A default state is wrong | `kd:*` keys in `localStorage` survive between runs | Remove them, then reload |
+| Screenshots fail but `eval` works | The browser connection broke | Run `agent-browser close`, open the page again, and check `location.href` |
 
-## Measurement pitfalls (headless) — check before believing a finding
+### A feature stops updating without an error
 
-The frozen headless compositor and jsdom-style gaps manufacture convincing fake bugs. Each of these
-cost a real debugging session:
+A throw inside an `EventSource` listener shows no visible error. Check the server first.
 
-1. **rAF may never fire** — probe first (`requestAnimationFrame(() => window.__r = 1)`, read after
-   a sleep). Every non-initial viewport move (fit, selection zoom, animateTo) is rAF-driven, so a
-   transform that "didn't change" after a click proves nothing. Unit-test the fit *math*; never
-   conclude a pan/zoom is broken from a headless transform diff.
-2. **Entry `@keyframes` freeze at their `from` frame** — a just-mounted element measures at its
-   starting offset/opacity (the drawer reads 32 px off-screen). Force `el.style.animation='none'`
-   and re-measure, or load with reduced motion (`set media reduced-motion`).
-3. **Transitioned properties read stale after a runtime toggle** (theme flip) — load the page
-   already in the target state (set the `kd:*` localStorage pref, then re-open).
-4. **`color(srgb …)`/`oklab(…)` backgrounds break naive rgb parsers** — composite the alpha
-   yourself or skip; don't "fix" a contrast number from a misparsed background.
-5. **The DOM lags a synchronous signal by one render tick** — assert the synchronously-committed
-   attribute (`aria-expanded`), or re-measure counts after a sleep. And **re-query elements after
-   an action**: Solid's reconciliation replaces nodes, so a held ref reads pre-toggle attributes
-   forever.
-6. **A throw inside an SSE/event listener is swallowed** (only `console.*` is captured) — the
-   symptom is a feature that silently never updates. Confirm the server sends the data first; note
-   the sandbox buffers streaming responses, so `curl` cannot read SSE here — use an in-browser
-   `fetch` + ReadableStream or a real `EventSource` in `eval`.
-7. **`graph/stream` multiplexes two node sets** — the namespace graph AND the cluster-wide
-   capacity feed (all pods, no edges). Counting kinds across the whole dump conflates them; pick
-   the event with non-Pod/Node kinds or non-empty `edges`.
-8. **`navigator.clipboard` rejects headless** ("Document is not focused") — a missing `.copied`
-   flash is the designed no-op, not broken wiring; assert the handler in unit tests.
-9. **`kd:*` localStorage prefs persist across opens** and poison default-state tests —
-   `localStorage.removeItem` + reload before asserting defaults.
-10. **Lazy-loaded panels mount slowly under headless throttling** (the drawer is behind
-    `lazy()`/Suspense) — a probe right after selecting can read "no drawer" falsely; re-probe
-    before diagnosing.
-11. **A wedged screenshot pipe** ("Resource temporarily unavailable") while `eval` still works —
-    `agent-browser close` + fresh `open`; the page may return as `about:blank`, check
-    `location.href` before blaming your last click.
+- Read `…/namespaces/<ns>/graph/stream` with an `EventSource` in `eval`. Add one listener per event name.
+- Do not mix the events. `snapshot` and `patch` carry the namespace graph. `capacity` carries all cluster Nodes and running Pods without edges.
 
-View-specific interaction recipes (capacity expand/click/hover, theme audit) live in the
-improvement-cycle skill's `dogfooding-kd-ui.md`.
+## Measure CPU
 
-## Real clusters — escalation only
+An idle page must have no running animations. One endless CSS animation keeps the GPU and compositor threads busy while the main thread looks idle.
 
-The merged kubeconfig's real contexts (`?ctx=<arn>`) give production shapes a demo cluster can't:
-dozens of pods per node, near-zero usages, varied node sizes, real CRD operators. Escalate to one
-only when the k3d cluster can't reproduce the shape — and **never let a real cluster / namespace /
-context / node / ARN name reach a tracked file or commit message** (AGENTS.md leakage rule;
-`go test ./internal/leakcheck/` before committing any dogfooding note). Real names stay in the
-browser session and gitignored scratch only.
+1. Confirm the page is at rest: `document.getAnimations()` returns no running animations, and a `MutationObserver` counts no changes.
+2. Record with `agent-browser profiler start` and `agent-browser profiler stop trace.json`.
+3. Sum the `RunTask` durations for each thread, not only `CrRendererMain`. Continuous `DrawFrame` events mean something still animates.
+4. To confirm a suspect, cancel its animation and record again.
+
+Targets are about 1% at rest and 10% under load. To create load, run `kubectl rollout restart` on a 5-replica Deployment every 4 seconds.
+
+## Use a real cluster only as an escalation
+
+Use a real cluster only for shapes k3d cannot produce. Examples are dozens of Pods on one node or a real operator. Never write its cluster, namespace, node, or workload names into a tracked file or commit message. Run `go test ./internal/leakcheck/` before you commit.

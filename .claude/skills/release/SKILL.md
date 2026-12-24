@@ -1,67 +1,52 @@
 ---
 name: release
 description: >-
-  Use when cutting a kd release — publishing a new version of the kd app and/or its Helm chart, or
-  when the user says "release X.Y.Z", "tag a release", "ship a new version", or "publish the chart".
-  Encodes the two independent semver tracks (app `vX.Y.Z` → GoReleaser; chart `chart-vX.Y.Z` →
-  helm push), the exact order of operations, the pre-flight gates, and the traps that fail a release
-  half-published. Reach for this whenever a git tag is about to trigger a public artifact.
+  Use to release kd: "release X.Y.Z", "tag a release", "ship a new version", or "publish the chart",
+  and before you push any version tag. Covers the app (tag vX.Y.Z) and the Helm chart (tag
+  chart-vX.Y.Z), their order, and the mistakes that leave a release half published.
 ---
 
-# Cutting a kd release
+# Release kd
 
-Two **independent release tracks**, each driven by pushing a git tag (rationale: ADR
-`docs/ADR/20260612-release-pipeline.md`). A normal "ship everything at X.Y.Z" cuts both, usually
-on the same commit.
+Each pushed tag publishes immediately. Push a tag only when the user asks for the release. The app and the chart have separate versions.
 
-| Track | Tag | Workflow | Publishes |
-| --- | --- | --- | --- |
-| **App** | `vX.Y.Z` | `release.yaml` (GoReleaser) | GitHub Release (binaries + changelog) and image `ghcr.io/motoki317/kd:X.Y.Z` + `latest` (image tag has **no `v`**; the git tag keeps it) |
-| **Chart** | `chart-vX.Y.Z` | `release-chart.yaml` | Helm chart at `oci://ghcr.io/motoki317/charts/kd` |
+| | App | Chart |
+| --- | --- | --- |
+| Tag | `vX.Y.Z` | `chart-vA.B.C` |
+| Version comes from | The tag. No file to change | `version` in `charts/kd/Chart.yaml`. CI rejects a different tag |
+| Workflow | `release.yaml` | `release-chart.yaml` |
+| Publishes | GitHub Release, `ghcr.io/motoki317/kd:X.Y.Z`, and `latest` (no `v`) | `oci://ghcr.io/motoki317/charts/kd` |
 
-## Key facts that shape the flow
+## Release both
 
-- **The app version comes from the tag, NOT a file** — GoReleaser stamps `main.version`/`main.commit`;
-  there is no source bump to hunt for. The changelog spans commits since the previous tag.
-- **The chart version DOES live in a file and CI verifies it** — `chart-vX.Y.Z` must exactly match
-  `charts/kd/Chart.yaml` `version`, so a chart release is always *bump-commit-then-tag*.
-- **`appVersion` pins the image the chart deploys** — bump it to `X.Y.Z` (**no `v`** — `image.tag`
-  defaults to `appVersion`, and kd image tags drop the `v`) whenever the chart should ship the new
-  app build.
-- **Tags are lightweight and sit on the same commit** (both point at the chart-bump commit when
-  cutting both).
-- **Conventional-commit prefixes drive the changelog**: `feat`/`fix`/`perf` get sections;
-  `docs`/`test`/`chore`/`style`/`ci` are excluded. Write good subjects *before* tagging — they
-  become the public release notes.
-
-## Runbook (both tracks at X.Y.Z)
-
-1. **Land all work on `main`** — the tag freezes the contents; `git status` clean.
-2. **Bump the chart**: `charts/kd/Chart.yaml` `version: X.Y.Z` + `appVersion: "X.Y.Z"`. Commit as
-   `chore(chart): bump kd chart to X.Y.Z, pin appVersion X.Y.Z`.
-3. **Pre-flight gates** (each has bitten a release — run them):
-   `go test ./internal/leakcheck/` · `helm lint charts/kd` · `just check && just test` (or at
-   least `just build`).
-4. **Push `main`** so the tagged commit exists on the remote.
-5. **Tag + push — the public, hard-to-undo step** (only when the user asked for the release):
+1. Find the current versions with `git tag --sort=-v:refname` and `charts/kd/Chart.yaml`.
+2. Read the commits since the last app tag. Their subjects become the release notes. GoReleaser excludes `docs`, `test`, `chore`, `style`, and `ci` commits.
+3. In `charts/kd/Chart.yaml`, set `version: A.B.C` and `appVersion: "X.Y.Z"`, without a `v`. Commit the change as `chore(chart): bump kd chart to A.B.C, pin appVersion X.Y.Z`.
+4. Run the checks:
    ```bash
-   git tag vX.Y.Z && git tag chart-vX.Y.Z
-   git push origin vX.Y.Z chart-vX.Y.Z
+   go test ./internal/leakcheck/ && helm lint charts/kd && just check && just test && just build
    ```
-6. **Verify green**: `gh run list --limit 5`, `gh run watch <id>`; then `gh release view vX.Y.Z`
-   and confirm the image/chart are pullable. (Chart job ~20s; app job slower — QEMU multi-arch.)
+5. Put the commit on `main` on GitHub. Confirm that CI passes.
+6. Tag that commit for the app. Wait until `release.yaml` succeeds. The chart needs the image.
+   ```bash
+   git tag vX.Y.Z && git push origin vX.Y.Z
+   gh run list --workflow release.yaml --limit 1   # then: gh run watch <id> --exit-status
+   ```
+7. Tag the same commit for the chart.
+   ```bash
+   git tag chart-vA.B.C && git push origin chart-vA.B.C
+   gh run list --workflow release-chart.yaml --limit 1
+   ```
+8. Confirm the result:
+   ```bash
+   gh release view vX.Y.Z
+   helm show chart oci://ghcr.io/motoki317/charts/kd --version A.B.C
+   ```
 
-**App-only**: skip step 2, tag only `vX.Y.Z`. **Chart-only**: steps 2–3, tag only `chart-vX.Y.Z`.
+For the app alone, skip steps 3 and 7. For the chart alone, change only `version` in step 3 and skip step 6.
 
-## Traps that leave a release half-published
+## If something goes wrong
 
-- **Chart tag ≠ Chart.yaml version → CI hard-fails.** Always bump+commit before tagging.
-- **Tagging before pushing main** — push `main` first so history is clean and the changelog range
-  correct.
-- **A `chore`/`docs`-only release shows an empty app changelog** — expected; user-facing changes
-  must land as `feat`/`fix`/`perf`.
-- **Never move a published `vX.Y.Z` tag** — cut `vX.Y.(Z+1)`; the image and `latest` are already
-  out. Deleting/overwriting a remote tag needs explicit user direction.
+Do not move or delete a published tag without explicit instruction from the user. The image and `latest` are already public. Release the next patch version instead.
 
-If the pipeline changes, update this runbook AND the AGENTS.md "Releases" pointer together; the
-ADR records the decision.
+Update this file if you change the pipeline. The [release ADR](../../../docs/ADR/20260612-release-pipeline.md) explains the reasons.

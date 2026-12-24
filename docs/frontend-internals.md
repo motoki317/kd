@@ -1,363 +1,66 @@
-# Frontend internals — topology canvas
+# Frontend internals: the topology canvas
 
-Deep mechanics of how `web/src/` draws the SVG topology: layouts, collapse, edge routing, and
-viewport fit. AGENTS.md is the repository router; this file holds the canvas internals needed only
-when changing the layout/render path. Design rationale for the big surfaces lives in ADRs.
+The server streams one full graph. The client decides which edges to draw, how to place cards, and what to frame. Read this file before you change `web/src/layout/`, `web/src/capacityLayout.ts`, or `web/src/components/Topology.tsx`. It covers only rules that no single file shows. Function comments cover the rest.
 
-- Capacity view → [`ADR 20260603-nodes-capacity-usage-visualization`](ADR/20260603-nodes-capacity-usage-visualization.md)
-- Group-by + relationship filter → [`ADR 20260603-unified-view-relationship-filter-grouping`](ADR/20260603-unified-view-relationship-filter-grouping.md)
-- Viewport fit math vs headless animation → [`ADR 20260605-testing-view-math-vs-headless-animation`](ADR/20260605-testing-view-math-vs-headless-animation.md)
+## From stream to screen
 
-Key files: `layout/` (relationship/kind layouts + shared geometry — `core`/`collapse`/`hubs`/`kind`/
-`relationship`, re-exported by `index.ts`), `capacityLayout.ts` (the Nodes view — imports only
-`byName`/`Layout`/`PositionedNode` from `layout/`, no cycle), `relationships.ts` (RelCategory →
-EdgeTypes), `Topology.tsx` (dispatch + when to fit + SVG core; its camera, collapse-pill, toolbar, spotlight,
-collapse-state, capacity-hover, exit-animation, and empty-state seams live in `components/topology/`).
+Each step reads only the output of the steps above it.
 
-## Group-by + relationship filter
+| Step | Owner in `web/src/` |
+| --- | --- |
+| Apply `snapshot` and `patch` events to the store | `graphSubscription.ts`, `graphState.ts` |
+| Keep the edges of the active relationship chips, and reverse `refers` | `relationships.ts` (`projectEdges`) |
+| Place cards for the selected grouping | `layout/relationship.ts`, `layout/kind.ts`, `capacityLayout.ts` |
+| Decide what fades | `components/topology/spotlight.ts`, `fade.ts` |
+| Decide when to frame something | effects in `components/Topology.tsx` |
+| Move the camera and keep it in bounds | `components/topology/camera.ts`, with math in `viewport.ts` |
 
-Two orthogonal, composable client controls replaced the old fixed server-side views (no server
-`View`/Filter; the server streams the FULL graph). See the ADR for the why; the mechanics:
+## Rules that cross files
 
-- **Group-by** (`GroupBy = relationship | nodes | kind`, default `relationship`) selects the layout:
-  `relationship` → `layoutGraph` (LR depth-column tree), `nodes` → `layoutGraphByCapacity`,
-  `kind` → `layoutGraphByKind`. Add a grouping = new `GroupBy` value + a `layout()` case in
-  `Topology.tsx`. `GROUP_OPTIONS` in `topology/Toolbar.tsx` drives both the segmented
-  control and `urlState.ts`'s `?group=` validation.
-- **Relationship filter** chips (`RelCategory = ownership/network/volumes/rbac/scheduling`,
-  `relationships.ts` maps each → EdgeTypes) re-project which edges are drawn. Add a dimension = a new
-  `relationships.ts` category. The `scheduling` id is labelled **"Disruption"** and maps to `guards`
-  only — `scheduledOn` (pod→Node) is deliberately surfaced by NO category, since the Nodes group-by is
-  its richer home (it builds pod↔node from the capacity feed, not from projected edges).
-- `Topology.displayEdges = projectEdges(props.edges, relFilter)` (reverses `refers` so the referenced
-  provider is the parent) feeds the **layout only**; `related()`/`ownerName()` keep walking the full
-  `props.edges` so selection-spotlight and name-shortening stay relationship-agnostic.
-- Persistence: group-by and relFilter round-trip through `localStorage` (`kd:groupBy`, `kd:rels`) and
-  the URL (`?group=`, `?rels=`). An empty `?rels=` is a real "no relationships" state, not the default.
-- **One control bar.** Search, Group, Relationships, Health, Kinds all live in `.topology-toolbar` (a
-  full-width translucent strip across the canvas top, `left/right: 0`, bottom border) as inline-labelled
-  facets in three short `.toolbar-row`s. The Kinds row is a strict single line
-  (`flex-wrap: nowrap; overflow-x: auto`, facet `.toolbar-facet-grow`) so the bar height never grows
-  with the kind count — it scrolls horizontally.
+A change that breaks one of these still compiles.
 
-## Nodes capacity view (`layoutGraphByCapacity`)
+- **The relationship layout receives only `id`, `kind`, and `name` of each node.** `Topology.tsx` strips the other fields so that a status patch does not run Dagre again, and `withLiveNodes` adds them back. A layout function that reads another field gets `undefined`.
+- **There are two edge sets.** The layout, the spotlight, and the selection fit use the projected edges. Card-name shortening and the chip counts use the full `props.edges`.
+- **There are two node sources.** The Nodes view draws the cluster-wide `capacity` event, not the namespace graph, so a selected Pod can be missing from `graph.nodes`. Resolve a selection through `selection.ts`.
+- **A folded resource is not in `layout().nodes`.** Count resources from the full node set, or add the hidden nodes of collapsed pills as `kindStats.ts` does.
+- **Every fold goes through `splitForFold` and passes on `prioritize`.** Otherwise the Degraded filter hides its own matches behind a "+N more" pill.
+- **Never order by node ID.** It is a random UID, so cards would move as Pods are replaced. Order by kind and name.
+- **The fit of the whole graph runs on a change of `scope` or `layoutKey`, never on node count.** Add a new control that rearranges the canvas to `layoutKey` in `Topology.tsx`. A scope change waits for the graph to become empty first. A `layoutKey` change must not wait, because no empty graph follows it.
+- **Without a namespace, no graph stream opens.** A new startup failure must therefore set `connState` or get its own state in `CanvasEmpty.tsx`. Otherwise the canvas shows "Connecting…" forever.
 
-The `nodes` group-by is a **length-encoded bullet visualization**, not a card layout. The
-[ADR](ADR/20260603-nodes-capacity-usage-visualization.md) is the authoritative design record
-(encoding choice, the per-segment-minimum overshoot bug, the cluster-wide data flow, every live
-refinement). What an agent editing it must keep in mind:
+## Nodes capacity view
 
-**Invariants (don't regress these):**
-- **One global linear px-per-unit `scale`** keyed on the larger of max node capacity and max row
-  demand, so node *and* pod bars compare across the canvas and a pod bar reads directly against its
-  node track. `CAP_TRACK_MAX` (1080px) keeps a node a few× smaller than the biggest still readable.
-  Demand participates because the Unscheduled bucket has no capacity: a pending pod requesting more
-  than the biggest node otherwise drew its track kilopixels off-canvas and poisoned the auto-fit
-  (the node rows shrinking in proportion IS the honest picture).
-- **Two ceilings ⇒ two track lengths** on that one scale: **Req** fills to allocatable
-  (`row.cap`/`trackW`), **Use** fills to total physical capacity (`row.useCap`/`useTrackW`, ≥ allocatable
-  — usage can spill into the system-reserved region; requests can't). Capacity from structured
-  `KNode.capacityRes`; falls back to allocatable when unreported (tracks coincide).
-- **Collapsed segments draw at EXACT proportional width** (`value·scale`, no per-pod floor) so
-  Σwidths = Σvalues and the bar end is true utilization. A per-segment minimum was the overshoot bug
-  (N near-zero pods tiling past the track). Tiny **healthy** pods fold into ONE `small` `CapAggregate`
-  sized by exact summed value; a lone sub-threshold pod is floored; **unhealthy and near-limit pods
-  never fold** — problems stay individually visible.
-- **Risk states survive any segment width:** bursting (use > request) is a hatch overlay
-  (`.cap-burst-overlay`); near-limit (use ≥ 90% of limit — the urgent one) draws a FIXED-SIZE red
-  notch above the segment (`.cap-near-marker` — the `.near` outline stroke alone vanishes at a few
-  px), and the hover tooltip words both states ("near its CPU limit — throttling" / "using more than
-  it requested").
-- **Use + Req bars share ONE colour scheme and ONE height** (`CAP_BAR_H`, Use on top): a pod is the
-  same colour on both, selection emphasises both. Segments ordered largest-first by `max(use, request)`.
-- **Per-bar totals (proximity):** each bar carries its own `value / capacity` label past its right end
-  (`.cap-bar-value`); the header keeps only node identity + pod count.
-- **Cluster-wide by nature.** Draws from a dedicated cluster-wide `capacity` SSE event
-  (`{ nodes: KNode[]; usage }`, policy-visible nodes and pods + per-UID usage) built from
-  `store.SnapshotNodesAndPods()`. Only the SELECTED namespace's pods are bright/individual; every other
-  namespace folds into a gray `other` `CapAggregate` per bar. Cluster scope → every pod individual.
-- The node's TOTAL usage (NodeMetrics) is a faint `.cap-track-nodeuse` backdrop on the Use bar; its
-  hover shows only the **overhead** (`max(0, nodeUse − useTotal)` = non-pod/system). The Use bar's right
-  label is `max(useTotal, nodeUse)` (own-ns pod sum undercounts when other namespaces + overhead run on
-  the node).
-- **Terminal pods excluded** (`stoppedPod` filter in `buildCapacity`, server-side) — a finished pod
-  reserves/uses nothing. The topology graph still keeps Failed pods (actionable there).
+Bar length shows a quantity on one linear scale for all nodes and Pods. See the [capacity ADR](ADR/20260603-nodes-capacity-usage-visualization.md) for the design.
 
-**Render path:** `layoutGraphByCapacity` returns a `CapacityLayout` (a `Layout` superset); `nodes` are
-positioned at each pod's usage segment (selection hit-box) + each Node header, so selection/search/fit
-work unchanged; `rows` carries the bar/segment/bullet geometry the dedicated `cap-view` branch draws
-(the generic card `<For>` is skipped for `groupBy==='nodes'`).
+- **Never give each Pod segment a minimum width.** Many near-zero Pods then fill an almost empty bar. Small healthy Pods fold into one block with their exact sum.
+- **Never fold an unhealthy or near-limit Pod**, even when it is small.
+- **Fit an expanded row or Pod card by bar width.** Fitting by height or to the full card makes the bars too small to read.
 
-**Expanded pods:** each pod is a full-width bordered CARD (`.cap-bullet-frame`, whole card is the click
-target) with TWO stacked bars (Use over Req) drawn at the same global scale and left edge as the node
-tracks. Both fill with usage; a tick marks the limit (Use) / request (Req); overshoot EXTENDS past the
-tick, hatched (`.cap-burst-overlay`). All cards in a node share one width (the node's content width).
-Clicking a card selects the pod and fits the viewport to its **bar region** (`CapSeg.focusW`), not the
-empty-to-the-right full card.
+## Drawer resource gauges
 
-**Interaction state:** `Resource` facet (`CapResource = cpu|memory`) is owned by App, persisted to
-`kd:capRes` + `?capRes=`. Hover-to-spotlight: `capHover` (a pod id or `small:`/`other:`/
-`overhead:<host>` marker) drives `capSegFaded`/`capAggFaded`, falling back to `nodeFaded`. A
-cursor-following HTML tooltip (`.cap-tooltip`) replaces native `<title>` + inline numbers; its
-`hint` line on aggregate folds click-falls-through to the row toggle. The whole node row toggles
-expand/collapse; segments/bullets `stopPropagation`. Card width grows via char-count estimates
-(`CAP_HEADER_CHAR_W`/`CAP_BULLET_CHAR_W`).
+All bars for one resource share one scale. Fill shows live usage, and track length shows the limit or request. See the [gauge ADR](ADR/20260610-drawer-usage-gauges-attribution.md) for the Pod and container split.
 
-## LR depth-column layout (`placeColumns`)
+- **Hide a legend segment by subtracting it from totals, never by summing visible segments.** Limits and requests include containers that metrics-server does not report yet. Summing visible segments drops those containers.
+- **Sum usage, requests, and limits over the same Pods.** `usageAggregate.ts` excludes any Pod without a reading from all three.
+- **Count only app containers and native sidecars toward Pod limits and requests.** Usage can also include running init and ephemeral containers.
 
-The LR connectivity views do NOT use Dagre for placement — they use strict depth columns. `computeRanks`
-assigns every node (over the FULL graph, not the hub-stripped skeleton) an integer depth = longest path
-from a source; depth = column, so the most-parent resources share the leftmost column. A column's WIDTH
-is its widest unit, so a large same-kind group wraps into a grid block (`blockDims`) and merely widens
-its column without breaking other columns' alignment.
+## Deliberate behavior
 
-Vertical order within a column is *seeded* from Dagre (skeleton only, via `dagreSeedY`, for its
-crossing-minimized order — its x is discarded), then packed **contiguously** from the topmost
-unit's seed: same-kind neighbours at `COL_V_GAP`, different kinds at the wider `BLOCK_GAP`. Only
-the first unit anchors to its seed — honouring each seedY as a floor punched tall holes into the
-centred block stack. Cross-component column
-alignment is approximate; within a component, exact. (This replaced "Dagre lays the skeleton,
-grids parked next to the hub card", which shoved hub cards out of rank and stranded wrapped
-leaves in private near-hub columns.)
+These behaviors look like defects or missing features. Do not change them without a maintainer decision.
 
-## Single-column packing (`packComponents`)
+| Behavior | Reason |
+| --- | --- |
+| Trees stack in one column, even on a wide canvas | Readers find a tree by its vertical position alone |
+| Many parents of one shared resource do not fold | Partly framed Pod groups were confusing |
+| The Kind view draws no edges and no spotlight | Lines across kind boxes trace no path |
+| Typing in the search box moves neither cards nor camera | Moving on each keystroke loses the user's place |
+| Closing the drawer keeps pan and zoom | The user is about to select the next resource |
+| The Fit button can zoom out until text is unreadable | Fit means "show everything". Automatic fits stop at `MIN_FIT_SCALE` |
+| The Req bar of an expanded Pod fills with usage, not request | It shows how much of the request is used |
 
-Stacks every component in one vertical column — one tree per row, left-aligned, never two side by side.
-Do **not** reintroduce horizontal placement to "use the width" (an earlier viewport-aspect bin-pack was
-deliberately removed). Vertical order is stable via `componentKey` (smallest kind/name, not the random
-node UID), so a tree keeps its row as pods churn.
+## Add a grouping
 
-## Same-kind collapse (`__collapse__`)
-
-A crowded same-kind cluster keeps the **head + tail** of its natural-sorted run (`COLLAPSE_HEAD=1` +
-`COLLAPSE_TAIL=2` → `COLLAPSE_VISIBLE=3` stay visible) and folds the **MIDDLE** behind a synthetic pill
-(a `PositionedNode` with `kind === COLLAPSE_KIND` carrying `collapse: CollapseMeta`). Keeping a
-contiguous head+tail of the same order the expanded view uses means expanding just fills the middle gap
-without reshuffling visible cards (the old "newest-N-by-`createdAt`" fold reshuffled on expand and was
-replaced).
-
-The cluster unit is the kind box (kind view) or a hub's degree-1 same-kind siblings (connectivity views,
-where hidden leaves' hub edges aggregate into one bundled hub→pill edge). Expansion is an ephemeral
-per-cluster signal (`topology/collapseState.ts`) keyed `kind:`/`host:`/`sib:`. The pill is a **two-way toggle**:
-collapsed "+ show N more", expanded "− show N fewer" (bundled edge suppressed), driven by
-`CollapseMeta.expanded` which `splitForFold` populates by keeping the would-fold set even when expanded.
-Pills are excluded from search/nav and folded back into `kindStats` **only while collapsed** (expanded,
-the cards are real and counted directly). Collapses only when the hidden middle has
-≥`COLLAPSE_MIN_HIDDEN` (2). This is a CLIENT-side reveal-able fold of *live* resources — distinct from
-the server-side permanent drop of dead ReplicaSets/Pods (`graph/build.go` `isHistorical`).
-
-**Triage representatives.** While the health filter is active, `splitForFold`'s `prioritize` predicate
-floats *matching* cards into the visible slots (matches first in natural order, then the natural-order
-prefix of the rest) instead of the name-ordinal head+tail — a Degraded resource must never hide behind
-a "+N more" pill the operator is filtering for. The predicate reaches **every** fold site: kind boxes
-(`layoutGraphByKind`), sibling-subtree pills (`foldSiblingSubtrees` — a floated sibling brings its
-subtree back), hub leaf grids (`collapseHubLeaves`), and orphan folds. Expanding under the filter keeps
-the visible reps in their slots and appends the remainder (same no-reshuffle invariant). Health-filter
-only — live search stays fade-only, so typing never relayouts.
-
-## Hub leaf blocks (`findHubs` → `collapseHubLeaves` → `connGroups`)
-
-- **Fan-out only.** Only a hub's degree-1 fan-OUT *children* are wrapped into leaf blocks. A fan-IN
-  hub's many *parents* (e.g. the dozen Pods mounting one Secret) are NOT wrapped — folding a subset of
-  one kind while siblings stay bare drew a confusing partial frame; left in the skeleton they align
-  cleanly in the leftmost depth column.
-- **Per-kind blocks + frames.** A hub's leaves are grouped **per kind** into separate column blocks
-  (`blockDims`, fills down to `LEAF_COL_MAX` before wrapping) so each kind's "+ show N more" pill sits at
-  the bottom of its column. All blocks of one hub sit at a **single depth** (`placeColumns` puts every
-  block at the hub's depth ±1 and stacks them down the cross axis — depth must not vary by kind, or
-  kinds look like different tree levels). Each kind folds independently (`sib:<hub>:<kind>` pill + bundled
-  edge). Multi-card blocks carry a per-kind `collapseGroup` so `connGroups` draws one tight dashed
-  `.conn-frame` per folded kind (accent `.conn-frame.expanded` when expanded). A kind is framed only when
-  it folds. Kind/Nodes views box by kind/host already, so `connGroups` is empty there (avoids double
-  borders).
-
-## Orthogonal edge routing (`orthRoute`)
-
-Connectivity (LR) views draw "blocky" ArgoCD-style edges: every link leaves its parent's RIGHT edge and
-enters its child's LEFT edge, horizontal/vertical segments only. Dagre's spline interior is **discarded**;
-`orthRoute` re-routes purely from the two card boxes (forward → 3-segment "S" through the inter-rank
-gutter; same-row → straight line; back/tight → outward stubs + a mid-y lane). This is why endpoints sit
-on the box EDGE (arrowheads visible) and why `cardCenter` was deleted. `edgePath` (Topology) rounds each
-elbow with a clamped quadratic bezier. **Scoped to LR**: the kind view (`layoutGraphByKind`) keeps
-straight cross-kind lines (its stacked columns have no parent-left semantics); the Nodes view draws no
-edges.
-
-## Selection-spotlight + filter composition
-
-- **`related()` walks `props.edges`, NOT `layout().edges`.** Some views (Nodes) drop edges from the
-  layout output — selecting a pod still needs to light its Node via the unrouted edge set.
-- **`nodeFaded` order:** selection first (a selected node never fades), then kind filter, then
-  search ∩ health ∩ related-subtree. Keep that order if you add a filter.
-- **Ghost selections don't spotlight.** When the selected resource has no card on canvas (it was
-  deleted; see the drawer terminal state below), `related()` returns null — an empty spotlight
-  subtree would fade EVERYTHING. The double-click refit and edge spotlight degrade the same way.
-
-## Drawer resource gauges (`resourceBars.ts` + `UsageGauges`)
-
-Per resource (CPU/Mem), one bar per bound — a container's Lim+Req, a Node's Cap+Alloc, a Pod's or
-workload's summed Lim+Req — all on ONE shared linear scale (`scaleBars`): the fill is live usage (identical
-length on every bar in the group), each bar's TRACK length encodes its bound, and usage past a bound
-extends the track with a hatched overshoot (the Nodes-view bullet idiom). Key invariants:
-
-- **A pod's summed gauge stacks by container; the cards carry no bars.** The top gauge is the pod
-  total against its summed req/lim, and a multi-container pod splits its fill into one coloured
-  segment per container name (`containerSegments`, the same `UsageSegment` stack + `metric-legend`
-  row the workload rollup uses), so "which container is eating the pod" reads at a glance. It answers
-  "what share of the pod is each container," NOT "is each container near its OWN limit" — that read
-  was the per-card bars, removed (user-directed) to halve the drawer's length. A single-container pod
-  (the wire omits its breakdown) stays a plain fill; a Node never segments. The one per-container
-  resource signal kept on the card is the OOM alarm: memory ≥90% of the container's OWN limit reads
-  in words (`nearMemLimit`), since an imminent OOM kill is worth words even without a bar.
-  Metrics-server's breakdown can include running init and ephemeral containers; each still gets a
-  segment. Only app containers and native sidecars carry bounds into the pod total (regular init
-  containers are left out; ephemeral containers declare none), so hiding a regular init or ephemeral
-  segment lowers the fill but not the ceiling.
-- **Workload stacks split by pod or by container.** The rollup gauge's fill is a stack of segments
-  (`UsageSegment`) — one per POD by default (replicas should pull even weight; an outlier segment is
-  the finding; names use the topology's "…-suffix" relative form) — with a persisted caption-row
-  toggle (`kd:workloadGaugeBy`) to per-container-NAME summed fleet-wide (sidecar overhead). Widths
-  are proportional to each share, colours from `SEGMENT_PALETTE` (`UsageGauges.tsx` — leads
-  with the accent so a stack's first segment matches the single-fill colour; deliberately no
-  green/red/amber, a segment colour must never read as a status). The stack's total width equals the
-  plain fill: it changes WHO, never HOW MUCH. No cards follow the rollup, so a `metric-legend` row
-  names the colours.
-- **Workload remainder.** The rollup sums per-pod breakdowns by name (`aggregateWorkloadUsage`); a
-  pod mid-report carries no breakdown but still counts in the total, so any shortfall past 2%
-  renders as an explicit dim "not yet attributed" segment — partial shares never stretch to fill.
-- **Server gate.** The wire only carries a breakdown for pods with >1 container reading (joinUsage);
-  a single-container pod's card reads the pod total as its own usage (the omitted breakdown would
-  just repeat it).
-- **The legend is a filter; the recompute SUBTRACTS the hidden, never sums the shown.** Clicking a
-  legend segment (`onToggleSegment`) drops that container/replica, and the fill AND ceiling regauge
-  against the rest — each `UsageSegment` carries its own req/lim, and `minusUsage`/`minusBound`
-  lift the hidden segments OUT of the existing totals. Subtract-not-sum is deliberate: the ceiling
-  sums every app container and native sidecar in the SPEC, but segments come from the metrics-server
-  breakdown (metered only) — summing the shown would drop a bounded-but-unmetered container (just-started,
-  crash-looping) and shrink the *unfiltered* gauge. Subtracting keeps unfiltered byte-identical.
-  The synthetic "not yet attributed" rest has no bound → not toggleable; the last shown segment
-  can't be hidden. The `hidden` set + split toggle (`kd:workloadGaugeBy`) live at the
-  `ResourceSummary` TOP so the filter survives per-tick prop churn; an effect resets on resource
-  change or split flip (different name spaces: pod names vs container names). Segments are keyed by
-  `id` (the full pod name), because two replicas can share a short display name.
-
-## Canvas empty-state ladder
-
-With no nodes to draw, the canvas explains WHY, on a strict rung order — identity failures outrank
-connectivity ones, because "can't reach the cluster" misdiagnoses a permissions answer:
-
-1. **authFailed** — the contexts bootstrap 401/403'd (proxy sent no identity / policy denies the
-   user): "Not signed in…". Nothing else can load, so it outranks everything.
-2. **noAccess** — the namespace list loaded `ready` but EMPTY (lockdown policy): "No namespaces are
-   visible…". Cluster healthy; permissions answer.
-3. **offline** — the stream or a bootstrap fetch failed: "Can't reach the cluster" + the
-   server-reported context error as a dim diagnosis line. The pill becomes the retry button, which
-   also refetches whichever bootstrap fetch (contexts/namespaces) failed.
-4. **connecting** — spinner; only while progress is genuinely possible.
-5. connected + empty graph — "Nothing to show in this namespace" + a hint naming the active lens.
-
-States 1–2 exist because they are *terminal*: with no namespace ever picked, the subscribe effect
-never runs, so nothing else would move `connState` off its initial 'connecting' — each was a
-live-caught forever-spinner (dead kubeconfig context, `-default-role ''` lockdown, untrusted-proxy
-401). The conn pill hides on 1–2 (there is no stream for it to describe).
-
-## Deleted-resource terminal state (drawer)
-
-When the inspected resource vanishes from the live graph (a rollout replaced the pod, a crashlooper
-was reaped, a finished job was cleaned up), the drawer does NOT close. App keeps the last *resolved*
-selection (`lastResolved` behind the `drawerNode` memo) while `selectedId` still points at the
-vanished id, and the drawer renders that ghost with an explicit `.drawer-deleted` banner (aria-live)
-over the last-known facts — the final status and log lines are exactly what a rollout-watcher wants
-to keep reading. Owner chips derive from the ghost, so the surviving ReplicaSet/Job chip is the
-one-click path to the replacement (in the rollout case the OLD ReplicaSet leaves the graph too —
-`isHistorical` drops superseded RS — so no chip there). Any new selection, explicit deselect, or
-namespace switch clears the ghost. The banner shows only while the graph is live, because an empty or
-stale graph cannot prove a deletion. The banner is a **sibling** of `.drawer-header`, not a child: a
-zero-basis flex item "fits" on a 100%-width sibling's wrapped line and collapses to 0px wide.
-
-## Phone-width overlay layers (≤640px)
-
-Desktop is three side-by-side flex columns (sidebar · canvas · drawer). At the phone breakpoint
-(`NARROW_SCREEN_QUERY` in App.tsx; matching tagged `@media` blocks in `styles/layout.css` and the area files) the panels become
-full-width overlays instead of squeezing the canvas. The z order, bottom-up:
-
-| z | layer | note |
-| --- | --- | --- |
-| 2 | `.topology-toolbar` | floats over the canvas top at every width |
-| 5 | `.topbar` | app chrome |
-| 30 | `.drawer` (overlay mode) | full-width over canvas + toolbar |
-| 40 | `.sidebar` (overlay mode) | above the drawer — opened deliberately; picking a namespace auto-dismisses it |
-| 60 | help panel | full-screen barrier |
-
-The sidebar also seeds HIDDEN at this width when no `kd:sidebarHidden` pref is stored, and the
-topbar compacts (brand text drops, switcher/crumb truncate) so the offline-retry pill stays reachable.
-
-## Scope-keyed auto-fit
-
-The fit-all effect keys on `scope` (ctx+namespace) and, separately, on a client `layoutKey`
-(`groupBy` + sorted `relFilter`) — **NOT node count** (a count key re-fit on every pod churn / collapse
-expand, yanking the viewport back). The two triggers differ:
-
-- A **ctx/ns switch** resubscribes SSE and App resets the graph to empty, so `freshData`/width-0 guards
-  the race (fit only the post-reset layout).
-- A **group-by/relationship change** re-projects the SAME graph with no resubscribe / no empty frame, so
-  it sets `freshData=true` and fits the next frame immediately (gating behind width-0 would never fire).
-  `pendingFit` defers until the layout has geometry.
-
-So a real ctx/ns switch OR a grouping/relationship change re-fits; churn and expand/refold preserve
-pan/zoom.
-
-**Nodes-view exceptions** (`toggleCapRow` re-fits asymmetrically): **collapse** → `fitCapBox` centres the
-now-short row (zoom back IN). **Expand** → `fitCapRowExpanded` drives zoom from the row WIDTH not height
-(fitting a tall many-pod stack vertically crushed the width-proportional bars to noise); a stack taller
-than the viewport is TOP-anchored (heaviest pods up top). A per-pod **card click** fits to the card's bar
-region (`fitCapBox` on `CapSeg.focusW`) so global-scale bars enlarge instead of framing the empty card.
-Both read `capRows()` AFTER the toggle (the memo recomputes synchronously) and defer the fit one rAF.
-
-**Top-bar inset:** the full-width control bar overlays the canvas top, so `computeFitFor` reads the live
-`.topology-toolbar` height (`toolbarEl` ref) and frames the graph into the area BELOW it — otherwise the
-topmost cards land hidden behind the bar. The `MIN_FIT_SCALE` overflow branch applies the same inset.
-
-**Width-primary fit + legibility floor (`MIN_FIT_SCALE`, viewport.ts `fitBoxFloored`):** the
-*floored* fits — the scope/layout fit-all effect and double-click-empty (`resetView`) — are driven
-by the canvas **WIDTH**, not `min(width, height)`: trees are far taller than wide, and height-fit
-shrank a tall tree until its text was noise. A tall tree **overflows vertically** (top-anchored),
-clamped to `[MIN_FIT_SCALE, 1.4]`; 60px padding is the only horizontal margin. Positioning is
-per-axis: a fitting axis centres; an overflowing axis pans so a `focus` point sits at the viewport
-centre, clamped so content keeps covering the frame. **fit-all** focuses the box's TOP-LEFT corner;
-a **selection** focuses the selected card's centre so an overspilling subtree stays readable.
-Deliberately **floorless**: the manual **Fit button** (`fitAll`) and `frameMatches` (the "N
-matches" pill) — explicit "show me everything / locate my matches" gestures where framing the
-whole set, speck or not, is the point (with a filter active, `fitAll` frames just the lit subset
-via `fitNodeSet`). Only the automatic FILTER fit keeps its own floor + worst-match fallback. The
-Nodes view has its own fits (`fitCapBox`/`fitCapRowExpanded`, width-driven + floor-aware).
-
-**Camera bounds (`FIT_PADDING`):** every camera path uses the layout box plus the shared 60px
-screen-space fit halo. Drag, wheel, pinch, and momentum clamp before committing a move; automatic
-fits keep their framing math, then clamp every animation frame at that frame's scale. Layout
-dimension changes, SVG or drawer resizes, and toolbar-height changes re-clamp translation without
-changing a still-legal camera or its scale.
-
-The fitting/overflowing crossover can put a slight kink in an otherwise smooth transition because
-the legal interval briefly collapses to one translation. A card taller than the padded visible frame
-also cannot be shown whole at `MIN_FIT_SCALE`; changing scale policy to hide that physical limit is
-outside the camera-bound contract.
-
-> The viewport-fit *math* is pure and unit-tested (`viewport.ts`); the live transform can't be verified
-> headless (rAF is frozen). See [`ADR 20260605`](ADR/20260605-testing-view-math-vs-headless-animation.md)
-> and docs/live-debug.md "Measurement pitfalls".
-
-## Blueprint grid (pan/zoom tracking)
-
-The canvas backdrop is a 5-layer CSS `background-image` on `.topology` (2 minor lines
-@`GRID_MINOR`=26px, 2 major @`GRID_MAJOR`=130px, 1 viewport-anchored radial sheen). The SAME
-`tx`/`ty`/`scale` signals that transform the SVG `<g>` drive inline `background-position`/`-size`,
-so the grid glues to the cards drift-free. At low zoom (`.labels-hidden`, scale < 0.45) the rule
-zeroes ONLY `--grid-minor` to `transparent` — all 5 layers stay present, so the inline 5-entry
-size/position lists never misalign against the layer list.
-
-## Adding a new layout
-
-Add a `layoutGraphBy<Whatever>` module under `layout/` (or its own top-level file for a large geometry-heavy view, like
-`capacityLayout.ts`), dispatch on `groupBy` in `Topology.tsx`, and add a `<View>Groups()` memo if the
-layout has named containers (kind groups, host groups). Test against fixture node sets in
-`layout.test.ts`.
+1. Add the value to `GroupBy` in `types.ts` and `GROUP_OPTIONS` in `components/topology/Toolbar.tsx`. The URL parameter then accepts it.
+2. Write the layout under `layout/`, export it from `layout/index.ts`, and test it in `layout.test.ts`.
+3. Call it from the `layout` memo in `Topology.tsx`.
+4. Search `web/src/` for `'kind'` and `'nodes'`. Several checks treat every other value as the relationship view, such as `isRelGrouping` and `relGrouping`.

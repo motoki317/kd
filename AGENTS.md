@@ -1,109 +1,79 @@
 # Agent guide
 
-Navigation for AI agents. Humans see [README.md](README.md); decisions live in
-[docs/ADR/](docs/ADR/); canvas mechanics in [docs/frontend-internals.md](docs/frontend-internals.md);
-live debugging in [docs/live-debug.md](docs/live-debug.md).
+kd is a read-only Kubernetes dashboard. A Go server caches the cluster and streams one graph. A Solid client draws the graph.
+
+## Read before you change
+
+| Change | Read |
+| --- | --- |
+| Anything visible | [docs/design.md](docs/design.md), [docs/client-gotchas.md](docs/client-gotchas.md) |
+| Canvas, layout, camera, or usage gauges | [docs/frontend-internals.md](docs/frontend-internals.md) |
+| A design decision | The matching record in [docs/ADR/](docs/ADR/README.md) |
+| Something you must see running | [docs/live-debug.md](docs/live-debug.md) |
+| Work for later | [docs/backlog.md](docs/backlog.md) |
+
+## No machine-local or environment leakage
+
+This rule is absolute. Tracked files and commit messages must reveal nothing about the author's machine or clusters.
+
+- **Never write a real name:** no namespace, cluster, context, node, service, Pod, product, ARN, account ID, internal hostname, or local path. This includes test fixtures and their expected values, "verified live" notes, and doc examples.
+- **Use fictional names:** `team-a`, `api-b`, `shop`, `prod-cluster`, and the AWS documentation values `111122223333` and `us-west-2`.
+- **Run `go test ./internal/leakcheck/` before you commit.** It takes the real names from your kubeconfig. Put other names in `.leakcheck`, which Git ignores (copy `.leakcheck.example`). With no source, the test skips and proves nothing.
 
 ## Repo map
 
-- Server: `cmd/kd/main.go` → `internal/server` (router/embed) → `internal/api` (REST/SSE).
-- Cache: `internal/kube/store` (dynamic informers); contexts: `internal/kube/registry` and
-  `internal/kube/kubeconfig` (merged startup snapshot).
-- Graph: `internal/kube/graph`; `Build` creates graphs and `Summarize*` creates health digests. The
-  server streams the full graph, and the client projects views.
-- Auth: `internal/auth`; declarative, hot-reloaded policy: `internal/rbac`.
-- Client: `web/src/` (Solid + Vite); `App.tsx` wires `appKeyboard.ts`, `urlState.ts`,
-  `graphSubscription.ts`, `clusterSession.ts`, `selection.ts`, and `sidebarHealth.ts`.
-  `components/Topology.tsx` owns the SVG canvas; `layout/` holds layouts; `web/src/index.css` orders styles.
+The data flows from top to bottom.
 
-## Where things live
-
-| Concern | File |
+| Part | Place |
 | --- | --- |
-| Add a grouping layout | `web/src/layout/` or `web/src/capacityLayout.ts`; dispatch in `web/src/components/Topology.tsx` |
-| Add a kind icon | Add an official Argo CD glyph to `web/scripts/import-k8s-icons.mjs` and regenerate `web/src/k8sIconPaths.ts`, or add a kd glyph in `web/src/icons.tsx`; extend `web/src/icons.test.ts` and preserve `NOTICE` attribution |
-| Add a short kind label | `web/src/names.ts` (`KIND_SHORT_LABELS`) plus an alias when the label is not a substring |
-| Add a graph edge kind | `internal/kube/graph/edges.go`, `internal/kube/graph/model.go`, and `web/src/relationships.ts` |
-| Surface a kind's declarative essence | `internal/kube/graph/spec_<domain>.go`; recipe in `spec.go` |
-| Add a CR/CRD health rule | `internal/kube/graph/health_cr.go`, `internal/kube/graph/health_cr_<family>.go`, and `internal/kube/graph/health_cr_test.go` |
-| Touch styles | `web/src/styles/<area>.css`; cascade order is documented in `web/src/index.css` |
-| Touch drawer usage gauges | `web/src/resourceBars.ts` → `web/src/components/UsageGauges.tsx`; consumers: `web/src/components/ResourceSummary.tsx`, `web/src/components/ContainerCards.tsx`; rollup: `web/src/usageAggregate.ts`; invariants: "Drawer resource gauges" in `docs/frontend-internals.md` |
-| Add an SSE event | `internal/api/sse.go` and `web/src/api.ts` |
-| Touch log streaming | `internal/api/logstream.go`; one endpoint `/resources/{kind}/{name}/log/stream` serves pods and controllers — a goroutine per descendant pod fans into one channel drained by a single writer |
-| Touch RBAC policy | `internal/rbac/`, `charts/kd/values.yaml`, and `charts/kd/README.md` |
-| Record a decision | `docs/ADR/YYYYMMDD-title.md`; template: `docs/ADR/_template.md` |
+| Start and flags | `cmd/kd/main.go`, `internal/config` |
+| Contexts and cache | `internal/kube/kubeconfig`, `internal/kube/registry`, `internal/kube/store` |
+| Graph and health | `internal/kube/graph` |
+| Identity and policy | `internal/auth`, `internal/rbac` |
+| REST and SSE | `internal/api`, served by `internal/server` with the embedded client |
+| Client | `web/src/App.tsx` connects the state modules. `web/src/components/Topology.tsx` manages the canvas |
 
-Client UI work follows [docs/design.md](docs/design.md) and
-[docs/client-gotchas.md](docs/client-gotchas.md).
+## Changes that touch several files
+
+| Task | Files |
+| --- | --- |
+| Add a grouping | See [Add a grouping](docs/frontend-internals.md#add-a-grouping) |
+| Add an edge type | `internal/kube/graph/model.go` and `edges.go`, `web/src/types.ts`, `web/src/relationships.ts` |
+| Show a new fact about a kind | `internal/kube/graph/spec_<domain>.go`. See `spec.go` for instructions |
+| Add a health rule for a custom resource | `internal/kube/graph/health_cr.go`, `health_cr_<family>.go`, `health_cr_test.go` |
+| Add an SSE event | `internal/api/sse.go`, `web/src/api.ts` |
+| Add a kind icon | With an Argo CD glyph: add it to `web/scripts/import-k8s-icons.mjs` and run the script. Without one: draw it in `web/src/icons.tsx`. Built-in kinds only. Update `icons.test.ts`. Keep the attribution in `NOTICE` |
+| Add a short kind label | `web/src/names.ts`: `KIND_SHORT_LABELS` (built-in fallback), and `KIND_ALIASES` (search) if the label is not part of the kind name |
+| Change the policy format | `internal/rbac/`, `charts/kd/values.yaml`, `charts/kd/README.md` |
 
 ## Build and test
 
 ```bash
-just build       # Vite build → embedded web → Go build; release authority
-just test        # Go tests + npm test
-just check       # gofmt, go vet, advisory golangci-lint, project-reference tsc
-just dev         # Go API :9123 + proxied Vite :5173
+just build       # client, then ./kd with the client embedded
+just test        # Go and client tests
+just check       # gofmt, go vet, golangci-lint (advisory), client types
+just dev         # Go API on :9123 and Vite on :5173
 ```
 
-- Use `npm test`, NOT bare `npx vitest`; the latter may use a cached Vitest without jsdom.
-- Use `npm run typecheck`, NOT bare `tsc --noEmit`; only the former follows project references.
-- Run web tools from `web/` and Git from the repo root; a compound `cd web && …` changes later calls' CWD.
-
-## Releases
-
-App tag `vX.Y.Z` publishes image `ghcr.io/motoki317/kd:X.Y.Z` (no `v`). Before tag `chart-vX.Y.Z`,
-bump chart `version` first (CI rejects mismatch) and set no-`v` `appVersion` to the image tag. Use the
-`release` skill; rationale: `docs/ADR/20260612-release-pipeline.md`.
+- In `web/`, use `npm test`, not `npx vitest`, which can run a cached Vitest without jsdom.
+- In `web/`, use `npm run typecheck`, not `tsc --noEmit`, which ignores the project references.
+- A plain `go build` serves a placeholder page instead of the client.
+- Write the test first for logic without UI. Prefer YAML fixtures for graph tests.
+- For a visible change, measure the result in the running app ([how](docs/live-debug.md)), also at phone width.
 
 ## Conventions
 
-- Conventional Commits, English, one coherent slice. Git ops only when requested or between phases.
-- **No machine-local or environment leakage — this is absolute.** Git-tracked files **and commit
-  messages** must read identically on any machine and reveal nothing about the author's clusters.
-  NEVER write a locally-visible resource name into the repo — no real namespace, cluster, context,
-  node, service, pod, or product name; no cloud ARN, account ID, internal hostname, or
-  machine-local path. No exception for the tempting cases that have leaked before: a
-  dogfooding/"verified live" note, a **test fixture or its expected value**, a doc example —
-  invent a placeholder and use it consistently on both the input and expected side. Use
-  clearly-fictional placeholders: `<repo>/web` for paths; AWS docs identifiers (`111122223333`,
-  `us-west-2`, `prod-cluster`); invented namespaces/workloads (`team-a`, `api-b`, `shop`). Real
-  values stay in gitignored scratch. **Enforced by `internal/leakcheck`** — it derives the real
-  names from your kubeconfig; names it can't surface go in a gitignored `.leakcheck` denylist
-  (copy `.leakcheck.example`). Run `go test ./internal/leakcheck/` before committing dogfooding
-  notes.
-- ADRs hold design rationale; comments explain why, never what.
-- Use TDD for pure logic (`auth`, `rbac`, graph/layout/store mapping); prefer YAML fixtures for graph tests.
-- The client is Solid, not React: `createMemo`/`createEffect`; stores use `createStore` + `reconcile`.
-
-## Live verification
-
-For visible/interactive changes or backend-wire questions, follow [docs/live-debug.md](docs/live-debug.md):
-`just demo-up`, `just build`, then the `agent-browser` skill. Measure the changed property with `eval`
-and retest narrow viewports; screenshots alone do not prove behavior. Use real clusters only as an
-escalation, and never copy their names into tracked files.
-
-## Durable project state
-
-- `docs/backlog.md`: Open and Future work; lifecycle is in the `backlog-management` skill.
-- `docs/ADR/`: decisions; `git log`: shipped what and why.
-- `docs/frontend-internals.md`, `docs/design.md`, `docs/client-gotchas.md`, `docs/live-debug.md`: focused guides.
-- `docs/plans/`: gitignored session scratch only. Long-lived context must be git-tracked.
-
-For self-directed improvement, use the `improvement-cycle` skill and stop when a strict re-survey
-finds about zero high-value items.
-
-## Reference facts
-
-- Proxy auth trusts `X-Forwarded-User` from `github.com/motoki317/manifest/.common/traefik-forward-auth`;
-  Grafana uses the same header via `auth.proxy`.
-- Toolchain: [Go module](go.mod), [CI](.github/workflows/ci.yaml), and [Nix development shell](flake.nix).
+- Use Conventional Commits in English with one change per commit. `feat`, `fix`, and `perf` subjects become release notes.
+- In comments, write why, not what. Put design decisions in an ADR.
+- The client uses Solid, not React.
+- Use the `release` skill to release. App tags use `vX.Y.Z`. Chart tags use `chart-vX.Y.Z`.
+- Use the `improvement-cycle` skill for self-directed improvement.
+- Keep session notes in `docs/plans/` (ignored by Git). Put persistent information in a tracked file.
 
 ## Traps
 
-- Plain `go build` serves a placeholder; `just build` sets `embed_web` (`internal/server/assets_*.go`).
-- Events are live, not cached: do NOT read them from `SnapshotNamespace` or enable them in the handler
-  fixture (`internal/api/events.go`, `internal/api/api_test.go`).
-- Keep client reducers defensive against malformed stream payloads (`web/src/graphState.ts`).
+- Events are read live and are not cached. Do not read events from `SnapshotNamespace`. Do not load events eagerly in the test fixture (`internal/api/api_test.go`).
+- The client must accept malformed stream data, such as `null` for a list (`web/src/graphState.ts`).
 
 ## Docs
 
