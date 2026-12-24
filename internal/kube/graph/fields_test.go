@@ -77,6 +77,16 @@ func TestNetworkPolicySummary(t *testing.T) {
 	if got, want := networkPolicySummary(openRule), []string{"targets: app.kubernetes.io/name=api-a", "Ingress ← anywhere"}; !slices.Equal(got, want) {
 		t.Errorf("networkPolicySummary(open rule) = %v, want %v", got, want)
 	}
+	// endPort opens a whole range; showing only its first port understates what the rule allows.
+	portRange, end := port(32000), int32(32768)
+	portRange.EndPort = &end
+	ranged := &networkingv1.NetworkPolicy{Spec: networkingv1.NetworkPolicySpec{
+		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+		Ingress:     []networkingv1.NetworkPolicyIngressRule{{Ports: []networkingv1.NetworkPolicyPort{*portRange}}},
+	}}
+	if got, want := networkPolicySummary(ranged), []string{"targets: all pods", "Ingress 32000-32768/TCP ← anywhere"}; !slices.Equal(got, want) {
+		t.Errorf("networkPolicySummary(port range) = %v, want %v", got, want)
+	}
 	// Egress to an ipBlock + a namespace-only peer (all pods in those namespaces), shown with the → arrow.
 	egress := &networkingv1.NetworkPolicy{Spec: networkingv1.NetworkPolicySpec{
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
