@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -17,6 +18,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/motoki317/kd/internal/kube"
@@ -139,12 +141,34 @@ func startTestStore(t *testing.T, objs ...runtime.Object) *Cache {
 	}
 	// Start no longer blocks on the initial sync (it returns once watches are running), so wait
 	// here for a deterministic, fully-populated cache before the test snapshots it.
-	c.WaitForCacheSync(ctx)
+	c.WaitSettled(ctx)
 	// Deterministically tear the informers down at test end (factory.Shutdown waits for the
 	// goroutines) instead of leaving them to the context cancel; keeps goroutines from piling up
 	// across the package's tests. Runs before cancel (LIFO) and is idempotent, so both are safe.
 	t.Cleanup(func() { c.Shutdown() })
 	return c
+}
+
+func TestWaitSettledIgnoresForbiddenKind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dyn := dynamicfake.NewSimpleDynamicClient(scheme.Scheme, ns("alpha"))
+		dyn.PrependReactor("list", "serviceaccounts", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "serviceaccounts"}, "", nil)
+		})
+		c := New(fake.NewSimpleClientset(), dyn, nil, Options{Discoverer: discovery.Static(fixedResources)})
+		if err := c.Start(t.Context()); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		defer c.Shutdown()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		if !c.WaitSettled(ctx) {
+			t.Error("a forbidden kind held the wait until its deadline")
+		}
+		if got := c.ListNamespaces(); !slices.Equal(got, []string{"alpha"}) {
+			t.Errorf("namespaces = %v after settling, want the readable kinds synced", got)
+		}
+	})
 }
 
 func TestStoreListNamespaces(t *testing.T) {
@@ -386,12 +410,12 @@ func TestStoreReconcileRegisteredKindNotifies(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(func() { c.Shutdown() })
-	c.WaitForCacheSync(ctx)
+	c.WaitSettled(ctx)
 
 	// Reconcile re-discovers (now including configmaps) and registers + starts its informer via
 	// registerLocked — the second registration path that must also wire the notify handler.
 	c.reconcile(ctx)
-	c.WaitForCacheSync(ctx)
+	c.WaitSettled(ctx)
 
 	ch, unsubscribe := c.Subscribe()
 	defer unsubscribe()
@@ -477,11 +501,11 @@ func TestStoreCRDDeleteAndReinstall(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(func() { c.Shutdown() })
-	c.WaitForCacheSync(ctx)
+	c.WaitSettled(ctx)
 
 	// Register configmaps through the reconcile path, then subscribe.
 	c.reconcile(ctx)
-	c.WaitForCacheSync(ctx)
+	c.WaitSettled(ctx)
 	ch, unsubscribe := c.Subscribe()
 	defer unsubscribe()
 
@@ -524,7 +548,7 @@ func TestStoreCRDDeleteAndReinstall(t *testing.T) {
 	// Reinstall: reconcile re-registers configmaps against the SAME retained informer (the wired guard
 	// skips re-wiring). A subsequent change must still fire through the handler.
 	c.reconcile(ctx)
-	c.WaitForCacheSync(ctx)
+	c.WaitSettled(ctx)
 	drainSignal(ch)
 	cm2 := uns("v1", "ConfigMap", "alpha", "cfg2", "cm-cfg2", nil)
 	if _, err := dynClient.Resource(configmaps.GVR).Namespace("alpha").Create(ctx, cm2, metav1.CreateOptions{}); err != nil {
@@ -601,7 +625,7 @@ func TestStoreSkipKindsExcludesFromEager(t *testing.T) {
 	if err := c.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	c.WaitForCacheSync(ctx)
+	c.WaitSettled(ctx)
 	objs := c.SnapshotNamespace("alpha")
 	if got := kindCounts(objs)["Deployment"]; got != 0 {
 		t.Errorf("Deployment in SkipKinds should not appear in snapshot, got %d", got)
