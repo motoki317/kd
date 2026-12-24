@@ -1,4 +1,3 @@
-/* Sidebar */
 .sidebar {
   width: var(--sidebar-w);
   flex: 0 0 auto;
@@ -16,8 +15,6 @@
   gap: 6px;
   font-size: 11px;
   text-transform: uppercase;
-  /* Blueprint caps label: wider tracking + a cyan cast give section headers a drafted "legend"
-     feel; the hierarchy comes from tracking, not smallness. */
   letter-spacing: 0.14em;
   color: color-mix(in srgb, var(--accent) 55%, var(--text-dim));
   font-weight: 600;
@@ -36,8 +33,6 @@
   font-variant-numeric: tabular-nums;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--health-degraded) 20%, transparent);
 }
-/* The trouble badge as an actionable button: reset the native button chrome, keep the .ns-trouble
-   pill look, and add a hover/focus affordance so it reads as "click to jump to the trouble". */
 .ns-trouble-btn {
   border: 0;
   cursor: pointer;
@@ -52,8 +47,6 @@
   outline-offset: 2px;
 }
 .ns-total {
-  /* Quiet "total namespaces" stat: same shape language as .ns-trouble (rounded pill, tabular
-     nums) but stripped of color so the eye doesn't read it as an alarm. */
   background: var(--surface-2);
   color: var(--text-dim);
   border: 1px solid var(--border);
@@ -88,8 +81,7 @@
   margin: 0;
   padding: 0;
   overflow-y: auto;
-  /* Take all slack below the filter so the list scrolls within the sidebar.
-     min-height:0 lets a flex item shrink below content. */
+  /* min-height: 0 lets the list shrink and scroll. */
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -114,15 +106,9 @@
   outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
-/* Active namespace: a faint cyan wash so the selected row reads as a lit panel at a glance, not
-   just a left tick. */
 .ns-list button.active {
   background: color-mix(in srgb, var(--accent) 9%, transparent);
 }
-/* Active-row left accent: a 3px vertical bar at the left edge so the active namespace
-   reads at a peripheral glance without needing to track the row tint. Tied to ::before so it
-   layers under the button content cleanly. Blueprint: the bar carries a cyan glow so it reads as
-   the active circuit line. */
 .ns-list button.active::before {
   content: '';
   position: absolute;
@@ -140,14 +126,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* The cluster pseudo-namespace gets a quieter, italicized label so it reads as scope rather
-   than as a regular namespace — same row geometry though, so the dot+count layout matches. */
 .ns-name-cluster {
   font-style: italic;
   color: var(--text-dim);
 }
-/* Topbar crumb: when cluster scope is active, render the text slightly dim to match the
-   sidebar's treatment (brackets + italic = scope indicator, not a real namespace name). */
 .crumb-ns-cluster {
   font-style: italic;
   color: var(--text-dim);
@@ -165,8 +147,6 @@
   stroke-width: 1.3;
   fill: none;
 }
-/* All view: faint kind label sitting above each kind group. Underlay only, no pointer
-   events — operators still click the cards inside normally. */
 .kind-groups text.kind-group-label {
   font-size: 12px;
   font-weight: 600;
@@ -188,8 +168,6 @@
   stroke-width: 1;
   pointer-events: none;
 }
-/* All view: the Pod kind group's header picks up the same accent as Pod cards. The bg rect
-   stays neutral so the contained pod cards keep their tinted-by-health appearance. */
 .kind-group.kind-pod .kind-group-label {
   fill: var(--pod-accent);
 }
@@ -197,15 +175,11 @@
   color: var(--pod-accent);
   stroke: var(--pod-accent);
 }
-/* A faded kind-group sinks the whole group (bg + label + cards inside) — kind-filter active
-   and this kind isn't in it. */
 .kind-group.faded {
   opacity: 0.2;
   transition: opacity 0.12s;
 }
 
-/* Host group (Nodes view). Mirrors .kind-group but distinct enough that the two
-   grouped views don't visually conflate — a slightly warmer fill, no surface-2 shadow. */
 .kind-groups .kind-group-count {
   font-weight: 400;
   font-size: 11px;

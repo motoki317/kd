@@ -1,45 +1,28 @@
 import type { ContainerUsage, KNode, Resources, ResourceUsage } from './types'
 
-// WorkloadUsage is a workload's resource consumption rolled up from its descendant pods, so the drawer
-// can gauge a Deployment/StatefulSet's TOTAL live usage against its TOTAL reservation — the "how much is
-// this workload using?" answer a per-pod view can't give at a glance.
-// SegBounds is a segment's own request/limit contribution — what a hidden legend item subtracts from
-// the workload's ceiling (the same vocabulary the pod gauge uses for its containers).
+// What a hidden legend item subtracts from the workload's totals.
 export interface SegBounds {
   reqCpu?: number
   reqMem?: number
   limCpu?: number
   limMem?: number
 }
-// PodShare is one replica's usage total plus its own summed request/limit — the by-pod segment carries
-// its bound so hiding the replica drops it from the ceiling too.
 interface PodShare extends ContainerUsage, SegBounds {}
 
 export interface WorkloadUsage {
   usage: ResourceUsage
   requests?: Resources
   limits?: Resources
-  podCount: number // descendant pods in the graph
-  meteredPods: number // how many had a usage reading (metrics-server can lag a freshly-created pod)
-  // Each metered pod's own total + bound — the "group by pod" segment source (one share per replica).
-  // Name-sorted so segment order is stable across ticks; usage sums exactly to `usage` by construction
-  // (unmetered pods are excluded from both).
+  podCount: number // descendant Pods in the graph
+  meteredPods: number // Pods with a reading; metrics-server lags behind new Pods
+  // Sorted by name, so that the segments do not move on each update. Sums exactly to `usage`.
   pods: PodShare[]
-  // Per-container-name summed request/limit across the metered pods — the bound side of the
-  // by-container segment source (usage lives in `usage.containers`). Hiding a container name in the
-  // by-container view subtracts these from the workload ceiling. Summed over the SAME metered pods as
-  // `requests`/`limits`, so the shown total stays a like-for-like ratio.
+  // By container name, over the metered Pods only, like `requests` and `limits`.
   containerBounds?: Record<string, SegBounds>
 }
 
-// aggregateWorkloadUsage sums descendant-pod usage and requests/limits. Usage comes from the capacity
-// feed (keyed by pod UID); requests/limits from each pod node. The bound is summed over ONLY the metered
-// pods — the same set the usage numerator covers — so the gauge plots a like-for-like ratio. Summing the
-// bound over ALL pods while usage covers only the metered ones understated utilization on a rollout
-// (a 10-replica Deployment with 3 pods not-yet-metered gauged Σusage(7) against Σrequests(10), reading
-// ~30% short and faking headroom); the "summed across M of N pods" caption then describes both sides
-// honestly. Returns null when no descendant pod has a usage reading yet, so the caller shows nothing
-// rather than a misleading "0 used".
+// Requests and limits also come only from Pods with a reading. Otherwise a rollout would look less
+// loaded than it is. Returns null without any reading, so that the caller does not show "0 used".
 export function aggregateWorkloadUsage(
   pods: KNode[],
   usage: Record<string, ResourceUsage> | undefined,
@@ -56,16 +39,12 @@ export function aggregateWorkloadUsage(
   let hasReqMem = false
   let hasLimCpu = false
   let hasLimMem = false
-  // Per-container sums across the fleet ("is the sidecar overhead material workload-wide?") — the
-  // same names recur on every replica, so summing by name keeps the pod-level segment vocabulary.
   const byName = new Map<string, { cpuMilli: number; memBytes: number }>()
-  // Per-container-name bound sums — the by-container filter's subtrahend. Kept apart from `byName`:
-  // usage comes from metrics, bounds from spec.
   const boundsByName = new Map<string, SegBounds>()
   const podShares: PodShare[] = []
   for (const p of pods) {
     const u = usage[p.id]
-    if (!u) continue // unmetered pod: excluded from BOTH sides so the ratio stays like-for-like
+    if (!u) continue // from usage and bounds alike
     metered++
     cpuMilli += u.cpuMilli ?? 0
     memBytes += u.memBytes ?? 0
@@ -85,7 +64,7 @@ export function aggregateWorkloadUsage(
       byName.set(c.name, acc)
     }
     for (const cs of p.containerStatuses ?? []) {
-      if (cs.init && !cs.sidecar) continue // regular init bounds are outside the pod total
+      if (cs.init && !cs.sidecar) continue // The Pod's total does not include regular init containers.
       const acc = boundsByName.get(cs.name) ?? {}
       if (cs.cpuRequestMilli != null) acc.reqCpu = (acc.reqCpu ?? 0) + cs.cpuRequestMilli
       if (cs.memRequestBytes != null) acc.reqMem = (acc.reqMem ?? 0) + cs.memRequestBytes
@@ -111,8 +90,7 @@ export function aggregateWorkloadUsage(
     }
   }
   if (metered === 0) return null
-  // Name-sorted like the server's per-pod breakdown, so segment order is stable across ticks.
-  // Only emitted when there's a real split to show (same >1 gate as the wire format).
+  // Sorted, so that the segments do not move. A single container would only repeat the total.
   const containers: ContainerUsage[] = [...byName.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([name, v]) => ({ name, cpuMilli: v.cpuMilli, memBytes: v.memBytes }))

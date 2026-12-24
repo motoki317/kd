@@ -1,6 +1,3 @@
-// Kind grouping (the "All" view): every kind in its own grid box, boxes packed into a balanced
-// lattice, plus the kind bounding rects the renderer labels and outlines.
-
 import type { KNode } from '../types'
 import {
   byName,
@@ -19,8 +16,6 @@ import {
 } from './core'
 import { pillCell, splitForFold } from './collapse'
 
-// place lays a list of cells row-major into a grid and lifts any pill's _collapse tag onto the
-// PositionedNode. Shared by the two grouped layouts so their grid math stays identical.
 function placeGridCells(cells: Array<KNode & { _collapse?: CollapseMeta }>, grid: { cols: number }): PositionedNode[] {
   return cells.map((cell, i) => {
     const row = Math.floor(i / grid.cols)
@@ -32,10 +27,7 @@ function placeGridCells(cells: Array<KNode & { _collapse?: CollapseMeta }>, grid
   })
 }
 
-// layoutGraphByKind is the "All" view variant: instead of connectivity-based components, nodes
-// are grouped by Kind (every Pod in one box, every Service in another, …) and laid out in a
-// per-kind grid, then shelf-packed into the viewport. It returns no edges:
-// lines across the boxes would trace no path.
+// It returns no edges: lines across the boxes would trace no path.
 export function layoutGraphByKind(
   nodes: KNode[],
   expanded: ReadonlySet<string> = new Set(),
@@ -43,9 +35,6 @@ export function layoutGraphByKind(
 ): Layout {
   if (nodes.length === 0) return { nodes: [], edges: [], width: 0, height: 0 }
 
-  // Group nodes by kind; splitForFold sorts each group by natural name order for a stable layout
-  // (so reloads don't shuffle, and snapshot equality holds across patches that don't change the
-  // kind set).
   const byKind = new Map<string, KNode[]>()
   for (const n of nodes) {
     if (!byKind.has(n.kind)) byKind.set(n.kind, [])
@@ -54,8 +43,6 @@ export function layoutGraphByKind(
 
   const components: Component[] = []
   for (const [kind, list] of [...byKind.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    // Fold a crowded kind box's middle cards behind a "+N more" pill (one extra grid cell), keeping
-    // the first and last cards in place so expanding only fills the gap — same order both ways.
     const key = `kind:${kind}`
     const isExpanded = expanded.has(key)
     const { visible, hidden, pillIndex } = splitForFold(list, isExpanded, byName, prioritize)
@@ -63,8 +50,6 @@ export function layoutGraphByKind(
     if (hidden.length) cells.splice(pillIndex, 0, pillCell({ key, groupKind: kind, hidden, expanded: isExpanded }))
 
     const grid = gridDims(cells.length)
-    // Left-align rows (rather than centering) so the kind box's left edge is the natural column
-    // gutter — the kind header reads anchored to that edge in Topology.
     const positioned = placeGridCells(cells, grid)
     components.push({
       nodes: positioned,
@@ -74,19 +59,14 @@ export function layoutGraphByKind(
     })
   }
 
-  // Use a wider gap between kind boxes than between connectivity components: the kind group
-  // background rects need breathing room so they don't visually merge into each other. Grid-pack
-  // (not single-column) so the kind boxes flow across the width instead of one tall stack.
+  // Wider than COMPONENT_GAP, so that the backgrounds of two kind boxes do not touch.
   const KIND_BOX_GAP = 64
   return packComponentsGrid(components, KIND_BOX_GAP)
 }
 
-
 export interface KindGroup {
   kind: string
-  // True resource count of the kind: visible cards plus the nodes folded behind its "+N more" pill, so
-  // the band reads the honest total regardless of folding (the renderer no longer counts props.nodes,
-  // which over-counts when the same kind appears both connected and orphaned in one combined layout).
+  // Includes the resources folded behind the pill.
   count: number
   x: number
   y: number
@@ -94,15 +74,11 @@ export interface KindGroup {
   height: number
 }
 
-// kindGroups returns the kind boxes' bounding rectangles in the layout's coordinate space,
-// so the renderer can draw kind labels + group outlines without recomputing the grouping.
 export function kindGroups(layout: Layout): KindGroup[] {
   const groups = new Map<string, { minX: number; minY: number; maxX: number; maxY: number; count: number }>()
   for (const n of layout.nodes) {
-    // A "+N older" pill belongs to the kind box it folds, not a phantom "__collapse__" group, so
-    // the box grows to include the pill instead of the pill drifting into its own group.
+    // A pill belongs to the box of the kind that it folds.
     const kind = n.collapse ? n.collapse.groupKind : n.kind
-    // A pill stands for its hidden siblings (count them); a real card counts as one.
     const add = n.collapse ? n.collapse.hidden.length : 1
     const left = n.x - n.width / 2
     const right = n.x + n.width / 2
@@ -131,8 +107,6 @@ export function kindGroups(layout: Layout): KindGroup[] {
     }))
 }
 
-// gridDims chooses a near-square grid for n cells, leaning wide (more columns than rows) so the
-// kind box grows downward rather than across.
 function gridDims(n: number): { cols: number; rows: number; w: number; h: number } {
   const cols = Math.min(n, Math.ceil(Math.sqrt(n * TARGET_ASPECT)))
   const rows = Math.ceil(n / cols)
@@ -144,26 +118,16 @@ function gridDims(n: number): { cols: number; rows: number; w: number; h: number
   }
 }
 
-// packComponentsGrid arranges the component boxes into an aligned grid instead of one tall column,
-// so the All / Nodes views (independent kind/host boxes with no cross-tree backbone to keep
-// vertically aligned) use the viewport's width. The single-column packComponents stays for the
-// connectivity views, where one-tree-per-row is the intended reading order.
-//
-// We pick the COLUMN COUNT whose resulting grid aspect (w/h) lands closest to a landscape target,
-// rather than a width-threshold shelf pack: with wide boxes (a Node's pod grid) an area-derived
-// width barely fits two boxes and collapses to a single column, wasting the screen. Searching the
-// column count instead reliably finds the balanced 2-3 column grid. Columns size to their widest
-// box and rows to their tallest, so every box aligns into a clean lattice. Order is the caller's
-// (alphabetical) for stability; the count is derived from content (not the live viewport) so the
-// layout is stable across resizes — the fit step scales the whole thing to the screen afterwards.
+// Tries each column count and keeps the one whose shape is closest to a landscape screen. A width
+// limit instead would put wide boxes in one column. The shape comes from the content, not from the
+// window, so a resize moves nothing.
 function packComponentsGrid(components: Component[], gap = COMPONENT_GAP): Layout {
   if (components.length === 0) return { nodes: [], edges: [], width: 0, height: 0 }
 
   const margin = 28
   const n = components.length
-  const GRID_TARGET_ASPECT = 1.6 // overall grid a touch wider than tall, matching typical screens
+  const GRID_TARGET_ASPECT = 1.6
 
-  // Evaluate each candidate column count and keep the one whose grid aspect is closest to target.
   let best: { cols: number; colW: number[]; rowH: number[]; w: number; h: number } | null = null
   for (let cols = 1; cols <= n; cols++) {
     const rows = Math.ceil(n / cols)

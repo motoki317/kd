@@ -1,4 +1,3 @@
-/* Top bar */
 .topbar {
   height: var(--topbar-h);
   flex: 0 0 auto;
@@ -7,23 +6,18 @@
   gap: 16px;
   padding: 0 16px;
   background: var(--surface);
-  /* Blueprint keyline: the chrome edges are drawn in a cyan-bled border with a hairline underglow,
-     so the frame reads as part of the schematic rather than a plain divider. */
   border-bottom: 1px solid var(--keyline);
   box-shadow: 0 1px 0 var(--glow-soft);
   z-index: 5;
   position: relative;
 }
 .brand {
-  /* Now a <button> so clicking the logo resets the view. Strip button chrome so it
-     reads identical to the prior <div> presentation, only with cursor + focus affordance. */
   background: none;
   border: 0;
   padding: 0;
   margin: 0;
   color: inherit;
   font: inherit;
-  /* The wordmark is set in the data face: kd's name rendered like the names it shows. */
   font-family: var(--font-mono);
   font-weight: 600;
   font-size: 18px;
@@ -39,9 +33,6 @@
   outline-offset: 2px;
   border-radius: 4px;
 }
-/* The brand mark gets a soft gradient fill so the tiers read as a small physical object (not
-   three flat rects). Accent-tinted so it picks up the app's primary color, but quiet enough to
-   not steal attention from the breadcrumb that follows. */
 .brand-mark rect {
   fill: var(--accent);
   opacity: 0.92;
@@ -54,8 +45,6 @@
 .topbar-spacer {
   flex: 1;
 }
-/* Context switcher pill — sits beside the brand when kd is in kubeconfig mode and the user has
-   more than one context. Sized to match .conn / .crumb so it doesn't shout for attention. */
 .ctx-switcher {
   font-size: var(--fs-meta);
   font-family: var(--font-mono);
@@ -98,8 +87,6 @@
     white-space: nowrap;
   }
 }
-/* Breadcrumb beside the brand: dim separator, slightly heavier namespace name so the eye lands on
-   the ns first (the brand is the constant; the ns is the context). */
 .crumb {
   display: inline-flex;
   align-items: center;
@@ -121,15 +108,12 @@
   margin-right: 3px;
 }
 .crumb-ns {
-  /* The namespace is data — mono, like every name kd shows. */
   font-family: var(--font-mono);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* Group-by segmented control (the Group facet in the topology toolbar). Single-select, so connected
-   buttons in a pill — the contrast against the toggle chips signals "pick one mode". */
 .group-seg {
   display: inline-flex;
   background: var(--surface-2);
@@ -155,8 +139,6 @@
 .group-seg button.active {
   background: var(--accent);
   color: var(--on-accent);
-  /* Soft lift on the active segment so it reads as "the one you picked" instead of just a flat
-     fill — pairs with hover so the control feels tactile. */
   box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .group-seg button.active:hover {
@@ -217,8 +199,6 @@
   gap: 6px;
   font-weight: 600;
 }
-/* Offline variant (no .live / .connecting): match the degraded color vocabulary so a hung stream
-   reads as trouble at a glance — same red as a Degraded card border. */
 .conn:not(.live):not(.connecting) {
   color: var(--degraded-text);
   border-color: color-mix(in srgb, var(--health-degraded) 60%, var(--border-strong));
@@ -226,11 +206,8 @@
 .conn:not(.live):not(.connecting)::before {
   background: var(--health-degraded);
 }
-/* Leading status dot: solid green = live, amber = connecting, dim = offline. The live dot is
-   static at rest and pings once per SSE data event (conn-ping, re-armed in App.tsx) — motion that
-   mirrors the stream's ACTUAL liveness. The former perpetual heartbeat looked alive even when the
-   stream was idle, and redrew the whole canvas every display refresh (~5% idle CPU on the
-   GPU/compositor, measured); the ping costs nothing at rest, only when data actually arrives. */
+/* Animates once per event (App.tsx). An endless animation redraws the canvas and costs about 5%
+   CPU when idle. */
 .conn::before {
   content: '';
   flex: 0 0 auto;
@@ -246,8 +223,6 @@
 .conn.live::before {
   background: var(--health-healthy);
 }
-/* One-shot ping on each SSE data event. Finite (no `infinite`): it runs once and stops, so the
-   compositor goes quiet between events. App.tsx re-arms it via class-remove → reflow → class-add. */
 .conn.live.conn-ping::before {
   animation: conn-ping 0.5s ease-out;
 }
@@ -256,8 +231,6 @@
   35% { transform: scale(1.65); opacity: 0.6; }
   100% { transform: scale(1); opacity: 1; }
 }
-/* "connecting…" is a transient state; a slow opacity pulse signals "working on it" instead of
-   the alarming bare "offline" look. Progressing amber so it reads neutral-positive (waiting). */
 .conn.connecting {
   color: var(--progressing-text);
   border-color: var(--progressing-text);
@@ -270,14 +243,10 @@
   0%, 100% { opacity: 1; }
   50% { opacity: 0.55; }
 }
-/* Reduced-motion: drop the connecting pulse and the live ping; the colored pill and its word still
-   convey the state without motion. */
 @media (prefers-reduced-motion: reduce) {
   .conn.connecting,
   .conn.live.conn-ping::before { animation: none; }
 }
-/* Offline-as-button: when offline, the pill becomes a clickable retry. Inherit the
-   .conn shape but add hover/focus affordance so the operator can tell it's actionable. */
 button.conn.conn-retry {
   background: none;
   font-family: inherit;
@@ -311,8 +280,6 @@ button.conn.conn-retry:focus-visible {
   color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
-/* Sidebar toggle: same round utility chrome as .theme-btn/.help-btn so the topbar buttons read
-   as one set (repetition), but it sits at the far LEFT — directly above the sidebar it controls. */
 .sidebar-btn {
   display: inline-flex;
   align-items: center;
@@ -341,9 +308,6 @@ button.conn.conn-retry:focus-visible {
   color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
-/* Theme toggle: shares the round bordered chrome of .help-btn so the two topbar
-   utility buttons read as a set. The icon strokes pick up the dim text color (filled accents like
-   the moon/auto disc use currentColor) so the glyph sits at the same visual weight as the ? mark. */
 .theme-btn {
   display: inline-flex;
   align-items: center;

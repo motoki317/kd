@@ -66,8 +66,6 @@ describe('nodeMatches', () => {
   })
 
   it('matches kubectl short names that are not substrings of the full kind', () => {
-    // "svc" is not a substring of "Service" and "sts" is not a substring of "StatefulSet" — but
-    // they're what operators type in kubectl, so the topology should follow that muscle memory.
     const svc: KNode = { id: '7', kind: 'Service', name: 's', health: 'Healthy' }
     const sts: KNode = { id: '8', kind: 'StatefulSet', name: 'db', health: 'Healthy' }
     expect(nodeMatches(svc, 'svc')).toBe(true)
@@ -91,32 +89,28 @@ describe('nodeMatches', () => {
     })
 
     it('"po/" matches Pods by prefix, NOT kinds that merely contain "po" mid-word', () => {
-      // Regression: the kind side was a substring test, so "po/ui" lit Endpoints (end·po·ints) and
-      // NetworkPolicy (network·po·licy) alongside Pods. A prefix match drops those mid-word hits.
+      // Regression: "po" also occurs in Endpoints and NetworkPolicy.
       const ep: KNode = { id: 'e1', kind: 'Endpoints', name: 'ui', health: 'Healthy' }
       const np: KNode = { id: 'n1', kind: 'NetworkPolicy', name: 'ui', health: 'Healthy' }
       const uiPod: KNode = { id: 'up1', kind: 'Pod', name: 'ui-x', health: 'Healthy' }
       expect(nodeMatches(uiPod, 'po/ui')).toBe(true)
       expect(nodeMatches(ep, 'po/ui')).toBe(false)
       expect(nodeMatches(np, 'po/ui')).toBe(false)
-      // Known residual: a genuinely "Po"-prefixed kind still matches (would need the server
-      // short-name map to exclude). Far rarer than Pods, and not the egregious mid-word case.
+      // Known limit: a kind that starts with "Po" still matches.
       const pep: KNode = { id: 'pe1', kind: 'PolicyEndpoint', name: 'ui', health: 'Healthy' }
       expect(nodeMatches(pep, 'po/ui')).toBe(true)
     })
 
     it('"Pod/" with empty name half lights up every Pod (mid-edit case)', () => {
-      // The empty name half means "don't constrain the name", so the operator partway through
-      // typing "Pod/web…" sees all Pods light up until they commit to a name. The alternative
-      // (hide everything) feels broken mid-keystroke.
+      // The user is still typing the name.
       expect(nodeMatches(pod, 'Pod/')).toBe(true)
-      expect(nodeMatches(dep, 'Pod/')).toBe(false) // Deployment is still excluded
+      expect(nodeMatches(dep, 'Pod/')).toBe(false)
     })
 
     it('"/web" with empty kind half is name-only — matches the Deployment too', () => {
       expect(nodeMatches(dep, '/web')).toBe(true)
       expect(nodeMatches(pod, '/web')).toBe(true)
-      expect(nodeMatches(cm, '/web')).toBe(true) // name contains 'web'
+      expect(nodeMatches(cm, '/web')).toBe(true)
     })
 
     it('more than one slash is treated as plain substring (paths in labels etc.)', () => {
@@ -125,9 +119,7 @@ describe('nodeMatches', () => {
     })
 
     it('a single-slash query that is not a kind still matches label keys and images', () => {
-      // "app.kubernetes.io/managed-by" has exactly one slash, so the structured reading kicks in,
-      // fails (no kind is named "app.kubernetes.io…"), and must FALL THROUGH to plain substring —
-      // returning false here made the dominant label-key form silently unsearchable.
+      // Regression: one slash made this a Kind/name query, and the label key was not found.
       const labeled: KNode = {
         id: 'l2', kind: 'Pod', name: 'x', health: 'Healthy',
         labels: { 'app.kubernetes.io/managed-by': 'Helm' },
@@ -138,8 +130,6 @@ describe('nodeMatches', () => {
         images: ['registry.example.com/team-a/api:v2'],
       }
       expect(nodeMatches(imaged, 'team-a/api')).toBe(true)
-      // The fallback is additive only: a node without the literal string stays unmatched, so the
-      // structured strictness ("Pod/web" must not light every Pod) is preserved.
       expect(nodeMatches(imaged, 'Pod/zzz')).toBe(false)
     })
   })

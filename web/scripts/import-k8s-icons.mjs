@@ -1,16 +1,7 @@
-// Imports official Kubernetes resource glyphs into ../src/k8sIconPaths.ts.
+// Builds ../src/k8sIconPaths.ts from Argo CD's resource icons (Apache-2.0, see NOTICE). The source
+// is pinned to a commit so that a later run gives the artwork that NOTICE describes.
 //
-// Source is Argo CD's resource icon set (ui/src/assets/images/resources, Apache-2.0 — see
-// NOTICE): the upstream Kubernetes Icons Set artwork with the heptagon frame already removed,
-// leaving the tightly-cropped inner glyph users know from the Argo CD resource tree. kd renders
-// icons as monochrome fragments in a shared 14x14 viewBox, so this script flattens each file
-// (transforms applied, inherited <g> paints resolved), fits it into the shared box, and replaces
-// the flat #8fa4b1 fill with currentColor so the surrounding UI controls the color.
-//
-// Pinned to a commit SHA (not a branch) so a regeneration years later still produces the same
-// artwork the NOTICE attribution was written for.
-//
-// Usage: node web/scripts/import-k8s-icons.mjs   (network access required)
+// Usage: node web/scripts/import-k8s-icons.mjs   (needs network access)
 
 import { writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -20,10 +11,9 @@ import svgpath from 'svgpath'
 const ARGO_SHA = '0dd887435f92a54650949bad3ab611a1b179fe8d'
 const ARGO_BASE = `https://raw.githubusercontent.com/argoproj/argo-cd/${ARGO_SHA}/ui/src/assets/images/resources`
 
-// kd kind -> Argo CD file. Kinds absent here (Node, APIService, CSI*, webhook configurations,
-// PDB, PriorityClass) have no upstream glyph and keep kd's own stroke glyphs in icons.tsx —
-// Argo CD's app tree never shows a Node, so its set has none, and the Kubernetes Icons Set's
-// node pictogram is a heptagon that reads as k8s branding rather than "a machine".
+// Kinds without an Argo CD glyph (Node, APIService, CSI*, webhook configurations, PDB,
+// PriorityClass) are drawn in icons.tsx. The Kubernetes Icons Set has a Node icon, but its heptagon
+// reads as the Kubernetes logo, not as a machine.
 const KIND_TO_FILE = {
   Pod: 'pod.svg',
   Service: 'svc.svg',
@@ -55,8 +45,7 @@ const KIND_TO_FILE = {
   Group: 'group.svg',
 }
 
-// Glyph max dimension inside the 14x14 box — sized so filled official glyphs read at the same
-// optical weight as kd's stroke glyphs (which span ~10 units).
+// Filled glyphs at this size look as heavy as kd's own stroke glyphs, which span about 10 units.
 const TARGET = 11.2
 
 const IDENTITY = [1, 0, 0, 1, 0, 0]
@@ -94,8 +83,7 @@ function parseAttrs(tag) {
   return attrs
 }
 
-// SVG paint properties inherit from ancestor <g> elements; resolve presentation attributes, then
-// the style attribute (the priority order the SVG cascade defines), over the inherited base.
+// Presentation attributes first, then the style attribute, as in the SVG cascade.
 const PAINT_DEFAULTS = {
   fill: '#000000',
   'fill-opacity': '1',
@@ -143,7 +131,6 @@ const ellipsePath = (a) => {
   return `M ${cx - rx} ${cy} a ${rx} ${ry} 0 1 0 ${2 * rx} 0 a ${rx} ${ry} 0 1 0 ${-2 * rx} 0 z`
 }
 
-// Parses an SVG into paint ops flattened to viewBox coordinates, original colors preserved.
 function parseSvg(svgText) {
   const text = svgText.replace(/<!--[\s\S]*?-->/g, '')
   const viewBox = (parseAttrs(text.match(/<svg([^>]*)>/)[1]).viewBox ?? '')
@@ -211,16 +198,12 @@ function parseSvg(svgText) {
 
 const round3 = (v) => Math.round(v * 1000) / 1000
 
-// The Argo CD artwork assumes a white canvas: white (or near-white) fills make stacked shapes
-// occlude the ones behind them, and thin white strokes engrave detail lines. kd cards are
-// health-tinted, so literal white would leave visible patches — instead a white paint becomes a
-// `hole` primitive, which the renderer turns into a transparency mask over everything painted
-// before it (the card background shows through, whatever its tint).
+// The artwork uses white fills and strokes to hide the shapes behind them. kd cards are tinted, so
+// white would show as patches. A white paint becomes a `hole`, which the renderer masks out.
 const isBackgroundPaint = (c) => /^(#fff(fff)?|#eee(eee)?|#fffff0|white)$/i.test(c)
 
-// Fits ops into the shared 14x14 box (glyph max dimension = TARGET, centered) and recolors to
-// currentColor, letting the surrounding UI drive the icon color. Each op splits into fill-then-
-// stroke primitives (SVG paint order), so a white detail stroke can knock out its own op's fill.
+// Each op becomes a fill and then a stroke (the SVG paint order), so that a white stroke can cut
+// into the fill of its own op.
 function finalize(ops, box) {
   const s = TARGET / Math.max(box[2], box[3])
   const m = [s, 0, 0, s, (14 - box[2] * s) / 2 - box[0] * s, (14 - box[3] * s) / 2 - box[1] * s]

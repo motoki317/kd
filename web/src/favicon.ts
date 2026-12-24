@@ -1,15 +1,10 @@
-// Favicon attention badge. Multi-tab operators keep several kd tabs open (prod / staging / one per
-// cluster); a static favicon means they have to click into a tab to learn whether anything's wrong
-// there. This module composes the brand mark with a small colored circle in the corner whose color
-// matches the worst-health state visible in the current view, so the tab itself signals "look at
-// me" — same idea as Gmail's unread count favicon, but for cluster trouble.
+// The favicon shows the worst health in the cluster, so that a user with one tab per cluster sees
+// trouble without opening each tab.
 
 import { HEALTH_ORDER, worstNonHealthy } from './health'
 import type { Health } from './types'
 
-// Hex values mirror the --health-* CSS variables in index.css. Centralized as plain hex here
-// because data-URL SVGs can't read CSS custom properties (no document context to resolve them).
-// If the CSS palette changes, update both.
+// Based on --health-* in styles/tokens.css, because an SVG in a data URL cannot read CSS variables.
 const HEALTH_HEX: Record<Health, string> = {
   Healthy: '#18be94',
   Progressing: '#2f86eb',
@@ -18,17 +13,11 @@ const HEALTH_HEX: Record<Health, string> = {
   Unknown: '#9aa5b1',
 }
 
-// worstHealth returns the most attention-worthy health state present in the given counts, or null when
-// nothing non-Healthy is present (empty/loading or all-green — favicon falls back to plain brand mark).
-// Folds the present (nonzero) states through the shared reducer; the counts themselves don't matter,
-// only which states appear.
 export function worstHealth(counts: Partial<Record<Health, number>>): Health | null {
   return worstNonHealthy(HEALTH_ORDER.filter((h) => counts[h]))
 }
 
-// faviconSvg returns the SVG markup for the favicon. The badge is a filled circle in the bottom-
-// right at ~30% of the canvas size, with a white outline so it stays visible on light favicons in
-// dark browser chrome (and vice versa). Hidden entirely when worst is null.
+// The white outline keeps the badge visible on light and dark browser tabs.
 export function faviconSvg(worst: Health | null): string {
   const badge = worst
     ? `<circle cx="12.5" cy="12.5" r="3.2" fill="${HEALTH_HEX[worst]}" stroke="#ffffff" stroke-width="0.9"/>`
@@ -43,8 +32,6 @@ export function faviconSvg(worst: Health | null): string {
   )
 }
 
-// faviconDataUrl wraps faviconSvg into a data: URL suitable for assignment to <link rel="icon">.
-// Using encodeURIComponent is enough — the SVG payload contains only ASCII, no need for base64.
 export function faviconDataUrl(worst: Health | null): string {
   return `data:image/svg+xml,${encodeURIComponent(faviconSvg(worst))}`
 }

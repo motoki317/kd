@@ -13,9 +13,6 @@
   display: inline-flex;
   gap: 2px;
 }
-/* Within-manifest find: a quiet inline input that grows to fill the head row, sitting between
-   the YAML|JSON toggle and the Copy button. Mirrors logs-filter chrome so the drawer reads as
-   one component. The match counter dimms to "no matches" red when the query has zero hits. */
 .manifest-find {
   flex: 1 1 0;
   min-width: 0;
@@ -50,8 +47,8 @@
 }
 .manifest-match.current {
   background: color-mix(in srgb, var(--accent) 65%, transparent);
-  /* Subtle ring so the active mark reads as "you are here" even on a screen that doesn't take
-     a deep-saturation difference between 32% and 65% accent wash. */
+  /* The two background washes can look alike on some screens, so the current match also gets a
+     ring. */
   outline: 1px solid var(--accent);
 }
 .manifest-format button {
@@ -91,11 +88,9 @@
   font-size: var(--fs-body);
 }
 .manifest {
-  /* The fold chevron lives in a left gutter (--mf-gutter, the .mf-fold width and .mf-line-content
-     padding). To keep the text visually centered — equal margin left and right — the manifest's own
-     left padding is reduced by the gutter so gutter + padding-left == the 12px on the right. */
+  /* Left padding plus the chevron gutter equals the right padding. */
   --mf-gutter: 10px;
-  position: relative; /* containing block for the out-of-flow (sr-only) collapsed-body rows */
+  position: relative; /* containing block for the .mf-hidden rows */
   margin: 0;
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
@@ -105,24 +100,16 @@
   border-radius: var(--radius-m);
   padding: 12px 12px 12px calc(12px - var(--mf-gutter));
 }
-/* The manifest is a column of per-line rows (so fields can fold). The fold chevron is absolutely
-   positioned so it can step right with each line's indentation; a fixed left padding on the content
-   reserves the indent-0 chevron's slot, and the content keeps its own leading whitespace so a
-   select-copy still carries indentation. */
 .mf-row {
   position: relative;
 }
-/* Fold chevron: sits in the leading whitespace just before the field it folds — left is driven by the
-   line's leading-space count (--mf-indent, set per row), and the manifest's mono font makes 1ch one
-   space wide, so the chevron lands exactly at the field's indent. Quiet at rest; surfaces when the
-   pointer enters the manifest (a discoverable column) or stays put once a region is collapsed so the
-   "⋯ N lines" chip reads as re-expandable. Pointer-only (tabindex -1): the keyboard surface is the four
-   global bindings, and default-expanded means a keyboard-only user sees the whole manifest regardless. */
+/* One `ch` is one leading space, so the chevron lands at the indent of its field. It takes no
+   keyboard focus, because everything is expanded by default. */
 .mf-fold {
   position: absolute;
   top: 0;
   left: calc(var(--mf-indent, 0) * 1ch);
-  width: var(--mf-gutter); /* equals the content's padding-left, so the chevron's right edge meets the field */
+  width: var(--mf-gutter);
   padding: 0;
   border: 0;
   background: none;
@@ -132,8 +119,7 @@
   text-align: center;
   cursor: pointer;
   opacity: 0;
-  /* Keep the chevron glyph out of a drag-select of the manifest: selecting a YAML/JSON region and
-     copying must yield the raw text, not "▾"/"▸" markers interleaved between lines. */
+  /* A selection must copy the raw text without the markers. */
   user-select: none;
   -webkit-user-select: none;
 }
@@ -146,23 +132,18 @@
 }
 .mf-fold-leaf {
   cursor: default;
-  visibility: hidden; /* non-foldable line: hide the chevron (content padding holds the gutter) */
+  visibility: hidden;
 }
 .mf-line-content {
   display: block;
   min-width: 0;
-  min-height: 1.5em; /* keep blank lines (a block scalar's interior) a full line tall */
-  padding-left: var(--mf-gutter); /* base gutter: room for the indent-0 chevron, left of the line's own whitespace */
+  min-height: 1.5em; /* keeps blank lines at full height */
+  padding-left: var(--mf-gutter); /* room for the chevron of an unindented line */
   white-space: pre-wrap;
   word-break: break-word;
 }
-/* A collapsed field's body lines stay in the DOM rather than being removed, so a drag-select spanning
-   the fold still copies the hidden YAML/JSON. They use the visually-hidden ("sr-only") clip technique:
-   pulled out of flow (so the gap closes) but kept at a real 1px box that the browser's copy
-   serialization still walks — text serialization drops display:none/visibility:hidden and zero-height
-   clipped content, but a 1px clip-path box is preserved (the same reason sr-only labels copy into the
-   clipboard). aria-hidden on the row (set in the markup) keeps a screen reader from announcing the
-   clipped body as if it were shown. */
+/* Selecting across a fold must still copy the hidden lines. Browsers skip display: none,
+   visibility: hidden, and zero-height content when they copy, but not a clipped 1px box. */
 .mf-row.mf-hidden {
   position: absolute;
   width: 1px;
@@ -171,8 +152,6 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-/* Collapsed-body placeholder: a dim, sharp-cornered chip carrying the hidden-line count (explicit over
-   a bare "…"). Clicking it re-expands, same as the gutter chevron. */
 .mf-more {
   margin-left: 6px;
   padding: 0 5px;
@@ -183,17 +162,14 @@
   font: inherit;
   font-size: var(--fs-caps);
   cursor: pointer;
-  user-select: none; /* the "⋯ N lines" chip is chrome; a drag-select must not copy it */
+  user-select: none; /* must not be copied with the text */
   -webkit-user-select: none;
 }
 .mf-more:hover {
   border-color: var(--border-strong);
   color: var(--text);
 }
-/* Manifest syntax coloring. Each token role gets a dedicated ink (tokens.css); plain tokens render
-   unwrapped and inherit the body's --text. The colors must stay legible where a search <mark> washes
-   accent behind them, so the wash is kept translucent (manifest.css .manifest-match) rather than
-   recoloring the text. */
+/* Search marks these tokens, so the background of .manifest-match must stay translucent. */
 .mf-key {
   color: var(--syntax-key);
 }
@@ -209,10 +185,7 @@
 .mf-punct {
   color: var(--text-dim);
 }
-/* Under the strong "current match" wash, drop the syntax ink to the high-contrast body color: the 65%
-   accent wash is a mid-tone a bright token (a light-blue key on dark) would vanish into (measured
-   ~1.7:1). Non-current matches keep their syntax colors — their 32% wash stays legible. Restores the
-   pre-syntax contrast exactly where the operator is looking. */
+/* The accent background of the current match leaves a token color at only about 1.7:1. */
 .manifest-match.current :is(.mf-key, .mf-string, .mf-number, .mf-keyword, .mf-punct) {
   color: var(--text);
 }

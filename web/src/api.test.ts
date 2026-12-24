@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { streamGraph, streamLogs, streamNamespaces, type NamespaceInfo } from './api'
 
-// A minimal EventSource stand-in: jsdom ships none, so tests drive the watchdog by constructing these
-// and firing events by hand. Instances accumulate so a reconnect is observable as a second instance.
+// jsdom has no EventSource. Each reconnect adds an instance.
 class MockEventSource {
   static instances: MockEventSource[] = []
   url: string
@@ -17,8 +16,8 @@ class MockEventSource {
     ;(this.listeners[name] ??= []).push(fn)
   }
   close() {
-    // Real EventSource.close() stops delivery; this mock deliberately keeps dispatching afterward so
-    // the generation-guard tests can fire a late event from a source the watchdog already superseded.
+    // Unlike a real source, this one still delivers after close(), so that tests can send a late
+    // event from a replaced source.
     this.closed = true
   }
   emit(name: string, data = '') {
@@ -47,7 +46,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.unstubAllGlobals()
-  vi.restoreAllMocks() // undo any Math.random spy
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
@@ -149,7 +148,6 @@ describe('streamNamespaces watchdog', () => {
   it('stays on one connection while pings keep arriving (no false reconnect)', () => {
     const close = streamNamespaces('ctx', { namespaces: () => {} })
     MockEventSource.last.emit('open')
-    // A ping every 15s over ~2 minutes must never trip the ~40s staleness watchdog.
     for (let i = 0; i < 8; i++) {
       vi.advanceTimersByTime(15_000)
       MockEventSource.last.emit('ping')
@@ -162,9 +160,9 @@ describe('streamNamespaces watchdog', () => {
     const close = streamNamespaces('ctx', { namespaces: () => {} })
     const first = MockEventSource.last
     first.emit('open')
-    vi.advanceTimersByTime(41_000) // past ~40s with no ping/data
-    expect(MockEventSource.count).toBe(2) // recreated in place
-    expect(first.closed).toBe(true) // old source torn down
+    vi.advanceTimersByTime(41_000) // past SSE_STALE_MS
+    expect(MockEventSource.count).toBe(2)
+    expect(first.closed).toBe(true)
     close()
   })
 
@@ -172,7 +170,7 @@ describe('streamNamespaces watchdog', () => {
     const seen: NamespaceInfo[][] = []
     const close = streamNamespaces('ctx', { namespaces: (l) => seen.push(l) })
     MockEventSource.last.emit('open')
-    vi.advanceTimersByTime(41_000) // force a reconnect
+    vi.advanceTimersByTime(41_000)
     MockEventSource.last.emit('namespaces', nsPayload([{ name: 'demo-a', health: 'Healthy' }]))
     expect(seen).toEqual([[{ name: 'demo-a', health: 'Healthy' }]])
     close()
@@ -183,7 +181,7 @@ describe('streamNamespaces watchdog', () => {
     MockEventSource.last.emit('open')
     vi.advanceTimersByTime(30_000)
     MockEventSource.last.emit('namespaces', nsPayload([{ name: 'demo-a', health: 'Progressing' }]))
-    vi.advanceTimersByTime(30_000) // 60s total, but the 30s-mark data re-armed the timer
+    vi.advanceTimersByTime(30_000)
     expect(MockEventSource.count).toBe(1)
     close()
   })
@@ -202,31 +200,29 @@ describe('streamNamespaces watchdog', () => {
     const close = streamNamespaces('ctx', { namespaces: (l) => seen.push(l) })
     const stale = MockEventSource.last
     stale.emit('open')
-    vi.advanceTimersByTime(41_000) // reconnect: `stale` is now superseded
+    vi.advanceTimersByTime(41_000)
     stale.emit('namespaces', nsPayload([{ name: 'ghost', health: 'Degraded' }]))
-    expect(seen).toEqual([]) // the dead source's late payload must not reach the app
+    expect(seen).toEqual([])
     close()
   })
 
   it('grows the reconnect backoff on repeated silence and caps it (no runaway)', () => {
-    vi.spyOn(Math, 'random').mockReturnValue(0.5) // jitter factor -> 1.0, so the gaps are exact
+    vi.spyOn(Math, 'random').mockReturnValue(0.5) // jitter factor 1.0
     const close = streamNamespaces('ctx', { namespaces: () => {} })
     MockEventSource.last.emit('open')
-    // Each reconnect's replacement is left silent (no open/ping), so the backstop keeps firing with a
-    // growing gap: 40s (initial) -> 60 -> 90 -> 120 -> 120 (capped). A flattened or uncapped backoff
-    // would diverge from this and fail.
+    // No replacement answers, so the gap grows: 40, 60, 90, 120, 120 s.
     const step = (advance: number, expected: number) => {
       vi.advanceTimersByTime(advance)
       expect(MockEventSource.count).toBe(expected)
     }
     step(40_000, 2)
-    step(59_000, 2) // gap is 60s — not yet
+    step(59_000, 2)
     step(1_000, 3)
-    step(89_000, 3) // gap is 90s
+    step(89_000, 3)
     step(1_000, 4)
-    step(119_000, 4) // gap capped at 120s
+    step(119_000, 4)
     step(1_000, 5)
-    step(120_000, 6) // still 120s — plateau, not runaway
+    step(120_000, 6)
     close()
   })
 
@@ -234,10 +230,9 @@ describe('streamNamespaces watchdog', () => {
     const errs: number[] = []
     const close = streamNamespaces('ctx', { namespaces: () => {}, error: () => errs.push(1) })
     MockEventSource.last.emit('open')
-    MockEventSource.last.error() // native error: onError fires; EventSource itself would retry
+    MockEventSource.last.error()
     expect(errs).toEqual([1])
-    // The watchdog does NOT reconnect on the error (native retry owns that); the timer stays armed, so
-    // if that retry never delivers, silence past the window still forces a fresh connection.
+    // EventSource does not retry after an HTTP error, and its own retry can stall.
     vi.advanceTimersByTime(41_000)
     expect(MockEventSource.count).toBe(2)
     close()
@@ -248,8 +243,8 @@ describe('streamNamespaces watchdog', () => {
     const close = streamNamespaces('ctx', { namespaces: () => {}, error: () => errs.push(1) })
     const stale = MockEventSource.last
     stale.emit('open')
-    vi.advanceTimersByTime(41_000) // reconnect; `stale` is superseded
-    stale.error() // a late error from the dead source
+    vi.advanceTimersByTime(41_000)
+    stale.error()
     expect(errs).toEqual([])
     close()
   })
@@ -258,11 +253,11 @@ describe('streamNamespaces watchdog', () => {
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
     const close = streamNamespaces('ctx', { namespaces: () => {} })
     MockEventSource.last.emit('open')
-    vi.advanceTimersByTime(30_000) // 30s of silence; a reconnect would fire at 40s
-    document.dispatchEvent(new Event('visibilitychange')) // refocus re-arms the deadline
-    vi.advanceTimersByTime(30_000) // 60s total, but the deadline was pushed to 30+40=70s
-    expect(MockEventSource.count).toBe(1) // not reconnected yet — grace granted
-    vi.advanceTimersByTime(11_000) // past the re-armed window
+    vi.advanceTimersByTime(30_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(30_000) // 60 s in total, but the deadline moved to 70 s
+    expect(MockEventSource.count).toBe(1)
+    vi.advanceTimersByTime(11_000)
     expect(MockEventSource.count).toBe(2)
     close()
   })

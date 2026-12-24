@@ -5,13 +5,13 @@ describe('nextRovingIndex', () => {
   it('moves forward with Right/Down and wraps past the end', () => {
     expect(nextRovingIndex('ArrowRight', 0, 3)).toBe(1)
     expect(nextRovingIndex('ArrowDown', 1, 3)).toBe(2)
-    expect(nextRovingIndex('ArrowRight', 2, 3)).toBe(0) // wrap
+    expect(nextRovingIndex('ArrowRight', 2, 3)).toBe(0)
   })
 
   it('moves backward with Left/Up and wraps before the start', () => {
     expect(nextRovingIndex('ArrowLeft', 2, 3)).toBe(1)
     expect(nextRovingIndex('ArrowUp', 1, 3)).toBe(0)
-    expect(nextRovingIndex('ArrowLeft', 0, 3)).toBe(2) // wrap
+    expect(nextRovingIndex('ArrowLeft', 0, 3)).toBe(2)
   })
 
   it('Home/End jump to the ends', () => {

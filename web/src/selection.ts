@@ -1,9 +1,3 @@
-// Memos deriving the selected resource into what the drawer needs: the capacity-feed fallback for
-// pods absent from the namespace graph, live usage (own / rolled-up / host ceiling), the "deleted"
-// terminal state, and owner navigation. Extracted from App.tsx as one block so the
-// selectedNode/drawerNode distinction (live vs last-resolved) stays readable in one place.
-// A factory of pure memos: App calls it inside its component body so they run under its root.
-
 import { createMemo, type Accessor } from 'solid-js'
 import type { GraphState } from './graphState'
 import { descendantPods } from './loggable'
@@ -21,49 +15,34 @@ export function createSelectionDetails(deps: {
   live: Accessor<boolean>
 }) {
   const { selectedId, graph, capacity, nodes, live } = deps
-  // The Nodes view can select a pod that lives only in the cluster-wide capacity feed (another
-  // namespace's pod, or any pod while in cluster scope — the namespace graph holds neither). Fall
-  // back to the capacity feed so the drawer still opens with the pod's details (its YAML/logs are
-  // fetched by namespace/name, which works cross-namespace).
+  // The Nodes view can select a Pod of another namespace, which only the capacity feed holds.
   const capById = createMemo(() => new Map((capacity()?.nodes ?? []).map((n) => [n.id, n])))
   const selectedNode = createMemo(() => {
     const id = selectedId()
     if (!id) return null
     return graph.nodes[id] ?? capById().get(id) ?? null
   })
-  // Live usage for the selected resource — the capacity feed keys it by UID (== node.id). Drives the
-  // drawer's CPU/memory gauges for a Pod; undefined when metrics-server is absent.
   const selectedUsage = createMemo(() => {
     const n = selectedNode()
     return n ? capacity()?.usage?.items[n.id] : undefined
   })
-  // A workload controller has no usage of its own, but the client already holds every descendant pod's
-  // usage (capacity feed, keyed by UID) and the ownership edges — so its rolled-up gauge is a pure
-  // client-side sum. Skip Pods/Nodes (they gauge their own `usage`); returns undefined when the kind
-  // owns no pods or none have a reading yet, so the drawer shows nothing rather than an empty gauge.
+  // Undefined when no Pod has a reading, so the drawer shows no gauge instead of an empty one.
   const selectedWorkloadUsage = createMemo(() => {
     const n = selectedNode()
     if (!n || n.kind === 'Pod' || n.kind === 'Node') return undefined
     return aggregateWorkloadUsage(descendantPods(n.id, nodes()), capacity()?.usage?.items) ?? undefined
   })
-  // A selected Pod's host-node capacity, the ceiling its bar falls back to when the pod sets no
-  // limit/request (so an unconstrained pod reads as a fraction of its node, not a bare value).
+  // The scale for the bar of a Pod that sets no request or limit.
   const selectedHostCapacity = createMemo(() => {
     const n = selectedNode()
     if (!n || n.kind !== 'Pod') return undefined
     return hostNodeCapacity(n.host, capacity()?.nodes ?? [])
   })
-  // Announce the current selection for assistive tech. j/k stepping deliberately keeps focus on the
-  // body (so repeated presses work — see the keydown handler), and the drawer is a complementary
-  // landmark, not a live region, so without this a screen-reader operator hears nothing as the
-  // selection — and the detail behind it — changes. Mirrors the card tooltip: kind+name, then the
-  // status and failure reason, so stepping through a degraded wall speaks each "why" aloud.
+  // Arrow-key stepping keeps focus on the body, and the drawer is not a live region, so only this
+  // tells a screen reader what is selected.
   const selectionAnnouncement = createMemo(() => selectionLabel(selectedNode()))
-  // Last RESOLVED selection, kept so the drawer can show an explicit "deleted" terminal state
-  // instead of silently closing when the inspected resource vanishes mid-investigation — a rollout
-  // replaces the pod, a crashlooper is reaped, a finished job is cleaned up. The churn happens
-  // exactly when the operator is watching closest. Stands in only while selectedId still points at
-  // the vanished id; a new selection, an explicit deselect, or a namespace switch clears it.
+  // A rollout or a cleanup can delete the resource that the operator is reading. Keep its last
+  // state so the drawer can say "deleted" instead of closing.
   let lastResolved: KNode | null = null
   const drawerNode = createMemo(() => {
     const n = selectedNode()
@@ -74,7 +53,8 @@ export function createSelectionDetails(deps: {
     const id = selectedId()
     return id && lastResolved && lastResolved.id === id ? lastResolved : null
   })
-  // While a namespace switch loads, the graph is empty: a missing node proves nothing until it is live.
+  // While a namespace switch loads, the graph is empty: a missing node proves nothing until it is
+  // live.
   const selectionDeleted = createMemo(() => live() && !!drawerNode() && !selectedNode())
 
   return {

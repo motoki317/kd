@@ -24,8 +24,6 @@ describe('toggleInSet', () => {
       expect([...toggleInSet(new Set<string>(), 'b', true)]).toEqual(['b'])
     })
     it('clears to empty when the filter is ALREADY exactly that one item (re-solo toggles off)', () => {
-      // The deliberate edge case: a second solo on the sole active chip empties the filter,
-      // doubling as a "clear all chips" gesture.
       expect([...toggleInSet(new Set(['b']), 'b', true)]).toEqual([])
     })
     it('does NOT clear when the sole item differs from the soloed one', () => {

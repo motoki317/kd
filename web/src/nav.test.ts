@@ -41,17 +41,12 @@ describe('navCandidates', () => {
   })
 
   it('scopes to the search query, taking precedence over the health filter', () => {
-    // Search AND health compose: search=web
-    // matches a (Pod web, Healthy) and c (Deployment web, Degraded); health=Degraded keeps only c.
     expect(navCandidates(nodes, 'web', 'Degraded').map((n) => n.id)).toEqual(['c'])
   })
 
   it('composes the kind filter with search and health', () => {
-    // kindFilter=Pod intersects with no other filter → only Pods (a, b).
     expect(navCandidates(nodes, '', null, new Set(['Pod'])).map((n) => n.id)).toEqual(['a', 'b'])
-    // kindFilter=Pod ∩ health=Degraded → b only (the degraded Pod, not the degraded Deployment).
     expect(navCandidates(nodes, '', 'Degraded', new Set(['Pod'])).map((n) => n.id)).toEqual(['b'])
-    // Empty kindFilter set = no kind filter (composes as no-op).
     expect(navCandidates(nodes, '', null, new Set()).map((n) => n.id)).toEqual(['a', 'b', 'c'])
   })
 })
@@ -62,7 +57,6 @@ describe('nextSelection', () => {
     node('degraded', 'Pod', 'b', 'Degraded'),
     node('progressing', 'Pod', 'c', 'Progressing'),
   ]
-  // ordered troubled-first: degraded, progressing, healthy
 
   it('selects the most troubled node first when nothing is selected and stepping forward', () => {
     expect(nextSelection(nodes, null, 1)).toBe('degraded')
@@ -142,7 +136,6 @@ describe('matchSel', () => {
   })
 
   it('disambiguates same-named pods across namespaces via the three-part form', () => {
-    // The cluster-wide Nodes view can show both; the namespace makes the deep-link address exactly one.
     expect(matchSel(podA, 'Pod/team-a/redis')).toBe(true)
     expect(matchSel(podB, 'Pod/team-a/redis')).toBe(false)
     expect(matchSel(podB, 'Pod/team-b/redis')).toBe(true)

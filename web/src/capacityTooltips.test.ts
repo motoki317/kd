@@ -9,7 +9,6 @@ describe('capacity tooltips', () => {
   it('a segment shows its name + the metric it contributes on the hovered bar', () => {
     expect(tipFromSeg(seg(800, 500), 'use', 'cpu')).toEqual({ title: 'web-0', value: '800m' })
     expect(tipFromSeg(seg(800, 500), 'req', 'cpu')).toEqual({ title: 'web-0', value: '500m' })
-    // No request → req metric reads 0, never NaN/undefined.
     expect(tipFromSeg(seg(800), 'req', 'cpu')).toEqual({ title: 'web-0', value: '0' })
   })
 
@@ -19,10 +18,8 @@ describe('capacity tooltips', () => {
 
   it('explains the Use-bar risk states in words — near-limit (per-resource consequence) over bursting', () => {
     const risky = { ...seg(95, 50), over: true, nearLimit: true } as CapSeg
-    // Near-limit names what actually happens at the limit: CPU throttles, memory OOM-kills.
     expect(tipFromSeg(risky, 'use', 'cpu').sub).toBe('near its CPU limit — throttling')
     expect(tipFromSeg(risky, 'use', 'memory').sub).toBe('near its memory limit — OOM risk')
-    // Bursting alone gets the request explanation; the req bar stays a bare name+value.
     const bursting = { ...seg(95, 50), over: true } as CapSeg
     expect(tipFromSeg(bursting, 'use', 'cpu').sub).toBe('using more than it requested')
     expect(tipFromSeg(risky, 'req', 'cpu').sub).toBeUndefined()
@@ -38,7 +35,8 @@ describe('capacity tooltips', () => {
   it('overhead is node total usage minus all pods, floored at 0', () => {
     const row = { nodeUse: 1200, useTotal: 800 } as CapRow
     expect(tipFromNodeUse(row, 'cpu')).toEqual({ title: 'Overhead', sub: 'non-pod / system (kubelet, runtime)', value: '400m' })
-    // Pods sum to more than NodeMetrics reports (sampling skew) → overhead clamps to 0, not negative.
+    // NodeMetrics and PodMetrics are sampled at different times, so the Pods can sum to more than
+    // the node.
     expect(tipFromNodeUse({ nodeUse: 700, useTotal: 800 } as CapRow, 'cpu').value).toBe('0')
   })
 })

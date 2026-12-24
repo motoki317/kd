@@ -4,7 +4,7 @@ import { scrollEdges } from './scrollEdges'
 describe('scrollEdges', () => {
   it('fits: no fade on either edge', () => {
     expect(scrollEdges(0, 500, 500)).toEqual({ l: false, r: false })
-    expect(scrollEdges(0, 500, 980)).toEqual({ l: false, r: false }) // client wider than content
+    expect(scrollEdges(0, 500, 980)).toEqual({ l: false, r: false })
   })
 
   it('overflowing at the start: fade right only (more to scroll into)', () => {
@@ -12,7 +12,7 @@ describe('scrollEdges', () => {
   })
 
   it('overflowing at the end: fade left only (start is off-screen)', () => {
-    // max scroll = 1497 - 980 = 517
+    // 1497 - 980
     expect(scrollEdges(517, 1497, 980)).toEqual({ l: true, r: false })
   })
 
@@ -21,7 +21,7 @@ describe('scrollEdges', () => {
   })
 
   it('tolerates sub-pixel offsets at the extremes (no flicker)', () => {
-    expect(scrollEdges(0.5, 1497, 980)).toEqual({ l: false, r: true }) // ~start
-    expect(scrollEdges(516.5, 1497, 980)).toEqual({ l: true, r: false }) // ~end
+    expect(scrollEdges(0.5, 1497, 980)).toEqual({ l: false, r: true })
+    expect(scrollEdges(516.5, 1497, 980)).toEqual({ l: true, r: false })
   })
 })

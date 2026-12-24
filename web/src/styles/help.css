@@ -6,10 +6,8 @@
   place-items: center;
   z-index: 50;
 }
-/* One small card, one column, no internal scroll — help fits in a glance. Top to bottom: an About
-   block (logo, name, description, build identity — reference content, see App.tsx) then the keyboard
-   surface. If this card ever needs COLUMNS or a scrollbar, the interactive surface has regrown past
-   what an operator can hold (see appKeyboard.ts); the About block is reference, exempt from that. */
+/* One small card without columns or a scrollbar. If it needs either, kd has too many shortcuts
+   (docs/design.md, "Controls"). */
 .help-panel {
   background: var(--surface);
   border: 1px solid var(--border-strong);
@@ -39,8 +37,6 @@
   gap: 10px;
   font-size: 14px;
 }
-/* Fixed-width key column so every description starts on the same left edge (alignment) — the
-   keys read as one rail, the actions as another. */
 .help-keys li {
   display: flex;
   align-items: baseline;
@@ -49,8 +45,6 @@
   flex: 0 0 64px;
   white-space: nowrap;
 }
-/* Edge legend rows: a small inline SVG glyph followed by the relationship type and an
-   operator-friendly explanation. The svg matches the topology's stroke vocabulary. */
 .help-edges li {
   display: flex;
   align-items: center;
@@ -74,8 +68,6 @@
   color: var(--text);
 }
 
-/* About block: logo + name + one-line description + build identity, separated from the keyboard
-   section by a hairline rule. One column, no scroll. */
 .help-about {
   display: flex;
   gap: 14px;
@@ -88,7 +80,6 @@
   flex: 0 0 auto;
   margin-top: 2px;
 }
-/* Same tiered-accent fill as the topbar brand mark — one visual language for the kd glyph. */
 .help-logo rect {
   fill: var(--accent);
   opacity: 0.92;
@@ -98,8 +89,6 @@
 .help-about-body {
   min-width: 0;
 }
-/* Brand name — prose/chrome, so sans (not the mono used for data below). The repo link sits beside
-   it, its GitHub mark sized to the title text (1em). */
 .help-about-name {
   display: flex;
   align-items: center;
@@ -115,8 +104,6 @@
   line-height: 1.45;
   color: var(--text-dim);
 }
-/* Repo link beside the title — kd's only external link. Dim at rest so the title stays the focus;
-   brightens to accent on hover/focus to read as interactive. The mark is sized to the title text. */
 .help-gh {
   display: inline-flex;
   color: var(--text-dim);
@@ -130,9 +117,6 @@
   height: 1em;
   display: block;
 }
-/* Build identity is DATA → mono. Version leads at full ink; the short commit sits dim beside it
-   (full SHA on hover, in the title attribute). The commit chip shows only on a clean tag (see
-   showCommitChip) — off-tag the version already carries the SHA. */
 .help-build {
   display: flex;
   flex-wrap: wrap;

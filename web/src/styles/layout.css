@@ -1,22 +1,16 @@
-/* Body layout */
 .body {
   flex: 1;
   display: flex;
   min-height: 0;
 }
-/* Collapsed sidebar: the operator pressed Cmd/Ctrl+B to reclaim canvas width. Hide
-   instead of unmount so SSE-driven namespace summaries keep flowing and the toggle restores
-   state instantly (the namespace list is otherwise re-fetched on remount). */
+/* Hidden, not unmounted, so that the sidebar keeps its state. */
 .body.sidebar-collapsed .sidebar {
   display: none;
 }
-/* Drag handle between the sidebar and canvas. A thin flex column whose grab affordance lives in a
-   centered hairline that brightens on hover/focus — the handle itself is a few px wider than the
-   visible line so the hit target clears the WCAG minimum. col-resize cursor advertises the gesture. */
 .sidebar-resizer {
   flex: 0 0 auto;
   width: 6px;
-  margin: 0 -3px; /* straddle the border so neither column loses layout width */
+  margin: 0 -3px; /* centered on the border, so neither column loses width */
   position: relative;
   z-index: 5;
   cursor: col-resize;
@@ -41,8 +35,7 @@
 .sidebar-resizer:focus-visible {
   outline: none;
 }
-/* While dragging, suppress selection everywhere and force the resize cursor even as the pointer
-   leaves the thin handle (the move listener is on window, so the drag continues regardless). */
+/* The pointer can leave the thin handle during a drag. */
 body.resizing-col {
   cursor: col-resize;
   user-select: none;

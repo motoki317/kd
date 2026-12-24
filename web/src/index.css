@@ -1,12 +1,8 @@
-/* Barrel: pure mechanical split of the former single-file stylesheet into per-area files.
-   Import order REPRODUCES the original rule order — Vite inlines these in order, so reordering
-   imports reorders the cascade. Three known order dependencies:
-   - capacity.css: `.cap-seg.use.other` must come after the `.cap-seg.use.h-*` health fills
-     (equal specificity; the "other namespaces" gray wins by cascade order).
-   - drawer.css: the drawer state variant (`.drawer.expanded`) must come after the base
-     `.drawer` rules.
-   - logs.css: the dark-ground rules (`.logs-body`) must come before the `.log-level-*`
-     colorization tuned for that ground. */
+/* The order of the imports and of the rules in each file decides ties between selectors of equal
+   specificity:
+   - capacity.css: `.cap-seg.use.other` after the `.cap-seg.use.h-*` fills.
+   - drawer.css: `.drawer.expanded` after `.drawer`.
+   - logs.css: `.logs-body` before `.log-level-*`. */
 @import './styles/tokens.css';
 @import './styles/base.css';
 @import './styles/topbar.css';

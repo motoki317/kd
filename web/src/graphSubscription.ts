@@ -1,10 +1,3 @@
-// The SSE graph subscription lifecycle, extracted from App.tsx so the (re)subscribe rules — what
-// resets on a ctx/ns change, what survives a manual reconnect, how a snapshot resolves the
-// selection — live next to the stream handlers they drive. The reconcile + defensive `?? []`
-// semantics (via graphState's reducers) are load-bearing: a nil-slice snapshot once threw inside
-// the SSE listener and silently killed it (server invariant: internal/kube/graph/build.go).
-// A factory: App calls it inside its component body so the effect runs under its root.
-
 import { createEffect, createSignal, reconcile, snapshot, untrack, type Accessor, type Setter, type StoreSetter } from 'solid-js'
 import { streamGraph, type NamespaceSummary } from './api'
 import type { ConnState } from './clusterSession'
@@ -22,20 +15,15 @@ export function createGraphSubscription(deps: {
   setKindFilter: Setter<Set<string>>
   setSelectionHistory: Setter<string[]>
   setGraph: StoreSetter<GraphState>
-  // Records a stream's per-namespace summary into the live-health cache, keyed by the context and
-  // namespace this stream was opened FOR (captured below) so a late event can't mis-key — see liveHealth.ts.
+  // Takes the context and namespace that the stream was opened for, so a late event cannot update
+  // the wrong entry.
   recordSummary: (ctx: string, ns: string, s: NamespaceSummary) => void
   capacity: Accessor<Capacity | null>
   setCapacity: Setter<Capacity | null>
   connState: Accessor<ConnState>
   setConnState: Setter<ConnState>
-  // Fired whenever the stream actually delivers graph data (snapshot or patch). Drives the live
-  // dot's one-shot "ping" so motion mirrors real stream liveness without a perpetual animation —
-  // at rest nothing runs, keeping idle compositing at zero.
   onLiveData?: () => void
   refetchContexts: () => void
-  // The "?sel=" deep-link still waiting to be restored — owned by App (its reactive restore path
-  // also consumes it), read/cleared here because the snapshot resolution is authoritative over it.
   pendingSel: () => string | null
   clearPendingSel: () => void
 }) {
@@ -60,26 +48,17 @@ export function createGraphSubscription(deps: {
     clearPendingSel,
   } = deps
 
-  // Manual reconnect signal: clicking the offline conn pill bumps this counter,
-  // which the SSE subscription effect tracks — incrementing tears down the stale EventSource and
-  // opens a fresh one. EventSource auto-reconnects with backoff, but the operator sometimes knows
-  // the server just came back and doesn't want to wait the rest of the backoff window.
+  // The watchdog in api.ts can wait up to two minutes. The operator can reconnect from the offline pill.
   const [reconnectTick, setReconnectTick] = createSignal(0)
 
-  // (Re)subscribe to the graph feed whenever the context or namespace changes. A context switch
-  // closes the old SSE stream and opens a fresh one against the new cluster's cache. Grouping and
-  // relationship-filter changes do NOT resubscribe — the server streams the full graph and the
-  // client re-projects it locally, so they're pure client-side relayouts.
-  // Only an actual scope change resets the view: the first run keeps URL-seeded filters (?kinds=), and a
-  // manual reconnect keeps the operator's graph, selection and filters until the new snapshot lands.
+  // Grouping and relationship filters are not dependencies: the client applies them to the full
+  // graph. A manual reconnect keeps the graph, selection, and filters until the new snapshot
+  // arrives.
   let lastScope: { ctx: string; ns: string } | null = null
-  // reconnectTick is tracked: a manual reconnect re-fires the effect.
   createEffect(() => [ctx(), namespace(), reconnectTick()] as const, ([c, ns]) => {
     if (!c || !ns) return
-    // A CONTEXT change clears it immediately instead of waiting for the new snapshot to resolve
-    // it away: if the new cluster never answers (dead credentials), the stale selection ghosted
-    // into the drawer with a false "Deleted from the cluster" banner — the resource is fine, the
-    // cluster is unreachable (D79).
+    // Clear the selection now: if the new cluster never answers, the drawer would claim that the
+    // resource was deleted.
     const ctxChanged = lastScope !== null && lastScope.ctx !== c
     const scopeChanged = ctxChanged || (lastScope !== null && lastScope.ns !== ns)
     lastScope = { ctx: c, ns }
@@ -89,21 +68,16 @@ export function createGraphSubscription(deps: {
       setSearch('')
       setHealthFilter(null)
       setKindFilter(new Set<string>())
-      setSelectionHistory([]) // history points at IDs that no longer exist in the new graph
+      setSelectionHistory([])
       setGraph(reconcile(emptyState()))
-      setCapacity(null) // the previous stream's capacity feed belongs to the previous scope
+      setCapacity(null)
     }
-    // NB: no per-switch reset of the live summary — the cache is keyed by namespace and gated by
-    // context + poll generation (liveHealth.ts), so a just-left namespace keeps its last real-time
-    // value (no revert-to-stale flap) until the next poll supersedes it.
     setConnState('connecting')
     return streamGraph(c, ns, {
       snapshot: (g) => {
-        // Decide the selection from the snapshot's own nodes, so this set is authoritative over the
-        // reactive deep-link restore in App: keep the current selection if still present, else adopt a URL deep-link.
-        // Read the selection for every snapshot, not only when the outer subscription opened: the
-        // watchdog can replace its EventSource and deliver another snapshot through this same closure.
-        // Capacity nodes participate because the Nodes view can select a pod outside this namespace.
+        // Read the selection for every snapshot, because the watchdog can replace the EventSource
+        // inside this closure. Capacity nodes count too: the Nodes view can select a Pod of another
+        // namespace.
         const selectionNodes = g.nodes.concat(untrack(capacity)?.nodes ?? [])
         const sel = resolveSelectionOnSnapshot(selectionNodes, untrack(selectedId), pendingSel(), ns)
         if (sel.consumedPending) clearPendingSel()
@@ -119,10 +93,8 @@ export function createGraphSubscription(deps: {
       summary: (s) => recordSummary(c, ns, s),
       capacity: (c) => setCapacity(c),
       error: () => {
-        // On the TRANSITION into offline, refetch the contexts list: the failure that just broke
-        // the stream also populated the context's status/error server-side (it was "pending" at
-        // the initial fetch), and the empty-state diagnosis reads from it. Transition-gated so
-        // EventSource's auto-retry storm doesn't hammer /contexts.
+        // The server learns the context's error only now, so fetch it for the offline message. Only
+        // on the transition, because EventSource retries again and again.
         if (connState() !== 'offline') refetchContexts()
         setConnState('offline')
       },

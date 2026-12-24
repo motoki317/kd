@@ -1,4 +1,3 @@
-/* Events: kubectl-describe's "why is this degraded" list. Warnings get a red rail + tinted row. */
 .events-panel {
   flex: 1 1 auto;
   min-height: 0;
@@ -10,8 +9,6 @@
   padding: 18px 16px;
   font-style: italic;
 }
-/* The TTL caveat sits under the "No recent events" line, dimmer and smaller (contrast) so it reads as
-   a subordinate explanation, not a second status. */
 .events-empty-hint {
   display: block;
   margin-top: 4px;
@@ -20,8 +17,7 @@
   opacity: 0.7;
 }
 .events-filter {
-  /* Sticky so the chip stays visible while the operator scrolls through a long event list —
-     "Warnings only" remains one click away even after paging through Normal events. */
+  /* The filter stays reachable while a long list scrolls. */
   position: sticky;
   top: 0;
   z-index: 1;
@@ -85,7 +81,6 @@
   border-left-color: var(--health-degraded);
   background: color-mix(in srgb, var(--health-degraded) 4%, transparent);
 }
-/* Alt-click copy feedback — the same green flash as a copied log line (one idiom per meaning). */
 .event-item.copied {
   background: color-mix(in srgb, var(--health-healthy) 30%, transparent);
 }
@@ -110,9 +105,6 @@
 .event-age {
   margin-left: auto;
 }
-/* Source pill on an aggregated event: kind icon + descendant short name, dim so the reason still
-   reads as the primary signal. Rendered as a button when the source still exists in the current
-   graph, so a click navigates to it; reset the default <button> chrome to match the span variant. */
 .event-source {
   display: inline-flex;
   align-items: center;

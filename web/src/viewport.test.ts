@@ -4,8 +4,8 @@ import { boundingBox, selectionMaxScale, fitBox, fitBoxFloored, clampPan, FIT_PA
 describe('boundingBox', () => {
   it('unions cards by their centre ± half-extent', () => {
     const bb = boundingBox([
-      { x: 0, y: 0, width: 100, height: 40 }, // spans x[-50,50] y[-20,20]
-      { x: 200, y: 100, width: 20, height: 20 }, // spans x[190,210] y[90,110]
+      { x: 0, y: 0, width: 100, height: 40 },
+      { x: 200, y: 100, width: 20, height: 20 },
     ])
     expect(bb).toEqual({ minX: -50, minY: -20, maxX: 210, maxY: 110, width: 260, height: 130 })
   })
@@ -19,10 +19,9 @@ describe('boundingBox', () => {
 
 describe('selectionMaxScale', () => {
   it('zooms a small card in close but stays within [1.4, 2.5]', () => {
-    expect(selectionMaxScale(220, 60)).toBeCloseTo(2.5, 5) // 1000/√13200 ≈ 8.7 → capped at 2.5
-    const big = selectionMaxScale(4000, 3000) // large subtree → falls to the floor
+    expect(selectionMaxScale(220, 60)).toBeCloseTo(2.5, 5)
+    const big = selectionMaxScale(4000, 3000)
     expect(big).toBe(1.4)
-    // monotonic-ish: a bigger area never zooms in more than a smaller one.
     expect(selectionMaxScale(1000, 1000)).toBeGreaterThanOrEqual(selectionMaxScale(2000, 2000))
   })
 })
@@ -31,10 +30,9 @@ describe('fitBox', () => {
   const view = { width: 1000, height: 800, topInset: 0 }
 
   it('centres the box in the viewport at the fitting scale', () => {
-    // A 400×300 box with 60px padding fits at min((1000-120)/400, (800-120)/300, max) = min(2.2, 2.27, 3) = 2.2.
+    // min((1000-120)/400, (800-120)/300, 3) = 2.2
     const t = fitBox({ minX: 0, minY: 0, maxX: 400, maxY: 300 }, view, 3)
     expect(t.scale).toBeCloseTo(2.2, 5)
-    // Box centre (200,150) lands at the viewport centre (500,400).
     expect(200 * t.scale + t.tx).toBeCloseTo(500, 5)
     expect(150 * t.scale + t.ty).toBeCloseTo(400, 5)
   })
@@ -47,16 +45,15 @@ describe('fitBox', () => {
   it('insets the framing area below the toolbar (topInset shifts the centre down)', () => {
     const inset = 120
     const t = fitBox({ minX: 0, minY: 0, maxX: 400, maxY: 300 }, { ...view, topInset: inset }, 3)
-    // Vertical centre is now (topInset + availH/2) = 120 + (800-120)/2 = 460, not 400.
+    // 120 + (800-120)/2 = 460
     expect(150 * t.scale + t.ty).toBeCloseTo(460, 5)
-    // Horizontal centring is unaffected by the top inset.
     expect(200 * t.scale + t.tx).toBeCloseTo(500, 5)
   })
 
   it('guards a degenerate zero-size box against divide-by-zero', () => {
     const t = fitBox({ minX: 50, minY: 50, maxX: 50, maxY: 50 }, view, 2)
     expect(Number.isFinite(t.scale)).toBe(true)
-    expect(t.scale).toBe(2) // clamped to maxScale, not Infinity
+    expect(t.scale).toBe(2)
   })
 
   it('applies breathing before centring an off-origin box', () => {
@@ -74,27 +71,25 @@ describe('fitBoxFloored', () => {
   const FLOOR = 0.55
 
   it('fits to the width and centres a box that fits in both axes', () => {
-    // A 400×300 box: widthFit = (1000-120)/400 = 2.2 (cap 3). Content 300×2.2=660 ≤ 680, fits → centred.
+    // Width: (1000-120)/400 = 2.2. Height: 300 × 2.2 = 660 of 680, so it also fits.
     const t = fitBoxFloored({ minX: 0, minY: 0, maxX: 400, maxY: 300 }, view, {
       maxScale: 3,
       minScale: FLOOR,
       focus: { x: 0, y: 0 },
     })
     expect(t.scale).toBeCloseTo(2.2, 5)
-    expect(200 * t.scale + t.tx).toBeCloseTo(500, 5) // box centre → viewport centre
+    expect(200 * t.scale + t.tx).toBeCloseTo(500, 5)
     expect(150 * t.scale + t.ty).toBeCloseTo(400, 5)
   })
 
   it('width-primary: a tall tree fills the width and overflows vertically (NOT shrunk to fit height)', () => {
-    // 400 wide × 2000 tall. The height-fit would be (800-120)/2000 = 0.34 — the old min() fit would
-    // have used that, an unreadable shrink. Width-primary instead uses widthFit = 2.2 capped at the
-    // 1.4 maxScale, so the tree renders large and overflows vertically, top-anchored (focus top-left).
+    // Fitting the height would give an unreadable 0.34.
     const box = { minX: 0, minY: 0, maxX: 400, maxY: 2000 }
     const t = fitBoxFloored(box, view, { maxScale: 1.4, minScale: FLOOR, focus: { x: 0, y: 0 } })
-    expect(t.scale).toBe(1.4) // capped, far above the 0.34 a height-fit would give
+    expect(t.scale).toBe(1.4)
     const contentW = 400 * 1.4
-    expect(t.tx).toBeCloseTo((1000 - contentW) / 2, 5) // width fits → centred horizontally
-    expect(t.ty).toBeCloseTo(60, 5) // height overflows → top-anchored at padding
+    expect(t.tx).toBeCloseTo((1000 - contentW) / 2, 5)
+    expect(t.ty).toBeCloseTo(60, 5) // the top padding
   })
 
   it('applies the breathing factor while still centring', () => {
@@ -109,45 +104,39 @@ describe('fitBoxFloored', () => {
   })
 
   it('pins to the floor and anchors a too-large fit-all to the top-left', () => {
-    // A 5000×4000 box would fit at ~0.18 (1000-120)/5000 — far below the floor. With focus at the
-    // box's top-left corner, both axes overflow, so each anchors content to its near edge (padding).
+    // The width fits at about 0.18, below the floor.
     const box = { minX: 0, minY: 0, maxX: 5000, maxY: 4000 }
     const t = fitBoxFloored(box, view, { maxScale: 1.4, minScale: FLOOR, focus: { x: 0, y: 0 } })
     expect(t.scale).toBe(FLOOR)
-    expect(t.tx).toBeCloseTo(60, 5) // content left edge at padding
-    expect(t.ty).toBeCloseTo(60, 5) // content top edge at padding (topInset 0)
+    expect(t.tx).toBeCloseTo(60, 5)
+    expect(t.ty).toBeCloseTo(60, 5)
   })
 
   it('floored: centres an axis whose content fits even when the other overflows', () => {
-    // 5000 wide (overflows at the floor) × 100 tall (fits). The tall axis centres; the wide axis
-    // anchors/clamps to the focus.
     const box = { minX: 0, minY: 0, maxX: 5000, maxY: 100 }
     const t = fitBoxFloored(box, view, { maxScale: 1.4, minScale: FLOOR, focus: { x: 0, y: 0 } })
     expect(t.scale).toBe(FLOOR)
     const contentH = 100 * FLOOR
-    expect(t.ty).toBeCloseTo((800 - contentH) / 2, 5) // vertical centred
-    expect(t.tx).toBeCloseTo(60, 5) // horizontal anchored top-left
+    expect(t.ty).toBeCloseTo((800 - contentH) / 2, 5)
+    expect(t.tx).toBeCloseTo(60, 5)
   })
 
   it('floored: centres on the focus point and keeps the content covering the frame', () => {
-    // Big box, focus near the middle → the focus lands at the viewport centre (clamp does not bite,
-    // since plenty of content surrounds it on every side).
+    // Enough content on every side, so the clamp does nothing.
     const box = { minX: 0, minY: 0, maxX: 5000, maxY: 4000 }
     const focus = { x: 2500, y: 2000 }
     const t = fitBoxFloored(box, view, { maxScale: 1.4, minScale: FLOOR, focus })
     expect(t.scale).toBe(FLOOR)
-    expect(2500 * t.scale + t.tx).toBeCloseTo(500, 5) // focus x at viewport centre
-    expect(2000 * t.scale + t.ty).toBeCloseTo(400, 5) // focus y at viewport centre
+    expect(2500 * t.scale + t.tx).toBeCloseTo(500, 5)
+    expect(2000 * t.scale + t.ty).toBeCloseTo(400, 5)
   })
 
   it('floored: a focus near an edge clamps so no empty gutter shows past the content', () => {
-    // Focus at the box's left/top edge would centre the edge, exposing empty space to its left. The
-    // clamp pulls the content's near edge to the frame padding instead.
+    // Centering the edge would show empty space beside it.
     const box = { minX: 0, minY: 0, maxX: 5000, maxY: 4000 }
     const t = fitBoxFloored(box, view, { maxScale: 1.4, minScale: FLOOR, focus: { x: 0, y: 0 } })
     expect(t.tx).toBeCloseTo(60, 5)
     expect(t.ty).toBeCloseTo(60, 5)
-    // The far-edge focus mirrors it: content's far edge sits at the frame's far padding.
     const far = fitBoxFloored(box, view, { maxScale: 1.4, minScale: FLOOR, focus: { x: 5000, y: 4000 } })
     expect(5000 * far.scale + far.tx).toBeCloseTo(1000 - 60, 5)
     expect(4000 * far.scale + far.ty).toBeCloseTo(800 - 60, 5)
@@ -155,7 +144,7 @@ describe('fitBoxFloored', () => {
 
   it('respects the toolbar inset when flooring', () => {
     const inset = 120
-    const box = { minX: 0, minY: 0, maxX: 5000, maxY: 100 } // tall axis fits → centred below the bar
+    const box = { minX: 0, minY: 0, maxX: 5000, maxY: 100 }
     const t = fitBoxFloored(box, { ...view, topInset: inset }, {
       maxScale: 1.4,
       minScale: FLOOR,
@@ -171,12 +160,10 @@ describe('clampPan', () => {
   const view = { width: 1000, height: 800 }
 
   it('keeps a large graph covering the viewport up to the fit margin', () => {
-    const content = { width: 4000, height: 3000 } // bigger than the viewport
-    // Panned far left/up: the content's far edge stays inside the viewport by the fit margin.
+    const content = { width: 4000, height: 3000 }
     const far = clampPan(-99999, -99999, content, view)
     expect(far.tx).toBe(1000 - 60 - 4000)
     expect(far.ty).toBe(800 - 60 - 3000)
-    // Panned far right/down: the content's near edge stays inside the viewport by the fit margin.
     const near = clampPan(99999, 99999, content, view)
     expect(near.tx).toBe(60)
     expect(near.ty).toBe(60)

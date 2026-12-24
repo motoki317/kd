@@ -44,7 +44,7 @@ describe('load/save', () => {
 
 describe('applyTheme', () => {
   it('stamps the resolved scheme onto <html data-theme>', () => {
-    // jsdom's matchMedia is undefined, so prefersDark() reports false → system resolves to light.
+    // jsdom has no matchMedia, so "system" resolves to light.
     applyTheme('dark')
     expect(document.documentElement.dataset.theme).toBe('dark')
     applyTheme('light')

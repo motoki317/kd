@@ -6,14 +6,14 @@ const e = (from: string, to: string, type: KEdge['type']): KEdge => ({ from, to,
 
 const sample: KEdge[] = [
   e('dep', 'rs', 'ownerReference'),
-  e('wf', 'tmpl', 'refers'), // referrer→referenced; ownership reverses it
+  e('wf', 'tmpl', 'refers'), // referrer→referenced; projectEdges reverses it
   e('ing', 'svc', 'routes'),
   e('svc', 'pod', 'selects'),
   e('pod', 'cm', 'mounts'),
   e('rb', 'role', 'binds'),
   e('pdb', 'pod', 'guards'),
   e('mon', 'svc', 'scrapes'),
-  e('pod', 'node', 'scheduledOn'), // present in the graph but mapped to NO category (see below)
+  e('pod', 'node', 'scheduledOn'), // belongs to no category on purpose
 ]
 
 const set = (...c: RelCategory[]) => new Set(c)
@@ -23,7 +23,6 @@ describe('activeEdgeTypes', () => {
     expect([...activeEdgeTypes(set('ownership'))].sort()).toEqual(['ownerReference', 'refers'])
     expect([...activeEdgeTypes(set('network'))].sort()).toEqual(['governs', 'routes', 'selects'])
     expect([...activeEdgeTypes(set('ownership', 'network'))].sort()).toEqual(['governs', 'ownerReference', 'refers', 'routes', 'selects'])
-    // The Disruption category (id still 'scheduling') is PDB-only — pod→node moved to the Nodes view.
     expect([...activeEdgeTypes(set('scheduling'))].sort()).toEqual(['guards'])
   })
   it('is empty for an empty selection', () => {
@@ -44,8 +43,7 @@ describe('projectEdges', () => {
   it('reverses refers so the referenced provider becomes the parent', () => {
     const out = projectEdges(sample, set('ownership'))
     const refers = out.find((x) => x.type === 'refers')!
-    expect(refers).toEqual({ from: 'tmpl', to: 'wf', type: 'refers' }) // swapped
-    // ownerReference is NOT reversed
+    expect(refers).toEqual({ from: 'tmpl', to: 'wf', type: 'refers' })
     expect(out.find((x) => x.type === 'ownerReference')).toEqual({ from: 'dep', to: 'rs', type: 'ownerReference' })
   })
 
@@ -79,9 +77,7 @@ describe('parseRels', () => {
     expect(parseRels('')).toEqual(new Set())
   })
   it('accepts the visible "Disruption" label as an alias for the stable scheduling id', () => {
-    // The category kept its pre-relabel id for URL/localStorage stability, but a hand-edited URL
-    // guesses from the label the UI shows — that guess must land, not silently orphan the PDBs.
     expect(parseRels('ownership,disruption')).toEqual(new Set(['ownership', 'scheduling']))
-    expect(parseRels('Disruption')).toEqual(new Set(['scheduling'])) // case-insensitive for hand edits
+    expect(parseRels('Disruption')).toEqual(new Set(['scheduling']))
   })
 })
