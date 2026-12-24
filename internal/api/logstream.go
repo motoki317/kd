@@ -53,10 +53,11 @@ func (a *API) handleResourceLogStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	flusher := prepareSSE(w)
-	if flusher == nil {
+	stream, ok := openStream(w, r)
+	if !ok {
 		return
 	}
+	defer stream.close()
 
 	container := r.URL.Query().Get("container")
 	tail := parseTail(r.URL.Query().Get("tailLines"))
@@ -65,14 +66,11 @@ func (a *API) handleResourceLogStream(w http.ResponseWriter, r *http.Request) {
 	follow := !previous && r.URL.Query().Get("follow") != "false"
 	timestamps := r.URL.Query().Get("timestamps") == "true"
 
-	flusher.Flush() // send the headers even when there is no line yet
-
-	// This loop is the only writer to w.
 	lines := make(chan logLine, 64)
 	gone := make(chan struct{}, 1)
 	if follow {
 		// The supervisor never closes lines, so a moment without pods during a rollout does not end the stream.
-		go superviseLogStreams(r.Context(), store, ns, kind.String(), name, container, timestamps, tail, canReadPodLogs, lines, gone)
+		go superviseLogStreams(stream.ctx, store, ns, kind.String(), name, container, timestamps, tail, canReadPodLogs, lines, gone)
 	} else {
 		pods, _ := podsForResource(logSnapshot(store, ns, canReadPodLogs), objectNamespace(ns), kind.String(), name)
 		var wg sync.WaitGroup
@@ -80,44 +78,40 @@ func (a *API) handleResourceLogStream(w http.ResponseWriter, r *http.Request) {
 			wg.Add(1)
 			go func(pod *corev1.Pod) {
 				defer wg.Done()
-				streamPodLogs(r.Context(), store.Client(), pod, container, false, previous, timestamps, tail, lines)
+				streamPodLogs(stream.ctx, store.Client(), pod, container, false, previous, timestamps, tail, lines)
 			}(pod)
 		}
 		go func() { wg.Wait(); close(lines) }()
 	}
 
-	heartbeat := time.NewTicker(sseHeartbeatInterval)
+	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-stream.ctx.Done():
 			return
 		case ll, ok := <-lines:
 			if !ok {
 				// The client needs "done" to show that a dump was empty. Keep the connection open, because
-				// EventSource would reconnect and repeat the dump.
-				if !writeSSE(w, "done", struct{}{}) {
+				// the client would reconnect and repeat the dump.
+				if !stream.send("done", struct{}{}) {
 					return
 				}
-				flusher.Flush()
 				lines = nil
 				continue
 			}
-			if !writeSSE(w, "log", ll) {
+			if !stream.send("log", ll) {
 				return
 			}
-			flusher.Flush()
 		case <-gone:
 			// Keep the connection open: a new object with the same name resumes the stream.
-			if !writeSSE(w, "gone", struct{}{}) {
+			if !stream.send("gone", struct{}{}) {
 				return
 			}
-			flusher.Flush()
 		case <-heartbeat.C:
-			if !writeHeartbeat(w) {
+			if !stream.send("ping", struct{}{}) {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }

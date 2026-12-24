@@ -5,8 +5,8 @@ import (
 	"slices"
 )
 
-// Patch lets the SSE feed change the client's store without replacing it. See
-// docs/ADR/20260527-realtime-transport-sse.md.
+// Patch lets the graph stream change the client's store without replacing it. See
+// docs/ADR/20261224-event-streams-over-websocket.md.
 type Patch struct {
 	UpsertNodes   []Node   `json:"upsertNodes,omitempty"`
 	RemoveNodeIDs []string `json:"removeNodeIds,omitempty"`

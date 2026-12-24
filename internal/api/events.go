@@ -71,16 +71,17 @@ func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) 
 	if _, ok := a.authorizeAny(w, r, ns, resourceClasses(kind.Kind, kind.Group), "get"); !ok {
 		return
 	}
-	flusher := prepareSSE(w)
-	if flusher == nil {
+	stream, ok := openStream(w, r)
+	if !ok {
 		return
 	}
+	defer stream.close()
 
 	// A deleted resource gets an empty list, not an error: the graph stream reports the deletion.
 	var sent []eventEntry
 	have := false
 	push := func() bool {
-		events, _, err := resourceEvents(r.Context(), store, ns, kind.String(), name)
+		events, _, err := resourceEvents(stream.ctx, store, ns, kind.String(), name)
 		if err != nil {
 			return true // probably transient; retry on the next tick
 		}
@@ -91,10 +92,9 @@ func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) 
 			return true
 		}
 		sent, have = events, true
-		if !writeSSE(w, "events", eventsResponse{Events: events}) {
+		if !stream.send("events", eventsResponse{Events: events}) {
 			return false
 		}
-		flusher.Flush()
 		return true
 	}
 
@@ -103,21 +103,20 @@ func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) 
 	}
 	poll := time.NewTicker(eventStreamInterval)
 	defer poll.Stop()
-	heartbeat := time.NewTicker(sseHeartbeatInterval)
+	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-stream.ctx.Done():
 			return
 		case <-poll.C:
 			if !push() {
 				return
 			}
 		case <-heartbeat.C:
-			if !writeHeartbeat(w) {
+			if !stream.send("ping", struct{}{}) {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }

@@ -48,7 +48,7 @@ export function createGraphSubscription(deps: {
     clearPendingSel,
   } = deps
 
-  // The watchdog in api.ts can wait up to two minutes. The operator can reconnect from the offline pill.
+  // The next automatic retry can be 30 s away. The operator can reconnect from the offline pill.
   const [reconnectTick, setReconnectTick] = createSignal(0)
 
   // Grouping and relationship filters are not dependencies: the client applies them to the full
@@ -75,7 +75,7 @@ export function createGraphSubscription(deps: {
     setConnState('connecting')
     return streamGraph(c, ns, {
       snapshot: (g) => {
-        // Read the selection for every snapshot, because the watchdog can replace the EventSource
+        // Read the selection for every snapshot, because the stream can reconnect
         // inside this closure. Capacity nodes count too: the Nodes view can select a Pod of another
         // namespace.
         const selectionNodes = g.nodes.concat(untrack(capacity)?.nodes ?? [])
@@ -94,7 +94,7 @@ export function createGraphSubscription(deps: {
       capacity: (c) => setCapacity(c),
       error: () => {
         // The server learns the context's error only now, so fetch it for the offline message. Only
-        // on the transition, because EventSource retries again and again.
+        // on the transition, because the stream retries again and again.
         if (connState() !== 'offline') refetchContexts()
         setConnState('offline')
       },

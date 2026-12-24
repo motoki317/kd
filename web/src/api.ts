@@ -1,5 +1,3 @@
-// EventSource cannot send custom headers. It needs none, because the auth proxy adds the identity.
-
 import type { Capacity, Health, KGraph, Patch } from './types'
 
 const base = '/api/v1'
@@ -47,103 +45,80 @@ export interface NamespacesStreamHandlers {
   error?: () => void
 }
 
-// A proxy or NAT can stall a stream without an `error`, so EventSource never retries. The server
-// sends `ping` about every 15 s. If nothing arrives within SSE_STALE_MS, open a new EventSource.
-// The graph and namespace feeds then restart with a full snapshot. Log streams resend a recent
-// tail, which logResume.ts filters.
-const SSE_STALE_MS = 40_000 // survives two missed pings
-const SSE_BACKOFF_MAX_MS = 120_000
+// The server sends `ping` about every 15 s, because a proxy or NAT can stall a stream without
+// closing it.
+const STALE_MS = 40_000 // survives two missed pings
+const RETRY_MIN_MS = 3_000
+const RETRY_MAX_MS = 30_000
 
-function watchedEventSource(
-  url: string,
+// Reconnects until it is closed. The graph and namespace feeds then restart with a full snapshot.
+// Log streams resend a recent tail, which logResume.ts filters.
+function openStream(
+  path: string,
   handlers: {
-    events: Record<string, (e: MessageEvent) => void>
+    events: Record<string, (data: any) => void>
     onError?: () => void
     onOpen?: () => void
   },
 ): () => void {
-  let es: EventSource | undefined
+  const url = new URL(path, window.location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  let ws: WebSocket | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
-  let gen = 0 // guards against a late handler of a replaced source
-  let backoff = SSE_STALE_MS
-  let closed = false
+  let retry = RETRY_MIN_MS
 
   const arm = (ms: number) => {
     clearTimeout(timer)
-    timer = setTimeout(reconnect, ms)
-  }
-  const alive = () => {
-    backoff = SSE_STALE_MS
-    arm(SSE_STALE_MS)
-  }
-  function reconnect() {
-    if (closed) return
-    backoff = Math.min(backoff * 1.5, SSE_BACKOFF_MAX_MS)
-    // Arm again, because the new connection can stall too.
-    arm(Math.min(backoff * (0.8 + Math.random() * 0.4), SSE_BACKOFF_MAX_MS))
-    connect()
+    timer = setTimeout(connect, ms)
   }
   function connect() {
-    const myGen = ++gen
-    es?.close()
-    const src = new EventSource(url)
-    es = src
-    const fresh = () => !closed && myGen === gen
-    src.addEventListener('open', () => {
+    ws?.close()
+    const socket = new WebSocket(url)
+    ws = socket
+    arm(STALE_MS)
+    // A replaced socket can still deliver events.
+    const fresh = () => ws === socket
+    socket.onopen = () => {
       if (!fresh()) return
-      alive()
+      arm(STALE_MS)
       handlers.onOpen?.()
-    })
-    src.addEventListener('ping', () => fresh() && alive())
-    for (const [name, fn] of Object.entries(handlers.events)) {
-      src.addEventListener(name, (e) => {
-        if (!fresh()) return
-        alive()
-        fn(e as MessageEvent)
-      })
     }
-    // Keep the timer armed: EventSource retries a lost connection, but not an HTTP error such as 503.
-    src.onerror = () => fresh() && handlers.onError?.()
+    socket.onmessage = (e) => {
+      if (!fresh()) return
+      retry = RETRY_MIN_MS
+      arm(STALE_MS)
+      const { event, data } = JSON.parse(e.data)
+      handlers.events[event]?.(data)
+    }
+    socket.onclose = () => {
+      if (!fresh()) return
+      // The jitter spreads the tabs that reconnect after a server restart.
+      arm(retry * (0.8 + Math.random() * 0.4))
+      retry = Math.min(retry * 2, RETRY_MAX_MS)
+      handlers.onError?.()
+    }
   }
   // Browsers can suspend the timers and streams of a background tab. Give the stream time to
   // recover before replacing it.
   const onVisible = () => {
-    if (!closed && document.visibilityState === 'visible') arm(SSE_STALE_MS)
+    if (document.visibilityState === 'visible' && ws?.readyState === WebSocket.OPEN) arm(STALE_MS)
   }
   document.addEventListener('visibilitychange', onVisible)
 
-  const start = () => {
-    connect()
-    arm(SSE_STALE_MS)
-  }
-  // Chrome keeps the page alive for the Back button after a navigation. Its open streams then use
-  // up the six HTTP/1.1 connections that a browser allows per host, and the next page cannot load.
-  const onPageHide = () => {
-    gen++
-    clearTimeout(timer)
-    es?.close()
-  }
-  const onPageShow = (e: PageTransitionEvent) => {
-    if (e.persisted) start()
-  }
-  window.addEventListener('pagehide', onPageHide)
-  window.addEventListener('pageshow', onPageShow)
-
-  start()
+  connect()
   return () => {
-    closed = true
     clearTimeout(timer)
     document.removeEventListener('visibilitychange', onVisible)
-    window.removeEventListener('pagehide', onPageHide)
-    window.removeEventListener('pageshow', onPageShow)
-    es?.close()
+    const socket = ws
+    ws = undefined
+    socket?.close()
   }
 }
 
 export function streamNamespaces(ctx: string, h: NamespacesStreamHandlers): () => void {
-  return watchedEventSource(`${ctxBase(ctx)}/namespaces/stream`, {
+  return openStream(`${ctxBase(ctx)}/namespaces/stream`, {
     events: {
-      namespaces: (e) => h.namespaces((JSON.parse(e.data) as { namespaces?: NamespaceInfo[] }).namespaces ?? []),
+      namespaces: (d: { namespaces?: NamespaceInfo[] }) => h.namespaces(d.namespaces ?? []),
     },
     onError: () => h.error?.(),
   })
@@ -210,10 +185,10 @@ export interface EventStreamHandlers {
 
 export function streamEvents(ctx: string, ns: string, kind: string, name: string, h: EventStreamHandlers): () => void {
   // An empty namespace would give `namespaces//…`, which the server answers with 307 and then 404.
-  return watchedEventSource(
+  return openStream(
     `${ctxBase(ctx)}/namespaces/${encodeURIComponent(ns || CLUSTER_SCOPE)}/resources/${kind}/${encodeURIComponent(name)}/events/stream`,
     {
-      events: { events: (e) => h.events((JSON.parse(e.data) as { events?: EventEntry[] }).events ?? []) },
+      events: { events: (d: { events?: EventEntry[] }) => h.events(d.events ?? []) },
       onError: h.error,
     },
   )
@@ -235,12 +210,12 @@ export interface GraphStreamHandlers {
 }
 
 export function streamGraph(ctx: string, ns: string, h: GraphStreamHandlers): () => void {
-  return watchedEventSource(`${ctxBase(ctx)}/namespaces/${encodeURIComponent(ns)}/graph/stream`, {
+  return openStream(`${ctxBase(ctx)}/namespaces/${encodeURIComponent(ns)}/graph/stream`, {
     events: {
-      snapshot: (e) => h.snapshot(JSON.parse(e.data)),
-      patch: (e) => h.patch(JSON.parse(e.data)),
-      summary: (e) => h.summary?.(JSON.parse(e.data) as NamespaceSummary),
-      capacity: (e) => h.capacity?.(JSON.parse(e.data) as Capacity),
+      snapshot: h.snapshot,
+      patch: h.patch,
+      summary: (s: NamespaceSummary) => h.summary?.(s),
+      capacity: (c: Capacity) => h.capacity?.(c),
     },
     onError: () => h.error?.(),
   })
@@ -280,11 +255,11 @@ export function streamLogs(
   // LogViewer compares stamps to drop lines re-sent after a reconnect, and sorts merged views by
   // them because each container's tail arrives as one batch.
   params.set('timestamps', 'true')
-  return watchedEventSource(
+  return openStream(
     `${ctxBase(ctx)}/namespaces/${encodeURIComponent(ns || CLUSTER_SCOPE)}/resources/${kind}/${encodeURIComponent(name)}/log/stream?${params}`,
     {
       events: {
-        log: (e) => h.log(JSON.parse(e.data) as LogEntry),
+        log: h.log,
         done: () => h.done?.(),
         gone: () => h.gone?.(),
       },

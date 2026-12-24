@@ -342,7 +342,7 @@ export default function DetailDrawer(props: Props) {
             id="drawer-tabpanel-events"
             aria-labelledby="drawer-tab-events"
           >
-            {/* EventSource hides the HTTP status, so a 403 looks like any other failure. */}
+            {/* WebSocket hides the HTTP status, so a 403 looks like any other failure. */}
             <Show when={eventsReceived() || eventsErrored()} fallback={<div class="drawer-loading">loading…</div>}>
               <Show
                 when={!eventsErrored()}

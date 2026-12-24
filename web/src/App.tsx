@@ -320,7 +320,7 @@ export default function App() {
           </span>
         </Show>
         <div class="topbar-spacer" />
-        {/* After an HTTP error, only the slow watchdog in api.ts reconnects, so the pill is a manual retry.
+        {/* The next automatic retry can be 30 s away, so the pill is a manual retry.
             Without a namespace no stream opens, and "connecting…" would never end. */}
         <Show when={!noNamespaces() && !authFailed()}>
         <Show

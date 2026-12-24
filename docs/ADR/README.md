@@ -18,7 +18,8 @@ To replace an accepted ADR, set its `status` to `superseded`. Add `_` before its
 - [Kubernetes access model](20260527-kubernetes-access-model.md): one read-only ServiceAccount, with authorization in kd.
 - [Dynamic informers and cluster scope](20260528-dynamic-informers-and-cluster-scope.md): one informer for each discovered resource, CRDs included.
 - [Kubeconfig context switcher](20260528-kubeconfig-context-switcher.md): one cache for each context, hidden in a cluster.
-- [Real-time transport](20260527-realtime-transport-sse.md): Server-Sent Events for every live feed.
+- [Event streams over WebSocket](20261224-event-streams-over-websocket.md): one WebSocket for each live feed.
+- [Real-time transport over SSE](_20260527-realtime-transport-sse.md): superseded by WebSocket.
 
 **Identity and permissions**
 

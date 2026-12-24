@@ -3,11 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
 	"time"
 
+	"github.com/coder/websocket"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -22,22 +22,22 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	flusher := prepareSSE(w)
-	if flusher == nil {
+	stream, ok := openStream(w, r)
+	if !ok {
 		return
 	}
+	defer stream.close()
 
 	changes, unsubscribe := store.Subscribe()
 	defer unsubscribe()
 
-	waitForNamespaceSync(r.Context(), store)
-	waitForSettledCache(r.Context(), store)
+	waitForNamespaceSync(stream.ctx, store)
+	waitForSettledCache(stream.ctx, store)
 
 	push := func() bool {
-		if !writeSSE(w, "namespaces", namespacesResponse{Namespaces: a.namespaceEntries(store)}) {
+		if !stream.send("namespaces", namespacesResponse{Namespaces: a.namespaceEntries(store)}) {
 			return false
 		}
-		flusher.Flush()
 		return true
 	}
 	if !push() {
@@ -46,14 +46,14 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 
 	refresh := time.NewTicker(a.namespacesRefresh)
 	defer refresh.Stop()
-	heartbeat := time.NewTicker(sseHeartbeatInterval)
+	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
 	// A rollup covers every namespace, so a tick without changes skips it. An unchanged list is still sent:
 	// the client overlays live summaries on the list, and only a newer list ends the overlay.
 	dirty := false
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-stream.ctx.Done():
 			return
 		case <-changes:
 			dirty = true
@@ -66,16 +66,15 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-heartbeat.C:
-			if !writeHeartbeat(w) {
+			if !stream.send("ping", struct{}{}) {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }
 
 // Proxies drop idle connections, and the client treats missing pings as a stalled stream.
-const sseHeartbeatInterval = 15 * time.Second
+const heartbeatInterval = 15 * time.Second
 
 func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 	ns := r.PathValue("ns")
@@ -87,14 +86,15 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	flusher := prepareSSE(w)
-	if flusher == nil {
+	stream, ok := openStream(w, r)
+	if !ok {
 		return
 	}
+	defer stream.close()
 
 	changes, unsubscribe := store.Subscribe()
 	defer unsubscribe()
-	waitForSettledCache(r.Context(), store)
+	waitForSettledCache(stream.ctx, store)
 
 	clusterScope := ns == ClusterScopeNamespace
 	canReadPodLogs := func(podNS string) bool {
@@ -122,13 +122,12 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prev, prevSummary := build()
-	if !writeSSE(w, "snapshot", prev) {
+	if !stream.send("snapshot", prev) {
 		return
 	}
-	if !writeSSE(w, "summary", prevSummary) {
+	if !stream.send("summary", prevSummary) {
 		return
 	}
-	flusher.Flush()
 
 	// A metrics LIST covers the whole cluster and can hang, so it runs beside the loop. Each result
 	// triggers a capacity payload, and patches in between reuse the last one.
@@ -137,14 +136,14 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 	requestSample := func() {
 		go func() {
 			select {
-			case samples <- sampleUsage(r.Context(), store.MetricsClient()):
-			case <-r.Context().Done():
+			case samples <- sampleUsage(stream.ctx, store.MetricsClient()):
+			case <-stream.ctx.Done():
 			}
 		}()
 	}
 	requestSample()
 
-	heartbeat := time.NewTicker(sseHeartbeatInterval)
+	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
 	// metrics-server samples about every 15 s.
 	usageTick := time.NewTicker(15 * time.Second)
@@ -158,7 +157,7 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-stream.ctx.Done():
 			return
 		case <-changes:
 			if !armed {
@@ -170,41 +169,36 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 			next, nextSummary := build()
 			graphChanged := false
 			if patch := graph.Diff(prev, next); !patch.Empty() {
-				if !writeSSE(w, "patch", patch) {
+				if !stream.send("patch", patch) {
 					return
 				}
-				flusher.Flush()
 				graphChanged = true
 			}
 			if nextSummary != prevSummary {
-				if !writeSSE(w, "summary", nextSummary) {
+				if !stream.send("summary", nextSummary) {
 					return
 				}
-				flusher.Flush()
 			}
 			prev, prevSummary = next, nextSummary
 			// Unrelated cache churn must not resend the cluster-wide payload on every debounce tick.
 			// The next usage sample picks up changes outside this namespace.
 			if graphChanged {
-				if !writeSSE(w, "capacity", buildCapacity(usage)) {
+				if !stream.send("capacity", buildCapacity(usage)) {
 					return
 				}
-				flusher.Flush()
 			}
 		case <-usageTick.C:
 			requestSample()
 		case sample := <-samples:
 			// Resolved once: a recreated pod can reuse the name that an old sample measured.
 			usage = joinUsage(sample, store.SnapshotNodesAndPods(), usageKeyOf)
-			if !writeSSE(w, "capacity", buildCapacity(usage)) {
+			if !stream.send("capacity", buildCapacity(usage)) {
 				return
 			}
-			flusher.Flush()
 		case <-heartbeat.C:
-			if !writeHeartbeat(w) {
+			if !stream.send("ping", struct{}{}) {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }
@@ -299,32 +293,30 @@ type capacityPayload struct {
 	Usage *graph.Usage `json:"usage,omitempty"`
 }
 
-func prepareSSE(w http.ResponseWriter) http.Flusher {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return nil
-	}
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-cache")
-	h.Set("Connection", "keep-alive")
-	// nginx would buffer the events otherwise.
-	h.Set("X-Accel-Buffering", "no")
-	return flusher
+type eventStream struct {
+	ctx  context.Context
+	conn *websocket.Conn
 }
 
-func writeSSE(w http.ResponseWriter, event string, data any) bool {
-	payload, err := json.Marshal(data)
+// openStream upgrades to a WebSocket. A browser allows six HTTP/1.1 connections per host, so a few tabs
+// with long HTTP responses would block every other request. When ok is false, it has answered.
+func openStream(w http.ResponseWriter, r *http.Request) (stream eventStream, ok bool) {
+	// Accept rejects a foreign Origin. Without that check, another site could read the stream with the
+	// viewer's login cookie.
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionNoContextTakeover})
 	if err != nil {
-		return false
+		return eventStream{}, false
 	}
-	_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, payload)
-	return err == nil
+	// The request context does not notice that a hijacked connection has closed.
+	return eventStream{ctx: conn.CloseRead(r.Context()), conn: conn}, true
 }
 
-// EventSource hides comments and events without data from JavaScript, and the client needs the ping to
-// notice a stalled stream.
-func writeHeartbeat(w http.ResponseWriter) bool {
-	return writeSSE(w, "ping", struct{}{})
+func (s eventStream) send(event string, data any) bool {
+	payload, err := json.Marshal(struct {
+		Event string `json:"event"`
+		Data  any    `json:"data"`
+	}{event, data})
+	return err == nil && s.conn.Write(s.ctx, websocket.MessageText, payload) == nil
 }
+
+func (s eventStream) close() { _ = s.conn.CloseNow() }

@@ -30,7 +30,7 @@ The data flows from top to bottom.
 | Contexts and cache | `internal/kube/kubeconfig`, `internal/kube/registry`, `internal/kube/store` |
 | Graph and health | `internal/kube/graph` |
 | Identity and policy | `internal/auth`, `internal/rbac` |
-| REST and SSE | `internal/api`, served by `internal/server` with the embedded client |
+| REST and event streams | `internal/api`, served by `internal/server` with the embedded client |
 | Client | `web/src/App.tsx` connects the state modules. `web/src/components/Topology.tsx` manages the canvas |
 
 ## Changes that touch several files

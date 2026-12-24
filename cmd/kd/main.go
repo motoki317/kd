@@ -114,10 +114,9 @@ func run() error {
 
 	srv := &http.Server{
 		Handler: handler,
-		// WriteTimeout would cut off SSE streams. ReadHeaderTimeout limits slow-header attacks.
+		// ReadHeaderTimeout limits slow-header attacks.
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	srv.RegisterOnShutdown(apiServer.CloseStreams)
 
 	// Bind first, so that the printed URLs work and a port conflict fails before the banner.
 	ln, err := net.Listen("tcp", cfg.ListenAddr(devUser))

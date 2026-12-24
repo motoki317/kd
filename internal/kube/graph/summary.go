@@ -10,7 +10,7 @@ var severity = map[Health]int{
 	HealthHealthy:     0,
 }
 
-// Summary is the wire format of both /namespaces and the SSE `summary` event.
+// Summary is the wire format of both /namespaces and the `summary` stream event.
 type Summary struct {
 	Health   Health `json:"health"`
 	NonReady int    `json:"nonReady,omitempty"` // excludes Unknown

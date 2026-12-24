@@ -30,7 +30,7 @@ func compressibleType(contentType string) bool {
 	switch strings.TrimSpace(contentType) {
 	case "text/html", "text/css", "text/plain", "text/javascript",
 		"application/javascript", "application/json", "application/yaml",
-		"image/svg+xml", "text/event-stream":
+		"image/svg+xml":
 		return true
 	}
 	return false
@@ -58,7 +58,6 @@ var gzipPool = sync.Pool{
 	},
 }
 
-// gzipResponseWriter implements http.Flusher, which the SSE handlers need.
 type gzipResponseWriter struct {
 	http.ResponseWriter
 	gw          *gzip.Writer
@@ -91,19 +90,8 @@ func (g *gzipResponseWriter) Write(b []byte) (int, error) {
 	return g.ResponseWriter.Write(b)
 }
 
-func (g *gzipResponseWriter) Flush() {
-	// A handler can flush before its first write. The headers must already say gzip then, or the browser
-	// cannot decode the body.
-	if !g.wroteHeader {
-		g.WriteHeader(http.StatusOK)
-	}
-	if g.gw != nil {
-		_ = g.gw.Flush()
-	}
-	if f, ok := g.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
+// Unwrap lets a WebSocket handshake take over the connection.
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }
 
 func (g *gzipResponseWriter) close() {
 	if g.gw != nil {

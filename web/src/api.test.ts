@@ -1,48 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { streamGraph, streamLogs, streamNamespaces, type NamespaceInfo } from './api'
+import { FakeWebSocket } from './testing'
 
-// jsdom has no EventSource. Each reconnect adds an instance.
-class MockEventSource {
-  static instances: MockEventSource[] = []
-  url: string
-  closed = false
-  onerror: ((e: unknown) => void) | null = null
-  private listeners: Record<string, ((e: unknown) => void)[]> = {}
-  constructor(url: string) {
-    this.url = url
-    MockEventSource.instances.push(this)
-  }
-  addEventListener(name: string, fn: (e: unknown) => void) {
-    ;(this.listeners[name] ??= []).push(fn)
-  }
-  close() {
-    // Unlike a real source, this one still delivers after close(), so that tests can send a late
-    // event from a replaced source.
-    this.closed = true
-  }
-  emit(name: string, data = '') {
-    for (const fn of this.listeners[name] ?? []) fn({ data })
-  }
-  error() {
-    this.onerror?.({})
-  }
-  static reset() {
-    MockEventSource.instances = []
-  }
-  static get count() {
-    return MockEventSource.instances.length
-  }
-  static get last() {
-    return MockEventSource.instances[MockEventSource.instances.length - 1]
-  }
-}
-
-const nsPayload = (list: NamespaceInfo[]) => JSON.stringify({ namespaces: list })
+const sockets = FakeWebSocket.all
 
 beforeEach(() => {
   vi.useFakeTimers()
-  MockEventSource.reset()
-  vi.stubGlobal('EventSource', MockEventSource)
+  vi.spyOn(Math, 'random').mockReturnValue(0.5) // jitter factor 1
+  sockets.length = 0
+  vi.stubGlobal('WebSocket', FakeWebSocket)
 })
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -50,293 +16,132 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('streamLogs watchdog', () => {
-  it.each([false, true])('reconnects after the stale window with previous=%s and preserves the URL', previous => {
-    const close = streamLogs('ctx', 'shop', 'Pod', 'shop-0', { container: '__all__', tailLines: 200, previous }, { log: () => {} })
-    const first = MockEventSource.last
-    expect(new URL(first.url, window.location.origin).searchParams.get('timestamps')).toBe('true')
-    first.emit('open')
+const shop: NamespaceInfo = { name: 'shop', health: 'Healthy' }
+
+describe('event stream', () => {
+  const open = () => {
+    const handlers = { namespaces: vi.fn(), error: vi.fn() }
+    const close = streamNamespaces('ctx', handlers)
+    const first = FakeWebSocket.last
+    first.open()
+    return { ...handlers, close, first }
+  }
+
+  it('connects to the page origin and delivers the data of an event', () => {
+    const { namespaces, first, close } = open()
+    expect(first.url.href).toBe(`${window.location.origin.replace('http', 'ws')}/api/v1/contexts/ctx/namespaces/stream`)
+    first.deliver('namespaces', { namespaces: [shop] })
+    expect(namespaces).toHaveBeenCalledExactlyOnceWith([shop])
+    close()
+  })
+
+  it.each(['ping', 'namespaces'])('stays on one connection while %s events arrive', (event) => {
+    const { first, close } = open()
+    for (let i = 0; i < 8; i++) {
+      vi.advanceTimersByTime(30_000)
+      first.deliver(event)
+    }
+    expect(sockets).toHaveLength(1)
+    close()
+  })
+
+  // A proxy or NAT can drop a connection without closing it.
+  it('replaces a silent connection and ignores its late events', () => {
+    const { namespaces, error, first, close } = open()
     vi.advanceTimersByTime(39_999)
-    expect(MockEventSource.count).toBe(1)
+    expect(sockets).toHaveLength(1)
     vi.advanceTimersByTime(1)
-    expect(MockEventSource.count).toBe(2)
+    expect(sockets).toHaveLength(2)
     expect(first.closed).toBe(true)
-    expect(MockEventSource.last.url).toBe(first.url)
+
+    first.deliver('namespaces', { namespaces: [shop] })
+    first.drop()
+    expect(namespaces).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+    FakeWebSocket.last.deliver('namespaces', { namespaces: [shop] })
+    expect(namespaces).toHaveBeenCalledTimes(1)
     close()
   })
 
-  it('reports every native and watchdog open while ignoring superseded opens', () => {
-    const opened = vi.fn()
-    const close = streamLogs('ctx', 'shop', 'Pod', 'shop-0', {}, { log: () => {}, open: opened })
-    const first = MockEventSource.last
-    first.emit('open')
-    expect(opened).toHaveBeenCalledTimes(1)
-    vi.advanceTimersByTime(40_000)
-    first.emit('open')
-    expect(opened).toHaveBeenCalledTimes(1)
-    const replacement = MockEventSource.last
-    replacement.emit('open')
-    expect(opened).toHaveBeenCalledTimes(2)
-    replacement.error()
-    replacement.emit('open')
-    expect(opened).toHaveBeenCalledTimes(3)
-    vi.advanceTimersByTime(40_000)
-    replacement.emit('open')
-    expect(opened).toHaveBeenCalledTimes(3)
-    MockEventSource.last.emit('open')
-    expect(opened).toHaveBeenCalledTimes(4)
-    close()
-  })
-
-  it('stays on one connection while log events keep arriving', () => {
-    const close = streamLogs('ctx', 'shop', 'Pod', 'shop-0', {}, { log: () => {} })
-    const es = MockEventSource.last
-    es.emit('open')
-    for (let i = 0; i < 8; i++) {
-      vi.advanceTimersByTime(15_000)
-      es.emit('log', JSON.stringify({ pod: 'shop-0', line: 'burst' }))
+  it('reconnects after a lost connection, more slowly each time until data arrives', () => {
+    const { error, close } = open()
+    const retry = (delay: number) => {
+      const before = sockets.length
+      FakeWebSocket.last.drop()
+      vi.advanceTimersByTime(delay - 1)
+      expect(sockets).toHaveLength(before)
+      vi.advanceTimersByTime(1)
+      expect(sockets).toHaveLength(before + 1)
     }
-    expect(MockEventSource.count).toBe(1)
+    for (const delay of [3_000, 6_000, 12_000, 24_000, 30_000, 30_000]) retry(delay)
+    expect(error).toHaveBeenCalledTimes(6)
+    FakeWebSocket.last.deliver('ping')
+    retry(3_000)
     close()
   })
 
-  it('re-attaches every log handler and ignores events from a superseded source', () => {
-    const received = vi.fn()
-    const errored = vi.fn()
-    const done = vi.fn()
-    const gone = vi.fn()
-    const close = streamLogs('ctx', 'shop', 'Pod', 'shop-0', {}, { log: received, error: errored, done, gone })
-    const first = MockEventSource.last
-    first.emit('open')
-    vi.advanceTimersByTime(40_000)
-    const log = { pod: 'shop-0', container: 'app', line: 'burst' }
-    first.emit('log', JSON.stringify(log))
-    first.emit('done')
-    first.emit('gone')
-    first.error()
-    for (const handler of [received, errored, done, gone]) expect(handler).not.toHaveBeenCalled()
-    const replacement = MockEventSource.last
-    replacement.emit('open')
-    replacement.emit('log', JSON.stringify(log))
-    replacement.emit('done')
-    replacement.emit('gone')
-    replacement.error()
-    expect(received).toHaveBeenCalledExactlyOnceWith(log)
-    for (const handler of [errored, done, gone]) expect(handler).toHaveBeenCalledTimes(1)
+  it('gives a suspended tab time to recover after refocus', () => {
+    const { close } = open()
+    vi.advanceTimersByTime(30_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(39_999)
+    expect(sockets).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(sockets).toHaveLength(2)
     close()
   })
 
-  it.each([false, true])('never reconnects or delivers events after close with an initial open=%s', opened => {
-    const received = vi.fn()
-    const onOpen = vi.fn()
-    const close = streamLogs('ctx', 'shop', 'Pod', 'shop-0', {}, { log: received, open: onOpen })
-    const es = MockEventSource.last
-    if (opened) es.emit('open')
+  it('does not delay a pending retry on refocus', () => {
+    const { first, close } = open()
+    first.drop()
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(3_000)
+    expect(sockets).toHaveLength(2)
     close()
-    onOpen.mockClear()
-    es.emit('open')
-    es.emit('log', JSON.stringify({ pod: 'shop-0', line: 'late' }))
+  })
+
+  it('stays closed', () => {
+    const { namespaces, error, first, close } = open()
+    close()
+    expect(first.closed).toBe(true)
+    first.deliver('namespaces', { namespaces: [shop] })
+    first.drop()
+    document.dispatchEvent(new Event('visibilitychange'))
     vi.advanceTimersByTime(300_000)
-    expect(MockEventSource.count).toBe(1)
-    expect(es.closed).toBe(true)
-    expect(received).not.toHaveBeenCalled()
-    expect(onOpen).not.toHaveBeenCalled()
+    expect(sockets).toHaveLength(1)
+    expect(namespaces).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
   })
 })
 
-describe('streamNamespaces watchdog', () => {
-  it('stays on one connection while pings keep arriving (no false reconnect)', () => {
-    const close = streamNamespaces('ctx', { namespaces: () => {} })
-    MockEventSource.last.emit('open')
-    for (let i = 0; i < 8; i++) {
-      vi.advanceTimersByTime(15_000)
-      MockEventSource.last.emit('ping')
-    }
-    expect(MockEventSource.count).toBe(1)
-    close()
-  })
-
-  it('reconnects exactly once after the staleness window of silence', () => {
-    const close = streamNamespaces('ctx', { namespaces: () => {} })
-    const first = MockEventSource.last
-    first.emit('open')
-    vi.advanceTimersByTime(41_000) // past SSE_STALE_MS
-    expect(MockEventSource.count).toBe(2)
-    expect(first.closed).toBe(true)
-    close()
-  })
-
-  it('re-attaches handlers on reconnect so data still flows', () => {
-    const seen: NamespaceInfo[][] = []
-    const close = streamNamespaces('ctx', { namespaces: (l) => seen.push(l) })
-    MockEventSource.last.emit('open')
-    vi.advanceTimersByTime(41_000)
-    MockEventSource.last.emit('namespaces', nsPayload([{ name: 'demo-a', health: 'Healthy' }]))
-    expect(seen).toEqual([[{ name: 'demo-a', health: 'Healthy' }]])
-    close()
-  })
-
-  it('treats domain data as liveness (no reconnect while data flows)', () => {
-    const close = streamNamespaces('ctx', { namespaces: () => {} })
-    MockEventSource.last.emit('open')
-    vi.advanceTimersByTime(30_000)
-    MockEventSource.last.emit('namespaces', nsPayload([{ name: 'demo-a', health: 'Progressing' }]))
-    vi.advanceTimersByTime(30_000)
-    expect(MockEventSource.count).toBe(1)
-    close()
-  })
-
-  it('stops watching after close (no reconnect once torn down)', () => {
-    const close = streamNamespaces('ctx', { namespaces: () => {} })
-    MockEventSource.last.emit('open')
-    close()
-    vi.advanceTimersByTime(120_000)
-    expect(MockEventSource.count).toBe(1)
-    expect(MockEventSource.instances[0].closed).toBe(true)
-  })
-
-  it('ignores a late event from the superseded source (generation guard)', () => {
-    const seen: NamespaceInfo[][] = []
-    const close = streamNamespaces('ctx', { namespaces: (l) => seen.push(l) })
-    const stale = MockEventSource.last
-    stale.emit('open')
-    vi.advanceTimersByTime(41_000)
-    stale.emit('namespaces', nsPayload([{ name: 'ghost', health: 'Degraded' }]))
-    expect(seen).toEqual([])
-    close()
-  })
-
-  it('grows the reconnect backoff on repeated silence and caps it (no runaway)', () => {
-    vi.spyOn(Math, 'random').mockReturnValue(0.5) // jitter factor 1.0
-    const close = streamNamespaces('ctx', { namespaces: () => {} })
-    MockEventSource.last.emit('open')
-    // No replacement answers, so the gap grows: 40, 60, 90, 120, 120 s.
-    const step = (advance: number, expected: number) => {
-      vi.advanceTimersByTime(advance)
-      expect(MockEventSource.count).toBe(expected)
-    }
-    step(40_000, 2)
-    step(59_000, 2)
-    step(1_000, 3)
-    step(89_000, 3)
-    step(1_000, 4)
-    step(119_000, 4)
-    step(1_000, 5)
-    step(120_000, 6)
-    close()
-  })
-
-  it('leaves the staleness backstop armed after a native error', () => {
-    const errs: number[] = []
-    const close = streamNamespaces('ctx', { namespaces: () => {}, error: () => errs.push(1) })
-    MockEventSource.last.emit('open')
-    MockEventSource.last.error()
-    expect(errs).toEqual([1])
-    // EventSource does not retry after an HTTP error, and its own retry can stall.
-    vi.advanceTimersByTime(41_000)
-    expect(MockEventSource.count).toBe(2)
-    close()
-  })
-
-  it('ignores a native error from a superseded source (no false offline flip)', () => {
-    const errs: number[] = []
-    const close = streamNamespaces('ctx', { namespaces: () => {}, error: () => errs.push(1) })
-    const stale = MockEventSource.last
-    stale.emit('open')
-    vi.advanceTimersByTime(41_000)
-    stale.error()
-    expect(errs).toEqual([])
-    close()
-  })
-
-  it('re-arms the grace window on tab refocus instead of reconnecting immediately', () => {
-    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
-    const close = streamNamespaces('ctx', { namespaces: () => {} })
-    MockEventSource.last.emit('open')
-    vi.advanceTimersByTime(30_000)
-    document.dispatchEvent(new Event('visibilitychange'))
-    vi.advanceTimersByTime(30_000) // 60 s in total, but the deadline moved to 70 s
-    expect(MockEventSource.count).toBe(1)
-    vi.advanceTimersByTime(11_000)
-    expect(MockEventSource.count).toBe(2)
-    close()
-  })
-
-  it('holds no connection while the page waits in the back/forward cache', () => {
-    const close = streamNamespaces('ctx', { namespaces: () => {} })
-    const first = MockEventSource.last
-    first.emit('open')
-    window.dispatchEvent(new Event('pagehide'))
-    expect(first.closed).toBe(true)
-    vi.advanceTimersByTime(120_000)
-    expect(MockEventSource.count).toBe(1)
-
-    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
-    expect(MockEventSource.count).toBe(2)
-    close()
-    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
-    expect(MockEventSource.count).toBe(2)
-  })
-
-  it('stops watching visibility after close (no reconnect, no leaked listener)', () => {
-    const close = streamNamespaces('ctx', { namespaces: () => {} })
-    MockEventSource.last.emit('open')
-    close()
-    document.dispatchEvent(new Event('visibilitychange'))
-    vi.advanceTimersByTime(120_000)
-    expect(MockEventSource.count).toBe(1)
-  })
+it('passes every graph event to its handler', () => {
+  const handlers = { snapshot: vi.fn(), patch: vi.fn(), summary: vi.fn(), capacity: vi.fn() }
+  const close = streamGraph('ctx', 'shop', handlers)
+  for (const [event, handler] of Object.entries(handlers)) {
+    FakeWebSocket.last.deliver(event, { event })
+    expect(handler).toHaveBeenCalledExactlyOnceWith({ event })
+  }
+  close()
 })
 
-describe('streamGraph watchdog', () => {
-  it('reconnects to the same graph stream after the staleness window', () => {
-    const close = streamGraph('ctx', 'shop', { snapshot: () => {}, patch: () => {} })
-    const first = MockEventSource.last
-    first.emit('open')
-    vi.advanceTimersByTime(41_000)
-    expect(MockEventSource.count).toBe(2)
-    expect(MockEventSource.last.url).toBe(first.url)
-    close()
+it('passes every log event to its handler and reports each connection', () => {
+  const handlers = { log: vi.fn(), done: vi.fn(), gone: vi.fn(), open: vi.fn(), error: vi.fn() }
+  const close = streamLogs('ctx', 'shop', 'Pod', 'web-1', { container: '__all__', tailLines: 200, previous: true }, handlers)
+  const first = FakeWebSocket.last
+  expect(Object.fromEntries(first.url.searchParams)).toEqual({
+    container: '__all__', tailLines: '200', previous: 'true', follow: 'false', timestamps: 'true',
   })
-
-  it('treats graph data as liveness', () => {
-    const close = streamGraph('ctx', 'shop', { snapshot: () => {}, patch: () => {} })
-    MockEventSource.last.emit('open')
-    vi.advanceTimersByTime(30_000)
-    MockEventSource.last.emit('capacity', '{"nodes":[]}')
-    vi.advanceTimersByTime(30_000)
-    expect(MockEventSource.count).toBe(1)
-    close()
-  })
-
-  it('re-attaches every graph handler on reconnect', () => {
-    const seen: string[] = []
-    const close = streamGraph('ctx', 'shop', {
-      snapshot: () => seen.push('snapshot'),
-      patch: () => seen.push('patch'),
-      summary: () => seen.push('summary'),
-      capacity: () => seen.push('capacity'),
-      error: () => seen.push('error'),
-    })
-    MockEventSource.last.emit('open')
-    vi.advanceTimersByTime(41_000)
-    const replacement = MockEventSource.last
-    replacement.emit('snapshot', '{}')
-    replacement.emit('patch', '{}')
-    replacement.emit('summary', '{}')
-    replacement.emit('capacity', '{}')
-    replacement.error()
-    expect(seen).toEqual(['snapshot', 'patch', 'summary', 'capacity', 'error'])
-    close()
-  })
-
-  it('stops watching after close', () => {
-    const close = streamGraph('ctx', 'shop', { snapshot: () => {}, patch: () => {} })
-    const source = MockEventSource.last
-    source.emit('open')
-    close()
-    vi.advanceTimersByTime(120_000)
-    expect(MockEventSource.count).toBe(1)
-    expect(source.closed).toBe(true)
-  })
+  first.open()
+  const line = { pod: 'web-1', container: 'app', line: 'ready' }
+  first.deliver('log', line)
+  first.deliver('done')
+  first.deliver('gone')
+  first.drop()
+  vi.advanceTimersByTime(3_000)
+  FakeWebSocket.last.open()
+  expect(FakeWebSocket.last.url.href).toBe(first.url.href)
+  expect(handlers.log).toHaveBeenCalledExactlyOnceWith(line)
+  for (const once of [handlers.done, handlers.gone, handlers.error]) expect(once).toHaveBeenCalledTimes(1)
+  expect(handlers.open).toHaveBeenCalledTimes(2)
+  close()
 })

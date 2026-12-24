@@ -83,9 +83,9 @@ Check this table before you report a bug.
 
 ### A feature stops updating without an error
 
-A throw inside an `EventSource` listener shows no visible error. Check the server first.
+A throw inside a stream handler shows no visible error. Check the server first.
 
-- Read `…/namespaces/<ns>/graph/stream` with an `EventSource` in `eval`. Add one listener per event name.
+- Read `…/namespaces/<ns>/graph/stream` with a `WebSocket` in `eval`. Each message is `{"event": …, "data": …}`.
 - Do not mix the events. `snapshot` and `patch` carry the namespace graph. `capacity` carries all cluster Nodes and running Pods without edges.
 
 ## Measure CPU
