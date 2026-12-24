@@ -1,11 +1,4 @@
-// Package clilog renders kd's logs and startup banner for humans at a terminal.
-//
-// The default slog text handler stamps every line with a full date and prints the level
-// inline, which reads as undifferentiated noise to an operator running kd interactively. This
-// package installs a colorized console handler when stderr is a TTY (short time, color-coded
-// level, dimmed key=value attrs) and prints a Vite-style "ready" banner with the dashboard's
-// clickable Local/Network URLs. Piped or in-cluster (non-TTY) output falls back to the standard
-// text handler so log collectors keep a stable, structured format; --log-format forces a choice.
+// Package clilog prints kd's startup banner and logs: styled on a terminal, structured for log collectors.
 package clilog
 
 import (
@@ -22,8 +15,6 @@ import (
 	"golang.org/x/term"
 )
 
-// ANSI styling. Kept minimal: a handful of SGR codes, never combined into a theme — the goal is
-// to make the level and structure pop, not to paint the terminal.
 const (
 	ansiReset  = "\x1b[0m"
 	ansiDim    = "\x1b[2m"
@@ -35,18 +26,16 @@ const (
 	ansiGray   = "\x1b[90m"
 )
 
-// Format selects how log records are rendered.
 type Format int
 
 const (
-	// FormatAuto picks the console handler when stderr is a terminal, else the text handler.
+	// FormatAuto is the console format on a terminal, else text.
 	FormatAuto Format = iota
 	FormatConsole
 	FormatText
 	FormatJSON
 )
 
-// ParseFormat maps a flag/env string to a Format.
 func ParseFormat(s string) (Format, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", "auto":
@@ -61,7 +50,6 @@ func ParseFormat(s string) (Format, error) {
 	return FormatAuto, fmt.Errorf("clilog: invalid log format %q (want auto, console, text, or json)", s)
 }
 
-// ParseLevel maps a flag/env string to an slog.Level.
 func ParseLevel(s string) (slog.Level, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", "info":
@@ -76,16 +64,14 @@ func ParseLevel(s string) (slog.Level, error) {
 	return slog.LevelInfo, fmt.Errorf("clilog: invalid log level %q (want debug, info, warn, or error)", s)
 }
 
-// Console renders the startup banner in the same visual style as the installed log handler.
 type Console struct {
 	w      io.Writer
-	pretty bool // console (TTY-style) rendering is active
+	pretty bool
 	color  bool
 }
 
-// Setup installs slog's default logger writing to w and returns a Console for the startup
-// banner. fd is the descriptor backing w, used for TTY detection when format is FormatAuto;
-// pass an invalid fd (e.g. ^uintptr(0)) when w is not a terminal-backed file.
+// Setup installs the default slog logger. fd is the descriptor behind w, for terminal detection; pass an
+// invalid one such as ^uintptr(0) when there is none.
 func Setup(w io.Writer, fd uintptr, level slog.Level, format Format) *Console {
 	pretty := format == FormatConsole || (format == FormatAuto && term.IsTerminal(int(fd)))
 	color := pretty && colorEnabled()
@@ -99,14 +85,14 @@ func Setup(w io.Writer, fd uintptr, level slog.Level, format Format) *Console {
 		h = slog.NewTextHandler(w, opts)
 	case pretty:
 		h = &consoleHandler{mu: &sync.Mutex{}, w: w, level: level, color: color}
-	default: // FormatAuto on a non-terminal: keep the structured text format collectors expect.
+	default: // FormatAuto without a terminal
 		h = slog.NewTextHandler(w, opts)
 	}
 	slog.SetDefault(slog.New(h))
 	return &Console{w: w, pretty: pretty, color: color}
 }
 
-// colorEnabled honors the NO_COLOR convention (https://no-color.org/) and dumb terminals.
+// See https://no-color.org/.
 func colorEnabled() bool {
 	if _, ok := os.LookupEnv("NO_COLOR"); ok {
 		return false
@@ -114,12 +100,7 @@ func colorEnabled() bool {
 	return os.Getenv("TERM") != "dumb"
 }
 
-// Ready announces the reachable dashboard URLs once the listener is bound. addr is the
-// listener's resolved address (e.g. "[::]:9123"); a wildcard host expands to localhost plus
-// each non-loopback LAN address, mirroring Vite's dev banner. took is the time since startup.
-//
-// Non-pretty output emits a single structured log line instead, so piped/in-cluster collectors
-// get a stable record rather than box-art.
+// Ready announces the URLs. addr is the resolved listen address, such as "[::]:9123".
 func (c *Console) Ready(addr string, took time.Duration) {
 	local, network := resolveURLs(addr, lanIPs())
 	if !c.pretty {
@@ -141,7 +122,7 @@ func (c *Console) Ready(addr string, took time.Duration) {
 
 func (c *Console) urlLine(label, url string) string {
 	arrow := c.style(ansiGreen, "➜")
-	// Pad the plain label before styling so the URL column aligns ("Network:" is the widest).
+	// Pad before styling, because escape codes would count toward the width.
 	padded := fmt.Sprintf("%-9s", label+":")
 	return "  " + arrow + "  " + c.style(ansiBold, padded) + c.style(ansiCyan, url) + "\n"
 }
@@ -153,8 +134,6 @@ func (c *Console) style(code, s string) string {
 	return code + s + ansiReset
 }
 
-// resolveURLs derives the Local URL and any Network URLs from a listener address. lan is the
-// set of non-loopback IPv4 addresses to advertise when the listener binds a wildcard host.
 func resolveURLs(addr string, lan []string) (local string, network []string) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -176,8 +155,7 @@ func makeURL(host, port string) string {
 	return "http://" + net.JoinHostPort(host, port) + "/"
 }
 
-// lanIPs returns the host's non-loopback IPv4 addresses. IPv6 is skipped: link-local addresses
-// are noise in a dev banner and rarely the way an operator reaches a local port.
+// IPv6 is skipped because its link-local addresses are noise in the banner.
 func lanIPs() []string {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {

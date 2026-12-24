@@ -8,12 +8,9 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// policyFile mirrors the policy.yaml document. The json tags are the user-facing contract
-// (sigs.k8s.io/yaml routes YAML through them); parsing is strict so a typo'd key fails
-// loudly instead of silently granting nothing.
+// Parsing is strict, so that a misspelled key fails instead of silently granting nothing.
 type policyFile struct {
-	// DefaultRoles is a pointer to distinguish "absent" (default: every authenticated
-	// user is a viewer) from an explicit empty list (lockdown: only assignments grant).
+	// A pointer tells an absent field (everyone is a viewer) from an empty list (nobody has a default role).
 	DefaultRoles *[]string           `json:"defaultRoles,omitempty"`
 	Roles        map[string]roleSpec `json:"roles,omitempty"`
 	Users        map[string][]string `json:"users,omitempty"`
@@ -22,7 +19,7 @@ type policyFile struct {
 }
 
 type roleSpec struct {
-	// Description is for the policy author; kd never interprets it.
+	// Description is for the policy author; kd ignores it.
 	Description string     `json:"description,omitempty"`
 	Allow       []ruleSpec `json:"allow,omitempty"`
 	Deny        []ruleSpec `json:"deny,omitempty"`
@@ -30,18 +27,13 @@ type roleSpec struct {
 
 type ruleSpec struct {
 	Namespaces []string `json:"namespaces,omitempty"`
-	// ClusterScoped: true targets cluster-scoped resources (Nodes, PVs, CRDs, …); false
-	// restricts the rule to namespaced resources. A pointer so "omitted" stays
-	// distinguishable: a rule with no scope field at all matches both worlds.
+	// True covers only cluster-scoped resources, false only namespaced ones, and nil leaves it to Namespaces.
 	ClusterScoped *bool    `json:"clusterScoped,omitempty"`
 	Resources     []string `json:"resources,omitempty"`
 	Actions       []string `json:"actions,omitempty"`
 }
 
-// Parse reads a policy.yaml document. Empty input yields the built-in default policy
-// (every authenticated user is a viewer). Beyond YAML syntax, it validates what the
-// matcher would otherwise silently mis-evaluate: unknown keys, references to undefined
-// roles, redefinition of built-in roles, and explicitly-empty rule fields.
+// Parse returns the built-in default policy for empty input.
 func Parse(data []byte) (*Policy, error) {
 	var f policyFile
 	if err := yaml.UnmarshalStrict(data, &f); err != nil {
@@ -95,9 +87,7 @@ func Parse(data []byte) (*Policy, error) {
 	return p, nil
 }
 
-// compileRules converts rule specs, rejecting explicitly-empty pattern lists: "namespaces: []"
-// reads as "no namespaces" but would have to mean "all namespaces" (empty == omitted in the
-// matcher), so it fails with guidance instead of silently inverting the author's intent.
+// An empty list reads as "none" but would match everything, so it is an error.
 func compileRules(specs []ruleSpec, where string) ([]rule, error) {
 	rules := make([]rule, 0, len(specs))
 	for i, s := range specs {

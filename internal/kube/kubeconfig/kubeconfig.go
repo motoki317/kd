@@ -1,7 +1,4 @@
-// Package kubeconfig exposes the merged kubeconfig: the list of declared contexts, the
-// kubeconfig's current-context, and a builder for a per-context rest.Config. Used by the
-// context registry to enumerate kubectl contexts when kd runs against a local kubeconfig
-// (i.e., not in-cluster).
+// Package kubeconfig lists the contexts of the merged kubeconfig and builds a rest.Config for each.
 package kubeconfig
 
 import (
@@ -12,16 +9,14 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-// Loader resolves contexts from a merged kubeconfig snapshot taken at construction time.
-// Reloading the file at runtime is intentionally out of scope; restart kd to pick up changes.
+// Loader keeps the context list from startup, so a new context needs a restart.
 type Loader struct {
 	rules    *clientcmd.ClientConfigLoadingRules
 	contexts []string
 	current  string
 }
 
-// Load reads the merged kubeconfig. If explicitPath is empty, kubectl's default loading rules
-// (KUBECONFIG env + ~/.kube/config) apply.
+// Load uses kubectl's loading rules (KUBECONFIG, then ~/.kube/config) when explicitPath is empty.
 func Load(explicitPath string) (*Loader, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if explicitPath != "" {
@@ -31,9 +26,7 @@ func Load(explicitPath string) (*Loader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kubeconfig: load: %w", err)
 	}
-	// A missing default kubeconfig loads as an EMPTY config, not an error (client-go's loading
-	// rules tolerate absent files) — without this check a fresh machine fails much later with
-	// the cryptic `registry: unknown context: ""` instead of being told what to set up.
+	// client-go loads a missing default kubeconfig as an empty config, which would fail later with an unclear error.
 	if len(cfg.Contexts) == 0 {
 		return nil, fmt.Errorf(
 			"kubeconfig: no contexts found (looked at %v): not running in a cluster, so kd needs a kubeconfig — set --kubeconfig or KUBECONFIG, or create ~/.kube/config",
@@ -48,14 +41,12 @@ func Load(explicitPath string) (*Loader, error) {
 	return &Loader{rules: rules, contexts: names, current: cfg.CurrentContext}, nil
 }
 
-// Contexts returns the declared context names, sorted.
 func (l *Loader) Contexts() []string { return l.contexts }
 
-// Current returns the kubeconfig's current-context name (may be empty if unset).
+// Current may be empty.
 func (l *Loader) Current() string { return l.current }
 
-// RESTConfig builds a rest.Config that targets the given context. Empty name uses the
-// kubeconfig's current-context.
+// RESTConfig uses the current-context when contextName is empty.
 func (l *Loader) RESTConfig(contextName string) (*rest.Config, error) {
 	overrides := &clientcmd.ConfigOverrides{}
 	if contextName != "" {

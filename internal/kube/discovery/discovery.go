@@ -1,7 +1,4 @@
-// Package discovery enumerates every API resource a cluster exposes — built-in or
-// CRD-defined — for the dynamic-informer store to watch. It wraps the typed discovery
-// client with a small filtered view: resources that can be list+watch'd, no subresources,
-// classified namespaced vs cluster-scoped, kind names preserved for display.
+// Package discovery lists the API resources of a cluster that an informer can watch.
 package discovery
 
 import (
@@ -17,28 +14,18 @@ import (
 	"k8s.io/client-go/discovery"
 )
 
-// Resource is one watchable API resource — the bit of an APIResourceList kd actually needs to
-// register a dynamic informer.
 type Resource struct {
 	GVR        schema.GroupVersionResource
-	Kind       string // display kind, e.g. "Pod", "Workflow"
+	Kind       string
 	Namespaced bool
-	// ShortNames are the API's own abbreviations for this kind (kubectl's SHORTNAMES column),
-	// e.g. ["cm"] for ConfigMap, ["pdb"] for PodDisruptionBudget. The client labels cards with
-	// these so abbreviations track the cluster's source of truth — including CRD-defined ones —
-	// instead of a hardcoded table. Empty for kinds the API gives no short name.
 	ShortNames []string
 }
 
-// Discoverer enumerates resources the connected cluster exposes. The interface lets tests
-// inject a fixed list without exercising the live discovery API.
 type Discoverer interface {
-	// Discover lists every watchable resource the cluster currently exposes. Returned in a
-	// stable order (group, version, resource) so logs and tests are deterministic.
+	// Discover returns the resources in a stable order.
 	Discover(ctx context.Context) ([]Resource, error)
 }
 
-// FromClient returns a Discoverer backed by a real Kubernetes discovery client.
 func FromClient(d discovery.ServerResourcesInterfaceWithContext) Discoverer {
 	return clientDiscoverer{d: d}
 }
@@ -73,8 +60,7 @@ func (c clientDiscoverer) Discover(ctx context.Context) ([]Resource, error) {
 			if !canListWatch(r) || isSubresource(r) {
 				continue
 			}
-			// APIResource.Group/Version override the list-level GV only when set — most
-			// resources leave them empty and inherit from the list.
+			// Most resources leave Group and Version empty and inherit them from the list.
 			g, v := r.Group, r.Version
 			if g == "" {
 				g = gv.Group
@@ -102,21 +88,14 @@ func (c clientDiscoverer) Discover(ctx context.Context) ([]Resource, error) {
 	return out, nil
 }
 
-// canListWatch reports whether a resource exposes both list and watch verbs — the minimum an
-// informer needs. A resource with only get (e.g. a virtual /me endpoint) can't be cached.
 func canListWatch(r metav1.APIResource) bool {
 	return slices.Contains(r.Verbs, "list") && slices.Contains(r.Verbs, "watch")
 }
 
-// isSubresource reports whether the resource is a subresource like pods/log or
-// deployments/scale, which a dynamic informer cannot handle (and shouldn't — the parent
-// informer's events already cover changes to the parent object).
 func isSubresource(r metav1.APIResource) bool {
 	return strings.Contains(r.Name, "/")
 }
 
-// Static returns a Discoverer that yields a fixed list of resources. Tests use it to bypass
-// the live discovery API.
 func Static(res []Resource) Discoverer { return staticDiscoverer{res: slices.Clone(res)} }
 
 type staticDiscoverer struct{ res []Resource }

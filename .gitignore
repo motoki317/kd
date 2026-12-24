@@ -10,13 +10,13 @@ node_modules/
 web/dist/
 .pnpm-store/
 
-# Embedded client build output (generated; produced by `just build`)
+# Embedded client build
 internal/server/webdist/
 
-# Local planning docs (work-in-progress; not committed)
+# Local plans
 docs/plans/
 
-# Throwaway dev harnesses (screenshot probes, etc.)
+# Throwaway scripts
 web/shot.mjs
 web/probe.mjs
 
@@ -26,8 +26,7 @@ policy.local.csv
 .env
 .envrc.local
 
-# Leak-guard denylist: machine-local product/service names for internal/leakcheck.
-# Never commit real names (see AGENTS.md). The .example is the tracked template.
+# Private names for internal/leakcheck (template: .leakcheck.example)
 .leakcheck
 
 # Nix
@@ -36,8 +35,7 @@ result-*
 .direnv/
 .envrc
 
-# git-hooks.nix: generated symlink into the nix store (machine-local; created by the
-# flake devShell's shellHook on `nix develop`).
+# Symlink into the Nix store, created by the flake's shellHook
 .pre-commit-config.yaml
 
 # OS / editor

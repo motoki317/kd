@@ -86,8 +86,6 @@ func TestDiscoverKeepsPartialResults(t *testing.T) {
 	}
 }
 
-// isSubresource keys solely on a "/" in the resource name — "pods/status", "deployments/scale" are
-// subresources kd must not list/watch as top-level objects; a bare name is a real resource.
 func TestIsSubresource(t *testing.T) {
 	cases := map[string]bool{
 		"pods":              false,

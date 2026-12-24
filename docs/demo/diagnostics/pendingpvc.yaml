@@ -1,4 +1,4 @@
-# Pending PVC — the PVC stays Pending ("storageclass not found" in Events) and the mounting pod pends with it.
+# Pending PVC ("storageclass not found" in Events): the pod that mounts it stays Pending too.
 apiVersion: v1
 kind: Namespace
 metadata:

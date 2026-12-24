@@ -1,4 +1,4 @@
-# One container of two failing — the sidecar's card is red while web stays visibly calm.
+# One of two containers fails: the sidecar's card is red, and the card of web is not.
 apiVersion: v1
 kind: Namespace
 metadata:

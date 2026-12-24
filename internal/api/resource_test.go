@@ -12,9 +12,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// resourceClasses authorizes access: a kind maps to its legacy class plus (for a non-core group) the
-// GVR group, and the enforcer allows if EITHER matches. Getting this wrong is a security issue —
-// either locking out a legitimately-granted operator or widening access. Pin the contract.
 func TestResourceClasses(t *testing.T) {
 	eq := func(got, want []string) bool {
 		if len(got) != len(want) {
@@ -31,10 +28,10 @@ func TestResourceClasses(t *testing.T) {
 		kind, group string
 		want        []string
 	}{
-		{"Pod", "", []string{"pods"}},                                     // core group adds NO group class
-		{"Node", "", []string{"nodes"}},                                   // (a "" group rule would mean "any")
-		{"Deployment", "apps", []string{"workloads", "apps"}},             // coarse class + group
-		{"Workflow", "argoproj.io", []string{"workloads", "argoproj.io"}}, // a CR: workloads fallback + its group
+		{"Pod", "", []string{"pods"}}, // the core group adds no class
+		{"Node", "", []string{"nodes"}},
+		{"Deployment", "apps", []string{"workloads", "apps"}},
+		{"Workflow", "argoproj.io", []string{"workloads", "argoproj.io"}},
 		{"Role", "rbac.authorization.k8s.io", []string{"rbac", "rbac.authorization.k8s.io"}},
 	}
 	for _, c := range cases {
@@ -49,7 +46,7 @@ func TestCoarseClass(t *testing.T) {
 		"Pod": "pods", "Node": "nodes", "Event": "events", "Namespace": "namespaces",
 		"Role": "rbac", "RoleBinding": "rbac", "ClusterRole": "rbac",
 		"ClusterRoleBinding": "rbac", "ServiceAccount": "rbac",
-		"Deployment": "workloads", "Secret": "workloads", "Workflow": "workloads", // default bucket
+		"Deployment": "workloads", "Secret": "workloads", "Workflow": "workloads",
 	}
 	for kind, want := range cases {
 		if got := coarseClass(kind); got != want {
@@ -103,8 +100,6 @@ func TestPresentableBlanksSecretValues(t *testing.T) {
 }
 
 func TestPresentableStampsGVK(t *testing.T) {
-	// Objects from the informer lister carry empty TypeMeta, so a served manifest would omit
-	// apiVersion/kind and not apply. presentable must recover and stamp the GVK back.
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web"}}
 	gvk := presentable(dep).GetObjectKind().GroupVersionKind()
 	if gvk.Kind != "Deployment" || gvk.GroupVersion().String() != "apps/v1" {

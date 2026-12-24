@@ -84,7 +84,7 @@ func TestStripForCacheStripsCRDSchemaButKeepsEssence(t *testing.T) {
 	if _, ok := v0["schema"]; ok {
 		t.Error("CRD version schema should be stripped")
 	}
-	// The essence crdSummary/removeResourcesForCRD rely on must survive.
+	// crdSummary reads these.
 	if v0["name"] != "v1" || v0["served"] != true {
 		t.Error("CRD version name/served must be preserved")
 	}

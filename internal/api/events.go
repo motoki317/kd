@@ -15,29 +15,24 @@ import (
 	"github.com/motoki317/kd/internal/kube/graph"
 )
 
-// eventStreamInterval is how often the event stream re-lists events from the apiserver. Events are
-// not cached (DefaultSkipKinds — too high-cardinality and short-lived to watch), so the stream
-// polls the live API server-side and pushes only when the list changes. This is the SAME List the
-// client used to issue every 8s; moving it server-side lets the drawer hold one quiet SSE
-// connection that's silent while nothing changes, instead of re-fetching the full list on a timer.
+// Events are too numerous to watch (see store.DefaultSkipKinds), so the stream polls the API server and
+// sends only changes.
 const eventStreamInterval = 8 * time.Second
 
 type eventEntry struct {
-	Type    string `json:"type"`             // Normal | Warning
-	Reason  string `json:"reason"`           // short CamelCase cause, e.g. BackOff, FailedScheduling
-	Message string `json:"message"`          // human-readable detail
-	Count   int32  `json:"count"`            // times this event has repeated
-	Last    string `json:"last"`             // RFC3339 last-seen, for relative display on the client
-	Source  string `json:"source,omitempty"` // "Kind/name" of involvedObject; lets the client show which descendant emitted this event when aggregating
+	Type    string `json:"type"` // Normal | Warning
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+	Count   int32  `json:"count"`
+	Last    string `json:"last"`             // RFC 3339
+	Source  string `json:"source,omitempty"` // "Kind/name" of the involved object
 }
 
 type eventsResponse struct {
 	Events []eventEntry `json:"events"`
 }
 
-// handleResourceEvents returns the Kubernetes events about a resource (kubectl-describe's Events
-// section): the answer to "why is this Pending/Degraded?". Authorized like the manifest — seeing a
-// resource is enough to see what happened to it.
+// Access to the resource is not enough: resourceEvents also drops events that the policy denies.
 func (a *API) handleResourceEvents(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
 	store, ok := a.resolveStore(w, r, "get")
@@ -63,10 +58,6 @@ func (a *API) handleResourceEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, eventsResponse{Events: events})
 }
 
-// handleResourceEventStream streams a resource's events over SSE: an `events` event carrying the full
-// list on connect, then again whenever the list changes. The server re-lists from the apiserver on
-// eventStreamInterval and diffs, so an idle resource's stream stays silent between heartbeats — the
-// drawer holds one connection instead of polling. See docs/ADR/20260527-realtime-transport-sse.md.
 func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
 	store, ok := a.resolveStore(w, r, "get")
@@ -85,16 +76,13 @@ func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Push the current list only when it differs from the last sent one. A resource absent from the
-	// graph (deleted mid-stream, or a connect-time race) pushes an empty list rather than erroring:
-	// the drawer's deleted-banner — driven by the graph stream — owns that UX, so the event feed just
-	// goes quiet.
+	// A deleted resource gets an empty list, not an error: the graph stream reports the deletion.
 	var sent []eventEntry
 	have := false
 	push := func() bool {
 		events, _, err := resourceEvents(r.Context(), store, ns, kind.String(), name)
 		if err != nil {
-			return true // transient apiserver error: keep the stream open and retry next tick
+			return true // probably transient; retry on the next tick
 		}
 		if events == nil {
 			events = []eventEntry{}
@@ -134,11 +122,8 @@ func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-// resourceEvents resolves the resource's UID and owned subtree from the cached graph snapshot and
-// returns the live events landing on that subtree, newest-first (kubectl-describe style). found is
-// false when the resource is absent from the graph; err is a non-nil apiserver List failure. Events
-// are NOT in the informer cache (DefaultSkipKinds), so they're listed live; the cluster sentinel
-// lists across all namespaces (a cluster-scoped resource's events have no fixed namespace).
+// resourceEvents lists every namespace for a cluster-scoped resource, whose events have no fixed
+// namespace. found is false when the resource is not in the graph.
 func resourceEvents(ctx context.Context, store *viewerStore, ns, kind, name string) (events []eventEntry, found bool, err error) {
 	snapshot := store.SnapshotNamespace(ns)
 	g := graph.Build(snapshot)
@@ -146,8 +131,7 @@ func resourceEvents(ctx context.Context, store *viewerStore, ns, kind, name stri
 	if rootID == "" {
 		return nil, false, nil
 	}
-	// Aggregate over the resource and everything it owns, so a controller surfaces the scheduling
-	// and image-pull events that actually land on its pods.
+	// The events that explain a controller's state, such as scheduling and image pulls, land on its pods.
 	uids := make(map[string]bool)
 	for _, id := range g.DescendantIDs(rootID) {
 		uids[id] = true
@@ -185,9 +169,7 @@ func addKubeletUIDs(uids map[string]bool, objs []runtime.Object) {
 	}
 }
 
-// eventsFor collects the events whose involvedObject is in the uid set (the resource and its
-// descendants), newest-first. The root also matches by kind+name as a fallback for events that
-// predate the current object (no UID match).
+// An event without a UID matches the root by kind and name.
 func eventsFor(objs []runtime.Object, uids map[string]bool, rootKind, rootName string) []eventEntry {
 	var out []eventEntry
 	for _, o := range objs {
@@ -210,11 +192,8 @@ func eventsFor(objs []runtime.Object, uids map[string]bool, rootKind, rootName s
 			Source:  io.Kind + "/" + io.Name,
 		})
 	}
-	// Newest first; Warnings break ties ahead of Normal so problems sit at the top. The remaining
-	// fields are tiebreakers only to make this a TOTAL order: two events sharing a last-seen second
-	// and type would otherwise compare equal, and pdqsort (slices.SortFunc is not stable) could swap
-	// them between List calls — the event stream's diff would read that swap as a change and push on an
-	// otherwise-idle connection, defeating the point of streaming.
+	// Warnings break ties. The other fields make the order total: an order that varies between two LISTs
+	// would look like a change to the event stream.
 	slices.SortFunc(out, func(a, b eventEntry) int {
 		return cmp.Or(
 			-cmp.Compare(a.Last, b.Last),
@@ -228,7 +207,7 @@ func eventsFor(objs []runtime.Object, uids map[string]bool, rootKind, rootName s
 	return out
 }
 
-// lastSeen prefers the modern EventTime/series time, falling back to the legacy LastTimestamp.
+// lastSeen falls back because clients of events.k8s.io/v1 leave the legacy LastTimestamp empty.
 func lastSeen(ev *corev1.Event) string {
 	if !ev.LastTimestamp.IsZero() {
 		return ev.LastTimestamp.UTC().Format(time.RFC3339)

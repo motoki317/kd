@@ -1,4 +1,4 @@
-# Terminally-failed Job — the headline says it gave up retrying; the Logs tab keeps the migration error (completed pods stay loggable).
+# Failed Job: the headline says that it stopped retrying, and the Logs tab still shows the migration error.
 apiVersion: v1
 kind: Namespace
 metadata:

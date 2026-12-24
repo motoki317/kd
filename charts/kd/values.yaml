@@ -1,13 +1,11 @@
 # Default values for kd.
-# This is a YAML-formatted file. Every key carries `# @schema` annotations consumed by the
-# helm-values-schema-json plugin (`helm schema`) to regenerate values.schema.json.
+# `# @schema` annotations are the source of values.schema.json (`just chart-schema`).
 
-# -- Number of kd replicas. kd is stateless (informer cache rebuilds on start), so it scales
-# horizontally, but a single replica is plenty for most clusters.
+# -- Number of kd replicas. One is enough for most clusters. More are safe, because kd keeps no shared state.
 replicaCount: 1 # @schema type:integer; minimum:1
 
 image:
-  # -- Container image repository for the kd server.
+  # -- Container image repository.
   repository: ghcr.io/motoki317/kd
   # -- Image pull policy.
   pullPolicy: IfNotPresent # @schema enum:[Always, IfNotPresent, Never]
@@ -22,52 +20,48 @@ nameOverride: "" # @schema type:string
 # -- Override the full generated resource name.
 fullnameOverride: "" # @schema type:string
 
-# kd server configuration. Each field maps to a CLI flag / KD_* env var on the binary.
+# kd server configuration. Each field except extraArgs maps to a KD_* environment variable.
 config:
   # -- HTTP listen address. The container port is derived from this.
   addr: ":9123"
-  # -- Request header carrying the authenticated username (set by the forward-auth proxy).
+  # -- Request header with the authenticated username, set by the forward-auth proxy.
   userHeader: "X-Forwarded-User"
-  # -- Optional request header carrying the user's groups. Empty disables group-based policy.
+  # -- Request header with the user's groups. Empty disables group assignments.
   groupsHeader: "" # @schema type:string
-  # -- Delimiter splitting the groups header value.
+  # -- Delimiter between groups in the groups header.
   groupsDelimiter: ","
-  # -- Comma-separated CIDRs allowed to assert the identity header. Empty trusts all sources —
-  # set this whenever kd is reachable without going through the proxy.
+  # -- Comma-separated CIDRs that may set the identity header. Empty trusts every source, so set this if kd
+  # is reachable without the proxy.
   trustedProxies: "" # @schema type:string
-  # -- How often kd polls the policy file for changes (hot reload, no restart).
+  # -- How often kd checks the policy file for changes. A change needs no restart.
   policyReloadInterval: "10s"
   # -- Informer resync period.
   resync: "10m"
-  # -- Comma-separated extra resource names to skip from eager informer startup, on top of the
-  # built-in exclusions (see the chart README).
+  # -- Comma-separated resource names (plural) that kd does not watch, in addition to the built-in exclusions
+  # (see the chart README).
   skipKinds: "" # @schema type:string
-  # -- Comma-separated resource names to force-include in eager startup, overriding both
-  # skipKinds and the built-in defaults. (Not useful for "events": the Events tab always
-  # queries the API live — short-lived, high-cardinality events are deliberately never cached.)
+  # -- Comma-separated resource names to watch even if skipKinds or the built-in exclusions list them. The
+  # Events tab does not need "events" here, because it always reads the API.
   eagerKinds: "" # @schema type:string
-  # -- Extra raw CLI arguments appended to the kd command.
+  # -- Extra command-line arguments for kd.
   extraArgs: [] # @schema type:array; item:string
 
-# Declarative kd authorization, rendered into a policy.yaml ConfigMap that is mounted into
-# the pod and hot-reloaded. Roles bundle allow/deny rules; users and groups are assigned
-# roles; a matching deny always beats an allow. Built-in roles: `viewer` (read everything)
-# and `admin` (every action). The full format lives in the chart README.
+# Authorization policy, mounted as policy.yaml. A matching deny always overrides an allow. Built-in roles:
+# `viewer` (read everything) and `admin` (every action). Format:
+# https://github.com/motoki317/kd/blob/main/docs/reference/policy.md
 policy:
-  # -- Mount the policy ConfigMap and point kd at it. When false, kd runs on the built-in
-  # default: every authenticated user is a viewer.
+  # -- Use this policy. If false, every authenticated user is a viewer.
   enabled: true # @schema type:boolean
-  # -- Roles every authenticated user automatically has. Set to [] to lock the cluster
-  # down, so only the users/groups assignments below grant access.
+  # -- Roles of every authenticated user. With [], only the users and groups below have access.
   defaultRoles: # @schema type:array; item:string
     - viewer
-  # -- Custom roles and their allow/deny rules (see the policy reference linked from the chart README).
+  # -- Custom roles with allow and deny rules.
   roles: {} # @schema type:object
-  # -- Role assignments by username from the identity header.
+  # -- Roles by username.
   users: {} # @schema type:object
-  # -- Role assignments by group from the groups header.
+  # -- Roles by group.
   groups: {} # @schema type:object
-  # -- Rules denied to every caller, including admins.
+  # -- Rules denied to everyone, including admins.
   deny: [] # @schema type:array; item:object
 
 serviceAccount:
@@ -79,12 +73,10 @@ serviceAccount:
   annotations: {} # @schema type:object
 
 rbac:
-  # -- Create the ClusterRole + ClusterRoleBinding granting kd its cluster read access.
+  # -- Create the ClusterRole and ClusterRoleBinding that give kd read access.
   create: true # @schema type:boolean
-  # -- ClusterRole rules. The default grants wildcard read so the dynamic-informer factory can
-  # discover every API resource (including CRDs installed at runtime) — the same model ArgoCD
-  # ships with. Replace with a narrow allowlist for least privilege (see the chart README); the
-  # trade-off is that new CRDs aren't visible until added here.
+  # -- ClusterRole rules. The default can read every resource, so that kd also finds custom resources installed
+  # later. For least privilege, list the resources instead (see the chart README); kd then shows only those.
   rules:
     - apiGroups:
         - "*"
@@ -104,21 +96,20 @@ rbac:
 service:
   # -- Service type.
   type: ClusterIP # @schema enum:[ClusterIP, NodePort, LoadBalancer]
-  # -- Service port (forwards to the container's HTTP port).
+  # -- Service port.
   port: 80 # @schema type:integer; minimum:1; maximum:65535
   # -- Annotations to add to the Service.
   annotations: {} # @schema type:object
 
-# Standard Kubernetes Ingress. Use this on most clusters; for a Traefik forward-auth edge use
-# ingressRoute below instead.
+# Standard Kubernetes Ingress. For Traefik with forward-auth, use ingressRoute instead.
 ingress:
   # -- Create a standard Kubernetes Ingress.
   enabled: false # @schema type:boolean
   # -- IngressClass name.
   className: "" # @schema type:string
-  # -- Annotations to add to the Ingress (e.g. cert-manager, auth middleware).
+  # -- Annotations to add to the Ingress, for example for cert-manager or an auth middleware.
   annotations: {} # @schema type:object
-  # -- Ingress hosts and their paths.
+  # -- Hosts and their paths.
   hosts:
     - host: kd.example.com
       paths:
@@ -127,31 +118,24 @@ ingress:
   # -- TLS configuration.
   tls: [] # @schema type:array; item:object
 
-# Traefik IngressRoute — mirrors the upstream forward-auth setup, where a middleware injects
-# X-Forwarded-User so kd never sees an unauthenticated request. Requires the Traefik CRDs.
+# Traefik IngressRoute. Requires the Traefik CRDs.
 ingressRoute:
-  # -- Create a Traefik IngressRoute (instead of a standard Ingress).
+  # -- Create a Traefik IngressRoute.
   enabled: false # @schema type:boolean
-  # -- Traefik entryPoints to bind. Defaults to the plaintext `web` entrypoint, matching the
-  # TLS-off default below; switch to `websecure` when you opt into TLS.
+  # -- Traefik entryPoints. Use `websecure` with TLS.
   entryPoints:
     - web
-  # -- Host matched by the route's Rule.
+  # -- Host that the route matches.
   host: kd.example.com
-  # -- Middlewares applied to the route (e.g. the forward-auth middleware that emits the
-  # identity header). Each item is {name, namespace}.
+  # -- Middlewares as {name, namespace}, such as the forward-auth middleware that sets the identity header.
   middlewares: [] # @schema type:array; item:object
-  # -- TLS block. Off by default (TLS is opt-in — most edges terminate TLS upstream). Set to an
-  # empty object `{}` to enable TLS with Traefik's default certificate/TLS store, or populate a
-  # Traefik TLS spec (e.g. `certResolver`); pair either with `entryPoints: [websecure]`.
+  # -- TLS block, off by default. `{}` uses Traefik's default certificate; other values are a Traefik TLS spec,
+  # such as `certResolver`. Set `entryPoints: [websecure]` too.
   tls: # @schema type:[object, null]
 
-# -- Compute resources for the kd container. Sized to kd's measured footprint after the
-# informer-cache trimming + GOGC tuning (~90Mi steady, ~120Mi under heavy concurrent load on a
-# medium cluster); the limit keeps ~2x headroom for larger clusters and viewer bursts. Memory
-# scales with object count — raise both for very large clusters. No CPU limit on purpose: kd is
-# latency-sensitive and a limit would throttle it and shrink GOMAXPROCS (which the GC tuning assumes
-# tracks the node's cores).
+# -- Compute resources. kd uses about 90Mi on a medium cluster and 120Mi under heavy load. Memory grows with
+# the number of objects, so raise both values for a very large cluster. There is no CPU limit, because
+# throttling would slow down responses.
 resources:
   requests:
     cpu: 50m # @schema type:[string, number]
@@ -159,11 +143,8 @@ resources:
   limits:
     memory: 256Mi # @schema type:[string, number]
 
-# -- Pod-level security context. kd runs as non-root with a runtime-default seccomp profile.
-# runAsUser/runAsGroup MUST be stated numerically: the distroless base image declares a
-# non-numeric `USER nonroot`, which the kubelet cannot resolve to a UID, so with
-# runAsNonRoot alone it rejects the pod ("image has non-numeric user (nonroot), cannot verify
-# user is non-root"). 65532 is the distroless `nonroot` uid/gid.
+# -- Pod-level security context. The image declares a non-numeric user, which the kubelet cannot verify as
+# non-root, so runAsUser and runAsGroup must be numbers. 65532 is `nonroot` in distroless images.
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65532 # @schema type:integer
@@ -171,8 +152,7 @@ podSecurityContext:
   seccompProfile:
     type: RuntimeDefault
 
-# -- Container-level security context. kd needs no write access to its root filesystem and
-# drops every capability.
+# -- Container-level security context.
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
@@ -180,7 +160,7 @@ securityContext:
     drop:
       - ALL
 
-# -- Readiness probe. Overrides are merged over the chart defaults.
+# -- Readiness probe.
 readinessProbe:
   httpGet:
     path: /healthz
@@ -194,7 +174,7 @@ livenessProbe:
     port: http # @schema type:[string, integer]
   initialDelaySeconds: 10
 
-# -- Extra environment variables for the kd container.
+# -- Extra environment variables.
 extraEnv: [] # @schema type:array; item:object
 
 # -- Annotations to add to the pod.

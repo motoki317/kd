@@ -1,6 +1,4 @@
-# App release: pushing a vX.Y.Z tag publishes a GitHub Release (binaries + changelog)
-# and a multi-arch image to ghcr.io/motoki317/kd. The Helm chart releases independently
-# (chart-vX.Y.Z → release-chart.yaml).
+# App releases only. release-chart.yaml releases the chart.
 name: Release kd
 
 on:
@@ -17,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # full history so the changelog spans since the previous tag
+          fetch-depth: 0 # the changelog needs the history since the previous tag
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod

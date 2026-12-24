@@ -36,7 +36,6 @@ func TestSPAHandler(t *testing.T) {
 	}
 }
 
-// recoverer turns a downstream panic into a 500 instead of crashing the process.
 func TestRecoverer(t *testing.T) {
 	h := recoverer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("boom")

@@ -12,8 +12,8 @@ import (
 	"github.com/motoki317/kd/internal/rbac"
 )
 
-// Server-side snapshots can include related objects from outside the requested scope.
-// Filter before graph traversal, health rollups and metrics joins, not after serialization.
+// viewerStore filters before graph traversal, health rollups and metrics joins, because a snapshot can
+// include related objects from outside the requested scope.
 type viewerStore struct {
 	Store
 	id     auth.Identity

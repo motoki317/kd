@@ -1,4 +1,4 @@
-# ImagePullBackOff — the waiting reason carries the pull error; the Events tab shows the Failed pulls.
+# ImagePullBackOff: the waiting reason has the pull error, and the Events tab shows the failed pulls.
 apiVersion: v1
 kind: Namespace
 metadata:

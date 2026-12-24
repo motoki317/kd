@@ -42,8 +42,8 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// openGraphStream serves the shop graph over a real metrics client that talks to metrics. next returns
-// the data of the next event with the given name; pods changes the namespace.
+// openGraphStream returns next, which reads the data of the next event with the given name, and pods,
+// which changes the namespace.
 func openGraphStream(t *testing.T, metrics http.HandlerFunc) (next func(event string) string, pods testPods) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -190,8 +190,7 @@ type singleContext struct {
 
 func (c singleContext) Get(context.Context, string) (Store, error) { return c.store, nil }
 
-// A viewer's live summary can move away from the last list and stay cached after the namespace recovers.
-// Only another list corrects it, so an unchanged list must still be sent after a cache change.
+// The client overlays a live summary on the list, and only a newer list clears it.
 func TestNamespacesStreamResendsUnchangedListAfterCacheChange(t *testing.T) {
 	p, err := rbac.Parse(nil)
 	if err != nil {
@@ -270,9 +269,6 @@ func TestSplitLogTimestamp(t *testing.T) {
 	}
 }
 
-// TestFollowLogStreamPicksUpNewPods guards the mid-rollout fix: a follow stream must attach to a
-// descendant pod created after the stream opened (a rollout's new ReplicaSet pods), not just the
-// pods present at connect time. It shortens logResolveInterval so the supervisor re-resolves fast.
 func TestFollowLogStreamPicksUpNewPods(t *testing.T) {
 	saved := logResolveInterval
 	logResolveInterval = 40 * time.Millisecond
@@ -337,13 +333,9 @@ func TestFollowLogStreamPicksUpNewPods(t *testing.T) {
 		switch ll.Pod {
 		case "web-a":
 			sawA = true
-			// Only after the stream is live and following web-a, roll out a second pod.
 			if !createdB {
 				createdB = true
-				// Create web-b on BOTH fakes: the dynamic client drives the store's
-				// informer (so the supervisor's re-resolve picks it up), the typed
-				// client drives Pod.GetLogs() (so the streamer can actually open a log
-				// stream once we attach).
+				// The dynamic fake feeds the informer, and the typed fake serves the logs.
 				webB := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web-b", UID: "pb", OwnerReferences: rsOwner}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 				if _, err := client.CoreV1().Pods("shop").Create(ctx, webB, metav1.CreateOptions{}); err != nil {
 					t.Fatalf("create web-b (typed): %v", err)
@@ -365,7 +357,7 @@ func TestFollowLogStreamPicksUpNewPods(t *testing.T) {
 			sawB = true
 		}
 		if sawA && sawB {
-			reqCancel() // got what we came for; stop the (never-ending) follow stream
+			reqCancel()
 			break
 		}
 	}
@@ -374,9 +366,6 @@ func TestFollowLogStreamPicksUpNewPods(t *testing.T) {
 	}
 }
 
-// stubLogStore satisfies the Store methods superviseLogStreams touches; objs() controls the
-// namespace snapshot per call, so tests can mutate the "cluster" deterministically without informer
-// plumbing or provide the separate cluster-wide source snapshot used by cluster-scope log resolution.
 type stubLogStore struct {
 	Store
 	objs                 func() []runtime.Object
@@ -463,10 +452,6 @@ func TestSuperviseLogStreamsSeparatesSameNamedPodsByNamespace(t *testing.T) {
 	}
 }
 
-// TestSuperviseLogStreamsReportsResourceGone guards the deleted-while-tailing fix: when the tailed
-// resource itself vanishes from the snapshot, the supervisor signals `gone` (once per transition) so
-// the viewer can render a terminal state instead of "waiting for log output…" forever. A zero-pod
-// gap with the resource still PRESENT stays silent — the mid-rollout tolerance.
 func TestSuperviseLogStreamsReportsResourceGone(t *testing.T) {
 	saved := logResolveInterval
 	logResolveInterval = 20 * time.Millisecond
@@ -495,7 +480,7 @@ func TestSuperviseLogStreamsReportsResourceGone(t *testing.T) {
 	lines := make(chan logLine, 64)
 	gone := make(chan struct{}, 1)
 	go superviseLogStreams(ctx, st, "shop", "Pod", "web-a", "", false, nil, func(string) bool { return true }, lines, gone)
-	go func() { // drain so streamers never block on the lines channel
+	go func() { // drain, so that streamers do not block
 		for {
 			select {
 			case <-ctx.Done():
@@ -520,20 +505,20 @@ func TestSuperviseLogStreamsReportsResourceGone(t *testing.T) {
 	}
 
 	expectGone(false, "resource present and streaming")
-	setSnapshot() // the pod is deleted while tailing
+	setSnapshot()
 	expectGone(true, "resource deleted from the snapshot")
 	expectGone(false, "gone fires once per transition, not every tick")
-	setSnapshot(pod) // a same-name re-create resumes streaming…
+	setSnapshot(pod)
 	expectGone(false, "resource back")
-	setSnapshot() // …and a second deletion is a new transition
+	setSnapshot()
 	expectGone(true, "second deletion")
 
-	// Zero pods with the resource still present is the mid-rollout gap — silent by design.
+	// A workload without pods is normal during a rollout.
 	cancel()
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	t.Cleanup(cancel2)
 	gone2 := make(chan struct{}, 1)
-	setSnapshot(dep) // Deployment exists, no pods yet
+	setSnapshot(dep)
 	go superviseLogStreams(ctx2, st, "shop", "Deployment.apps", "web", "", false, nil, func(string) bool { return true }, lines, gone2)
 	select {
 	case <-gone2:
@@ -555,12 +540,12 @@ func TestJoinUsageCoversOnlyTheSnapshot(t *testing.T) {
 		obj("Pod", "shop", "unmeasured", "unmeasured-uid"),
 		obj("Pod", "shop", "ghost", ""),
 		obj("Node", "", "worker-1", "node-uid"),
-		&corev1.Pod{}, // not unstructured: skipped, must not panic
+		&corev1.Pod{}, // not unstructured
 	}
 	sample := &graph.Usage{Items: map[string]graph.ResourceUsage{
 		usageKey("shop", "web"):   {CPUMilli: 1},
 		usageKey("shop", "ghost"): {CPUMilli: 2},
-		usageKey("team-b", "web"): {CPUMilli: 3}, // a namespace outside the viewer's snapshot
+		usageKey("team-b", "web"): {CPUMilli: 3}, // outside the viewer's snapshot
 		usageKey("", "worker-1"):  {CPUMilli: 4},
 	}}
 	resolved := joinUsage(sample, snapshot, usageKeyOf)
@@ -641,11 +626,7 @@ func TestAuthorizedLogSourcePodsCachesNamespacePermission(t *testing.T) {
 	}
 }
 
-// TestWriteHeartbeatEmitsDispatchablePing guards the sidebar-desync fix: the SSE keep-alive must be a
-// dispatchable `ping` EVENT, not a comment. EventSource never surfaces comment lines to JS, so a
-// comment keep-alive can't let the client tell a silently-stalled connection from a quiet one. The
-// event MUST carry a `data:` line — the SSE spec dispatches an event only when its data buffer is
-// non-empty, so a bare `event: ping` would be parsed and silently dropped.
+// EventSource ignores comments and events without data.
 func TestWriteHeartbeatEmitsDispatchablePing(t *testing.T) {
 	rec := httptest.NewRecorder()
 	if !writeHeartbeat(rec) {
@@ -655,8 +636,6 @@ func TestWriteHeartbeatEmitsDispatchablePing(t *testing.T) {
 	if !strings.Contains(got, "event: ping\n") {
 		t.Errorf("heartbeat missing `event: ping` line: %q", got)
 	}
-	// Dispatchability: a data line with a NON-EMPTY buffer. A `data: \n` (empty value) parses but does
-	// not dispatch, so pin the exact `{}` payload — a regression that empties the buffer must fail here.
 	if !strings.Contains(got, "\ndata: {}\n") {
 		t.Errorf("heartbeat lacks a non-empty `data:` line, so EventSource would not dispatch it: %q", got)
 	}

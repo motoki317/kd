@@ -57,19 +57,16 @@ func TestRESTConfigTargetsContextServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	// A named context resolves to its cluster's server.
 	if cfg, err := l.RESTConfig("ctx-a"); err != nil {
 		t.Errorf("RESTConfig(ctx-a): %v", err)
 	} else if cfg.Host != "https://a.example.com" {
 		t.Errorf("RESTConfig(ctx-a).Host = %q, want a.example.com", cfg.Host)
 	}
-	// Empty name uses the kubeconfig's current-context (ctx-b → cluster-b).
 	if cfg, err := l.RESTConfig(""); err != nil {
 		t.Errorf("RESTConfig(current): %v", err)
 	} else if cfg.Host != "https://b.example.com" {
 		t.Errorf("RESTConfig(current).Host = %q, want b.example.com (current-context)", cfg.Host)
 	}
-	// An unknown context is an error, not a silent fallback to current.
 	if _, err := l.RESTConfig("nonexistent"); err == nil {
 		t.Error("RESTConfig(nonexistent) should error")
 	}
@@ -82,9 +79,7 @@ func TestLoadMissingFileErrors(t *testing.T) {
 }
 
 func TestLoadContextlessConfigErrors(t *testing.T) {
-	// A fresh machine's missing default kubeconfig loads as an EMPTY config (client-go tolerates
-	// absent files), which used to surface much later as `registry: unknown context: ""` — Load
-	// must fail up front with the actionable setup message instead.
+	// client-go returns the same empty config when the default kubeconfig is missing.
 	path := filepath.Join(t.TempDir(), "config")
 	if err := os.WriteFile(path, []byte("apiVersion: v1\nkind: Config\n"), 0o600); err != nil {
 		t.Fatal(err)

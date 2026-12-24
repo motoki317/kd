@@ -30,8 +30,6 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 	changes, unsubscribe := store.Subscribe()
 	defer unsubscribe()
 
-	// Wait for the informers to settle before the first push, exactly like the REST handler, so the
-	// sidebar's first paint isn't a half-synced partial that flashes false Degraded.
 	waitForNamespaceSync(r.Context(), store)
 	waitForSettledCache(r.Context(), store)
 
@@ -50,11 +48,8 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 	defer refresh.Stop()
 	heartbeat := time.NewTicker(sseHeartbeatInterval)
 	defer heartbeat.Stop()
-	// dirty gates the recompute: the change signal is cluster-wide and fires on unrelated churn, so a
-	// refresh tick re-summarizes only when something actually changed since the last push (and never on
-	// a fully idle cluster). Bounds the full-cluster rollup to once per refresh interval.
-	// The list is sent even when it equals the last one: the client overlays a graph stream's live
-	// summary on it, and only a newer list ends that overlay after the namespace is closed.
+	// A rollup covers every namespace, so a tick without changes skips it. An unchanged list is still sent:
+	// the client overlays live summaries on the list, and only a newer list ends the overlay.
 	dirty := false
 	for {
 		select {
@@ -79,15 +74,9 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sseHeartbeatInterval is how often an idle SSE stream emits a `ping` event, so a proxy or browser
-// doesn't drop a connection that simply has no events to send — and so the client can tell a live
-// connection from a silently stalled one (see writeHeartbeat). Shared by every SSE handler
-// (namespaces, graph, events, log stream).
+// Proxies drop idle connections, and the client treats missing pings as a stalled stream.
 const sseHeartbeatInterval = 15 * time.Second
 
-// handleGraphStream streams the namespace graph: an initial `snapshot` event with the full
-// graph, then `patch` events as cache changes are coalesced. See
-// docs/ADR/20260527-realtime-transport-sse.md.
 func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 	ns := r.PathValue("ns")
 	id, ok := a.authorize(w, r, ns, "pods", "list")
@@ -111,12 +100,7 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 	canReadPodLogs := func(podNS string) bool {
 		return a.enforcer.Enforce(id.User, id.Groups, podNS, "logs", "get")
 	}
-	// Loggable makes graph payloads viewer-dependent. This is safe while each stream builds its own
-	// graph; any future build sharing must keep this authorization annotation per viewer.
-	// Stream the full graph: the client now projects relationship subsets and groups them itself
-	// (relationship filters + group-by replaced the server's per-view Filter), so there is no
-	// server-side view to pick. The same graph drives the namespace rollup — the sidebar's "is this
-	// ns healthy?" always sees every kind, so e.g. a Service with no endpoints can't look healthy.
+	// Loggable depends on the viewer's permissions, so streams must not share a graph.
 	build := func() (*graph.Graph, graph.Summary) {
 		display := store.SnapshotNamespace(ns)
 		sourceSnapshot := display
@@ -131,11 +115,7 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 	buildCapacity := func(usage *graph.Usage) capacityPayload {
 		snap := store.SnapshotNodesAndPods()
 		sourcePods := authorizedLogSourcePods(snap, canReadPodLogs)
-		// The capacity view shows LIVE utilization, so drop terminal (Succeeded/Failed) pods: a
-		// finished or errored pod holds no reservation and consumes nothing, yet would otherwise pad a
-		// node's request/usage bars. Filtering the snapshot itself keeps the node geometry and the
-		// usage feed consistent (both built from the same set). (The topology graph deliberately keeps
-		// Failed pods — they're actionable there; capacity is about what's running now.)
+		// Terminal pods hold no reservation and would inflate a node's usage bars.
 		snap = slices.DeleteFunc(snap, stoppedPod)
 		g := graph.BuildWithLogSources(snap, sourcePods)
 		return capacityPayload{Nodes: g.Nodes, Usage: joinUsage(usage, snap, uidOf)}
@@ -166,12 +146,10 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 
 	heartbeat := time.NewTicker(sseHeartbeatInterval)
 	defer heartbeat.Stop()
-	// The capacity view is refreshed on its own cadence: metrics-server samples ~every 15s, and a
-	// usage push is independent of graph-change debouncing.
+	// metrics-server samples about every 15 s.
 	usageTick := time.NewTicker(15 * time.Second)
 	defer usageTick.Stop()
-	// Fixed-window debounce: the first change after a quiet period arms the timer; further
-	// changes within the window are absorbed, bounding update latency to a.debounce.
+	// A fixed window: resetting it on each change could delay the update forever.
 	debounce := time.NewTimer(0)
 	if !debounce.Stop() {
 		<-debounce.C
@@ -258,8 +236,8 @@ func authorizedLogSourcePods(objs []runtime.Object, canRead func(string) bool) [
 // usageTimeout ends a hanging metrics call before the next one starts.
 const usageTimeout = 10 * time.Second
 
-// sampleUsage reads the whole cluster's live usage, keyed by usageKey because metrics-server
-// reports no UIDs. It returns nil when usage is unavailable.
+// sampleUsage keys usage by name because metrics-server reports no UIDs. It returns nil when usage is
+// unavailable.
 func sampleUsage(ctx context.Context, mc metricsversioned.Interface) *graph.Usage {
 	if mc == nil {
 		return nil
@@ -281,8 +259,8 @@ func usageKeyOf(u *unstructured.Unstructured) string { return usageKey(u.GetName
 
 func uidOf(u *unstructured.Unstructured) string { return string(u.GetUID()) }
 
-// joinUsage keys usage by UID, matching its present keys with keyOf. Only objects in the viewer's
-// snapshot get an entry, so usage never reveals an object that the viewer may not see.
+// joinUsage keys usage by UID and keeps only objects in snapshot, so that it never reveals an object the
+// viewer may not see.
 func joinUsage(usage *graph.Usage, snapshot []runtime.Object, keyOf func(*unstructured.Unstructured) string) *graph.Usage {
 	if usage == nil {
 		return nil
@@ -300,9 +278,6 @@ func joinUsage(usage *graph.Usage, snapshot []runtime.Object, keyOf func(*unstru
 	return &graph.Usage{Items: items}
 }
 
-// stoppedPod reports whether a pod has reached a terminal phase (Succeeded or Failed) and so no longer
-// reserves or consumes node resources — the capacity view drops these (see buildCapacity). Reads the
-// phase from the cached unstructured shape, or a typed Pod (tests). Non-pods are never "stopped".
 func stoppedPod(obj runtime.Object) bool {
 	switch o := obj.(type) {
 	case *unstructured.Unstructured:
@@ -318,9 +293,7 @@ func stoppedPod(obj runtime.Object) bool {
 	}
 }
 
-// capacityPayload is the SSE `capacity` event: the cluster-wide Node + Pod set the Nodes group-by
-// renders (every namespace's pods on each node) plus live usage keyed by UID. Sent in full each
-// time (no diff) — it's a small, node-and-pod-only graph refreshed on the ~15s metrics cadence.
+// capacityPayload covers the whole cluster, because a node hosts pods of every namespace.
 type capacityPayload struct {
 	Nodes []graph.Node `json:"nodes"`
 	Usage *graph.Usage `json:"usage,omitempty"`
@@ -336,12 +309,11 @@ func prepareSSE(w http.ResponseWriter) http.Flusher {
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("Connection", "keep-alive")
-	// Disable proxy buffering so events are delivered promptly through nginx/traefik.
+	// nginx would buffer the events otherwise.
 	h.Set("X-Accel-Buffering", "no")
 	return flusher
 }
 
-// writeSSE emits one event; it reports success so the caller can stop on a broken connection.
 func writeSSE(w http.ResponseWriter, event string, data any) bool {
 	payload, err := json.Marshal(data)
 	if err != nil {
@@ -351,8 +323,8 @@ func writeSSE(w http.ResponseWriter, event string, data any) bool {
 	return err == nil
 }
 
-// EventSource hides SSE comments from JavaScript. A ping with non-empty data both keeps
-// proxies connected and lets the dashboard distinguish idle streams from stalled ones.
+// EventSource hides comments and events without data from JavaScript, and the client needs the ping to
+// notice a stalled stream.
 func writeHeartbeat(w http.ResponseWriter) bool {
 	return writeSSE(w, "ping", struct{}{})
 }

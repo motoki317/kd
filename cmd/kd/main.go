@@ -1,8 +1,4 @@
-// Command kd is a web-served Kubernetes dashboard.
-//
-// It connects to a Kubernetes cluster via client-go informers, builds a relationship
-// graph of cluster resources, and serves an ArgoCD-style 2D topology UI over HTTP.
-// See docs/ADR/ for the design decisions behind this tool.
+// Command kd serves a live dashboard of Kubernetes resources and their relationships over HTTP.
 package main
 
 import (
@@ -13,7 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	_ "net/http/pprof" // registers /debug/pprof/* on http.DefaultServeMux; only served when --pprof-addr is set
+	_ "net/http/pprof" // served only by the --pprof-addr listener
 	"os"
 	"os/signal"
 	"runtime/debug"
@@ -43,16 +39,14 @@ func main() {
 }
 
 func run() error {
-	// The informer cache is long-lived: a smaller GC target saved about 12% peak RSS on a medium cluster.
-	// Respect GOGC when the operator has chosen a different CPU/memory trade-off.
+	// Most of the heap is the long-lived informer cache: a smaller GC target cut peak RSS by about 12%.
 	if _, ok := os.LookupEnv("GOGC"); !ok {
 		debug.SetGCPercent(50)
 	}
 
 	cfg, err := config.Load(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		// -h is a requested exit, not a failure — flag already printed the usage; an ERROR log
-		// here would make a new operator's first command look like a crash.
+		// flag has already printed the usage that -h asks for; an error log would look like a crash.
 		os.Exit(2)
 	}
 	if err != nil {
@@ -73,8 +67,7 @@ func run() error {
 	context.AfterFunc(ctx, stop) // a second signal ends the process without waiting for responses
 
 	if cfg.PprofAddr != "" {
-		// Separate listener bound to the default mux (where net/http/pprof registers in init),
-		// so the profiler is never reachable from the authenticated UI port.
+		// A separate listener keeps the profiler off the UI port.
 		go func() {
 			slog.Warn("pprof listener enabled", "addr", cfg.PprofAddr)
 			pprofSrv := &http.Server{Addr: cfg.PprofAddr, Handler: http.DefaultServeMux, ReadHeaderTimeout: 10 * time.Second}
@@ -121,13 +114,12 @@ func run() error {
 
 	srv := &http.Server{
 		Handler: handler,
-		// No WriteTimeout: SSE streams are long-lived. ReadHeaderTimeout guards slow-header DoS.
+		// WriteTimeout would cut off SSE streams. ReadHeaderTimeout limits slow-header attacks.
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	srv.RegisterOnShutdown(apiServer.CloseStreams)
 
-	// Bind before announcing so the banner's URLs are reachable the instant they're printed (and
-	// so a port conflict fails loudly here rather than after a misleading "ready").
+	// Bind first, so that the printed URLs work and a port conflict fails before the banner.
 	ln, err := net.Listen("tcp", cfg.ListenAddr(devUser))
 	if err != nil {
 		return err
@@ -171,11 +163,8 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
 	return nil
 }
 
-// newRegistry chooses between in-cluster mode (single hidden context) and kubeconfig mode
-// (UI-selectable contexts). In-cluster is preferred only when neither --kubeconfig nor
-// KUBECONFIG was given AND rest.InClusterConfig() succeeds — matching the prior single-client behavior. The
-// returned bool reports which branch was taken; callers use it to gate auto dev mode (off
-// in-cluster, candidate when local).
+// newRegistry prefers the in-cluster config unless --kubeconfig or KUBECONFIG is set.
+// The bool reports in-cluster mode.
 func newRegistry(kubeconfigPath string, storeOpts store.Options) (*registry.Registry, bool, error) {
 	if kubeconfigPath == "" && os.Getenv(clientcmd.RecommendedConfigPathEnvVar) == "" {
 		if cfg, err := rest.InClusterConfig(); err == nil {

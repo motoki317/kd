@@ -7,12 +7,11 @@ import (
 	"io/fs"
 )
 
-// webdist holds the built client, populated by `just build-web` before a tagged build.
+// `just build-web` fills this directory.
 //
 //go:embed all:webdist
 var webdist embed.FS
 
-// clientAssets returns the embedded client rooted at the webdist directory.
 func clientAssets() (fs.FS, bool) {
 	sub, err := fs.Sub(webdist, "webdist")
 	if err != nil {

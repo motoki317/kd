@@ -1,5 +1,5 @@
-# Near-OOM, not yet killed — memory ≥90% of the container's OWN limit: its card alarms in words and its
-# Lim bar reads ~91% while the idle sidecar stays calm. Needs metrics; readings lag ~30–60s after start.
+# Memory at 90% or more of the container's limit, not killed yet: the card warns, its Lim bar shows ~91%, and
+# the idle sidecar shows no warning. Needs metrics, which lag ~30–60 s after the start.
 apiVersion: v1
 kind: Namespace
 metadata:

@@ -1,9 +1,4 @@
-// Package registry maps kubeconfig context names to live informer caches. The first request
-// for a context builds its client + cache and starts informers; subsequent callers share the
-// same cache. Single-flight protects concurrent first-callers from double-building.
-//
-// In in-cluster mode the registry holds exactly one cache under the sentinel name
-// "in-cluster"; the multi-context UI is gated off by the API's /contexts response.
+// Package registry builds one informer cache per kubeconfig context, on the first request for it.
 package registry
 
 import (
@@ -23,41 +18,34 @@ import (
 	"github.com/motoki317/kd/internal/kube/store"
 )
 
-// ErrUnknownContext is returned by Get when the caller names a context the registry does
-// not know. API handlers use errors.Is to map this to a 404.
 var ErrUnknownContext = errors.New("registry: unknown context")
 
-// InClusterContext is the sentinel context name used when kd runs against in-cluster config —
-// there is no real kubeconfig context, but the API path still needs a name to route on.
+// InClusterContext stands in for a context name, which the API paths need.
 const InClusterContext = "in-cluster"
 
 // Status describes a context's cache lifecycle as seen by callers.
 type Status string
 
 const (
-	StatusPending Status = "pending" // never accessed; no build attempted yet
-	StatusSyncing Status = "syncing" // cache build in progress
-	StatusReady   Status = "ready"   // watches started; snapshots can still be partial
-	StatusError   Status = "error"   // cache build failed; ContextInfo.Error carries the cause
+	StatusPending Status = "pending" // not requested yet
+	StatusSyncing Status = "syncing"
+	StatusReady   Status = "ready" // watches started; snapshots can still be partial
+	StatusError   Status = "error"
 )
 
-// ContextInfo is a per-context status snapshot for the API surface.
 type ContextInfo struct {
 	Name   string
 	Status Status
 	Error  string
 }
 
-// Clients bundles the typed + dynamic Kubernetes clients a Cache needs. The typed client
-// drives discovery and log streaming; the dynamic client backs every cached read. Metrics is
-// the metrics-server client for the live usage feed and may be nil (metrics-server absent).
+// Clients holds what a Cache needs. Metrics may be nil.
 type Clients struct {
 	Typed   kubernetes.Interface
 	Dynamic dynamic.Interface
 	Metrics metricsversioned.Interface
 }
 
-// ClientsForConfig constructs the clients shared by both registry modes.
 func ClientsForConfig(cfg *rest.Config) (Clients, error) {
 	cfg = rest.CopyConfig(cfg)
 	// Every kind lists at startup, which client-go's default of 5 requests per second queues for
@@ -71,21 +59,18 @@ func ClientsForConfig(cfg *rest.Config) (Clients, error) {
 	if err != nil {
 		return Clients{}, err
 	}
-	// Tolerate a missing metrics client: metrics-server may not be installed. A nil
-	// Metrics degrades the usage feed to a no-op rather than failing cache construction.
+	// Only the usage feed needs metrics, so kd runs without this client.
 	metricsClient, _ := metricsversioned.NewForConfig(cfg)
 	return Clients{Typed: typed, Dynamic: dyn, Metrics: metricsClient}, nil
 }
 
-// Registry resolves a context name to its *store.Cache, lazily.
 type Registry struct {
 	mode      mode
 	current   string
 	build     func(name string) (Clients, error)
 	storeOpts store.Options
 
-	// listed contexts (kubeconfig only; "in-cluster" mode keeps this empty so the API can
-	// report enabled=false and the UI hides the switcher).
+	// Empty in in-cluster mode.
 	contexts []string
 
 	mu      sync.Mutex
@@ -103,14 +88,12 @@ const buildRetryDelay = time.Second
 
 type entry struct {
 	retryAfter time.Time
-	ready      chan struct{} // closed when the build finishes (success or error)
+	ready      chan struct{} // closed when the build ends, also on failure
 	cache      *store.Cache
 	err        error
-	status     Status // updated under registry.mu
+	status     Status // guarded by Registry.mu
 }
 
-// NewInCluster returns a single-context registry over the given in-cluster clients. The
-// reported default context name is InClusterContext.
 func NewInCluster(clients Clients, storeOpts store.Options) *Registry {
 	return &Registry{
 		mode:      modeInCluster,
@@ -121,9 +104,6 @@ func NewInCluster(clients Clients, storeOpts store.Options) *Registry {
 	}
 }
 
-// NewKubeconfig returns a registry that lazily builds one cache per declared kubeconfig
-// context. The default context is the kubeconfig's current-context. Each context's typed +
-// dynamic clients are built from its rest.Config on first access.
 func NewKubeconfig(loader *kubeconfig.Loader, storeOpts store.Options) *Registry {
 	return NewWithBuilder(loader.Current(), loader.Contexts(), storeOpts, func(name string) (Clients, error) {
 		cfg, err := loader.RESTConfig(name)
@@ -134,8 +114,7 @@ func NewKubeconfig(loader *kubeconfig.Loader, storeOpts store.Options) *Registry
 	})
 }
 
-// NewWithBuilder is the lower-level constructor behind NewKubeconfig. Tests use it to inject
-// a fake clients builder; production callers should prefer NewKubeconfig / NewInCluster.
+// NewWithBuilder lets tests supply fake clients.
 func NewWithBuilder(current string, contexts []string, storeOpts store.Options, build func(name string) (Clients, error)) *Registry {
 	return &Registry{
 		mode:      modeKubeconfig,
@@ -147,15 +126,11 @@ func NewWithBuilder(current string, contexts []string, storeOpts store.Options, 
 	}
 }
 
-// Enabled reports whether the multi-context UI should be shown. False when running against
-// in-cluster config (only one context exists), true otherwise.
+// Enabled reports whether there are contexts to switch between.
 func (r *Registry) Enabled() bool { return r.mode == modeKubeconfig }
 
-// Default returns the default context name (kubeconfig's current-context, or InClusterContext).
 func (r *Registry) Default() string { return r.current }
 
-// List returns every context the registry knows about, with its current status. Pending
-// entries (never accessed) appear with Status=StatusPending.
 func (r *Registry) List() []ContextInfo {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -174,8 +149,7 @@ func (r *Registry) List() []ContextInfo {
 	return out
 }
 
-// knownNamesLocked returns the union of declared contexts and any accessed sentinel names.
-// (In-cluster mode declares no contexts up front but lazily registers "in-cluster" on first Get.)
+// In-cluster mode lists its context only after the first Get.
 func (r *Registry) knownNamesLocked() []string {
 	if r.mode == modeKubeconfig {
 		return r.contexts
@@ -187,9 +161,8 @@ func (r *Registry) knownNamesLocked() []string {
 	return out
 }
 
-// Get returns the cache once its watches have started. Callers share a build attempt;
-// after a failure, Get can start another attempt once the cooldown expires.
-// Empty name resolves to the default context.
+// Get returns once the watches have started. Callers share a build, and a failed build is retried after
+// buildRetryDelay. An empty name means the default context.
 func (r *Registry) Get(ctx context.Context, name string) (*store.Cache, error) {
 	if name == "" {
 		name = r.current
@@ -206,7 +179,7 @@ func (r *Registry) Get(ctx context.Context, name string) (*store.Cache, error) {
 	}
 }
 
-// Prewarm also waits for the initial sync so startup can report the default context separately.
+// Prewarm waits for the initial sync, unlike Get.
 func (r *Registry) Prewarm(ctx context.Context, name string) error {
 	c, err := r.Get(ctx, name)
 	if err != nil {
@@ -256,11 +229,8 @@ func (r *Registry) runBuild(name string, e *entry) {
 		r.failBuild(e, err)
 		return
 	}
-	// nil disc → store.New defaults to discovery.FromClient(clients.Typed.Discovery()), so the
-	// default wiring lives in exactly one place.
 	c := store.New(clients.Typed, clients.Dynamic, clients.Metrics, r.storeOpts)
-	// Cache lifetime is tied to the process — once started, informers run until the kd
-	// process exits. A dedicated context keeps Start() independent of any single HTTP request.
+	// The cache outlives the request that builds it.
 	startCtx := context.Background()
 	if err := c.Start(startCtx); err != nil {
 		if lazy {

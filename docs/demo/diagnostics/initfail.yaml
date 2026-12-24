@@ -1,4 +1,4 @@
-# Init:CrashLoopBackOff — the init container's card carries the failure; the app container never starts.
+# Init:CrashLoopBackOff: the init container's card shows the failure, and the app container never starts.
 apiVersion: v1
 kind: Namespace
 metadata:

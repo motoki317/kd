@@ -8,9 +8,7 @@ import (
 	"time"
 )
 
-// LoadFile reads and parses a policy.yaml from path. An empty path yields the built-in
-// default policy — every authenticated user is a viewer — so no file is required for the
-// common read-everything case.
+// LoadFile returns the built-in default policy when path is empty.
 func LoadFile(path string) (*Policy, error) {
 	if path == "" {
 		return Parse(nil)
@@ -22,18 +20,13 @@ func LoadFile(path string) (*Policy, error) {
 	return Parse(data)
 }
 
-// fileReloader reparses a policy file and swaps it into an Enforcer when its content changes.
 type fileReloader struct {
 	path     string
 	enforcer *Enforcer
-	lastSum  [sha256.Size]byte // content of the last attempt, valid or malformed
+	lastSum  [sha256.Size]byte // of the last attempt, even a malformed one
 }
 
-// reloadIfChanged reloads the policy iff the file content differs from the last content seen. It
-// reports whether a successful reload happened. lastSum advances on every attempt — including a
-// failed parse — so an unchanged malformed file is parsed (and its error surfaced) exactly once
-// rather than on every poll; only a genuine content change re-triggers a parse. A parse error
-// leaves the current policy in place.
+// lastSum advances even when parsing fails, so that a malformed file is reported once, not on every poll.
 func (fr *fileReloader) reloadIfChanged() (bool, error) {
 	data, err := os.ReadFile(fr.path)
 	if err != nil {
@@ -52,9 +45,7 @@ func (fr *fileReloader) reloadIfChanged() (bool, error) {
 	return true, nil
 }
 
-// WatchFile polls path every interval and hot-reloads the enforcer's policy when the file
-// content changes. onReload, if non-nil, is called after each reload attempt that changed the
-// file or failed, so the caller can log it. It runs until ctx is cancelled.
+// WatchFile calls onReload, unless nil, after each reload and each failure.
 func WatchFile(ctx context.Context, e *Enforcer, path string, interval time.Duration, onReload func(error)) {
 	fr := &fileReloader{path: path, enforcer: e, lastSum: e.current().sum}
 	ticker := time.NewTicker(interval)

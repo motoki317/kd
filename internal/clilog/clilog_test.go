@@ -51,7 +51,7 @@ func TestParseFormat(t *testing.T) {
 }
 
 func TestResolveURLs(t *testing.T) {
-	// Documentation-range IPs (RFC 5737) stand in for real LAN addresses.
+	// Documentation addresses (RFC 5737).
 	lan := []string{"192.0.2.5", "198.51.100.10"}
 	tests := []struct {
 		addr        string
@@ -101,7 +101,6 @@ func TestReadyBannerPretty(t *testing.T) {
 }
 
 func TestReadyNonPrettyLogsStructured(t *testing.T) {
-	// Non-pretty Ready must not draw box-art; it logs a single record instead.
 	var buf bytes.Buffer
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	c := &Console{w: &bytes.Buffer{}, pretty: false}

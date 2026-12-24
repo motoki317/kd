@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// readBody decodes a response body, transparently gunzipping when Content-Encoding says so.
 func readBody(t *testing.T, resp *http.Response) string {
 	t.Helper()
 	var r io.Reader = resp.Body
@@ -28,7 +27,6 @@ func readBody(t *testing.T, resp *http.Response) string {
 }
 
 func TestGzipMiddleware(t *testing.T) {
-	// A reasonably compressible JSON body, large enough that gzip is a clear win.
 	jsonBody := `{"items":[` + strings.Repeat(`{"name":"pod","ns":"team-a"},`, 200) + `{}]}`
 
 	cases := []struct {
@@ -37,7 +35,7 @@ func TestGzipMiddleware(t *testing.T) {
 		contentType    string
 		status         int
 		body           string
-		wantEncoding   string // "gzip" or ""
+		wantEncoding   string
 	}{
 		{"compressible json gets gzipped", "gzip, deflate, br", "application/json", 200, jsonBody, "gzip"},
 		{"no accept-encoding stays raw", "", "application/json", 200, jsonBody, ""},
@@ -74,7 +72,6 @@ func TestGzipMiddleware(t *testing.T) {
 					t.Errorf("gzipped body (%d) not smaller than raw (%d)", n, len(tc.body))
 				}
 			}
-			// Round-trips to the original bytes regardless of encoding.
 			if got := readBody(t, resp); got != tc.body {
 				t.Errorf("decoded body mismatch: got %d bytes, want %d", len(got), len(tc.body))
 			}
@@ -82,8 +79,6 @@ func TestGzipMiddleware(t *testing.T) {
 	}
 }
 
-// TestGzipFlusher verifies the wrapper stays an http.Flusher (the SSE handler type-asserts it) and
-// that flushing mid-stream produces decodable bytes — i.e. gzip.Flush is plumbed through.
 func TestGzipFlusher(t *testing.T) {
 	h := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -111,17 +106,12 @@ func TestGzipFlusher(t *testing.T) {
 	}
 }
 
-// TestGzipFlushBeforeWrite covers the SSE-log regression: the log-stream handler flushes to commit
-// the response head BEFORE its first body write (so the client gets 200 + headers even with no pods
-// yet). If that early flush commits the head without negotiating gzip, the first real write then sets
-// up the gzip writer and emits compressed bytes under a plain text/event-stream header — a body the
-// browser can't decode, so the Logs tab silently never received an event. The flush must settle the
-// header (Content-Encoding: gzip) so the body encoding and the header always agree.
+// The log handler flushes before its first line.
 func TestGzipFlushBeforeWrite(t *testing.T) {
 	h := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		f := w.(http.Flusher)
-		f.Flush() // commit head before any body write — the log handler's pattern
+		f.Flush()
 		_, _ = io.WriteString(w, "event: log\ndata: hello\n\n")
 		f.Flush()
 	}))
@@ -133,7 +123,6 @@ func TestGzipFlushBeforeWrite(t *testing.T) {
 	if resp.Header.Get("Content-Encoding") != "gzip" {
 		t.Fatalf("flush-before-write did not negotiate gzip: Content-Encoding=%q", resp.Header.Get("Content-Encoding"))
 	}
-	// readBody gunzips per the header; if the header lied about the encoding this would yield garbage.
 	if body := readBody(t, resp); !strings.Contains(body, "event: log") {
 		t.Errorf("decoded stream missing event (header/body encoding mismatch?): %q", body)
 	}

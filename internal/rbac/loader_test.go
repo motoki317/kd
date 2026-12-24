@@ -43,7 +43,6 @@ func TestLoadFile(t *testing.T) {
 	})
 }
 
-// userPodsGetYAML grants exactly pods/get in the default namespace to one user, under lockdown.
 func userPodsGetYAML(user string) string {
 	return `
 defaultRoles: []
@@ -64,10 +63,9 @@ func TestReloadIfChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	e := mustEnforcer(t, "defaultRoles: []") // start locked down
+	e := mustEnforcer(t, "defaultRoles: []")
 	fr := &fileReloader{path: path, enforcer: e}
 
-	// First reload picks up the initial file content.
 	changed, err := fr.reloadIfChanged()
 	if err != nil {
 		t.Fatalf("reload: %v", err)
@@ -79,12 +77,10 @@ func TestReloadIfChanged(t *testing.T) {
 		t.Error("expected alice allowed after first reload")
 	}
 
-	// No change → no reload.
 	if changed, _ := fr.reloadIfChanged(); changed {
 		t.Error("expected no change on unmodified file")
 	}
 
-	// Rewriting the file with new content triggers a reload.
 	if err := os.WriteFile(path, []byte(userPodsGetYAML("bob")), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -115,8 +111,6 @@ func TestReloadSkipsUnchangedMalformedFile(t *testing.T) {
 		t.Fatalf("first reload: changed=%v err=%v", changed, err)
 	}
 
-	// Corrupt the file. The first poll after the change parses it, fails, and reports the error
-	// once; the last-good policy stays active (Replace is not called on error).
 	if err := os.WriteFile(path, []byte("users:\n  alice: [no-such-role]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -131,13 +125,11 @@ func TestReloadSkipsUnchangedMalformedFile(t *testing.T) {
 		t.Error("the last-good policy should remain active after a parse error")
 	}
 
-	// The fixed bug: a later poll of the SAME malformed content must be treated as unchanged, not
-	// re-parsed and re-errored every interval (which previously spammed the logs every poll).
+	// Repeating the error on every poll would flood the log.
 	if changed, err := fr.reloadIfChanged(); changed || err != nil {
 		t.Errorf("unchanged malformed file should be skipped, got changed=%v err=%v", changed, err)
 	}
 
-	// Fixing the file (new valid content) must re-trigger a successful reload.
 	if err := os.WriteFile(path, []byte(userPodsGetYAML("bob")), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -150,15 +142,12 @@ func TestReloadSkipsUnchangedMalformedFile(t *testing.T) {
 	}
 }
 
-// WatchFile is the ticker loop around reloadIfChanged: it must apply the file on its first tick,
-// re-apply on a later edit (so an operator's policy change takes effect without a restart), and stop
-// cleanly when the context is cancelled. Timing is generous (a 5ms ticker, 2s waits) to stay robust.
 func TestWatchFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "policy.yaml")
 	if err := os.WriteFile(path, []byte(aliceAdminYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e := mustEnforcer(t, "defaultRoles: []") // start locked down
+	e := mustEnforcer(t, "defaultRoles: []")
 	ctx, cancel := context.WithCancel(context.Background())
 
 	reloads := make(chan error, 4)
@@ -180,13 +169,11 @@ func TestWatchFile(t *testing.T) {
 		}
 	}
 
-	// First tick applies the initial file → alice is admin.
 	waitReload("initial load")
 	if !e.Enforce("alice", nil, "any", "secrets", "delete") {
 		t.Error("expected alice admin after the watcher loaded the file")
 	}
 
-	// An edit is picked up on a later tick → alice's grant is replaced by bob's.
 	if err := os.WriteFile(path, []byte("users:\n  bob: [admin]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +182,6 @@ func TestWatchFile(t *testing.T) {
 		t.Error("expected alice's admin revoked after the policy file changed")
 	}
 
-	// Cancelling the context returns the loop promptly.
 	cancel()
 	select {
 	case <-done:
@@ -204,8 +190,7 @@ func TestWatchFile(t *testing.T) {
 	}
 }
 
-// Replacing a policy cancels every open stream, so a file that still holds the loaded policy must
-// not count as a change.
+// Replacing a policy cancels every open stream.
 func TestWatchFileKeepsUnchangedPolicy(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "policy.yaml")
 	if err := os.WriteFile(path, []byte(aliceAdminYAML), 0o600); err != nil {

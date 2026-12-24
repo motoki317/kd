@@ -10,7 +10,6 @@ import (
 )
 
 func TestLoadDefaults(t *testing.T) {
-	// No args, no env: the built-in defaults the deployment relies on.
 	c, err := Load(nil)
 	if err != nil {
 		t.Fatalf("Load(nil) error: %v", err)
@@ -24,15 +23,13 @@ func TestLoadDefaults(t *testing.T) {
 }
 
 func TestLoadHelpReturnsErrHelp(t *testing.T) {
-	// main distinguishes "-h was requested" (clean exit, no ERROR log) from a real config
-	// failure by this sentinel — ContinueOnError must keep surfacing it unwrapped-or-wrapped.
+	// main exits without an error log on this sentinel.
 	if _, err := Load([]string{"-h"}); !errors.Is(err, flag.ErrHelp) {
 		t.Errorf("Load(-h) error = %v, want flag.ErrHelp", err)
 	}
 }
 
 func TestLoadFlagsOverrideEnv(t *testing.T) {
-	// Env sets a default; an explicit flag must win over it.
 	t.Setenv("KD_ADDR", ":7000")
 	t.Setenv("KD_POLICY", "/etc/kd/policy.yaml")
 	c, err := Load([]string{"-addr", ":8080", "-dev-user", "alice", "-skip-kinds", "leases, jobs", "-eager-kinds", "pods"})
@@ -64,7 +61,7 @@ func TestLoadParsesTrustedProxies(t *testing.T) {
 	if len(c.TrustedProxies) != 2 {
 		t.Errorf("trusted proxies = %v, want 2 prefixes", c.TrustedProxies)
 	}
-	// An invalid CIDR is a hard error — kd must not silently start trusting nothing/everything.
+	// kd must not start with an unintended trust list.
 	if _, err := Load([]string{"-trusted-proxies", "not-a-cidr"}); err == nil {
 		t.Error("Load with an invalid trusted-proxies CIDR should error")
 	}
@@ -73,10 +70,10 @@ func TestLoadParsesTrustedProxies(t *testing.T) {
 func TestSplitCSV(t *testing.T) {
 	cases := map[string][]string{
 		"a,b,c":        {"a", "b", "c"},
-		" a , b ,c ":   {"a", "b", "c"}, // trims surrounding space
-		"a,,b":         {"a", "b"},      // drops empty entries
-		",":            nil,             // only separators → nothing
-		"   ":          nil,             // blank → nothing
+		" a , b ,c ":   {"a", "b", "c"},
+		"a,,b":         {"a", "b"},
+		",":            nil,
+		"   ":          nil,
 		"":             nil,
 		"single":       {"single"},
 		"alice, bob ,": {"alice", "bob"},
@@ -109,7 +106,6 @@ func TestParsePrefixes(t *testing.T) {
 		t.Errorf("parsePrefixes(blank) = (%v, %v), want (nil, nil)", got, err)
 	}
 
-	// A non-CIDR value is a configuration error the operator must see, not a silent drop.
 	if _, err := parsePrefixes("10.0.0.0/8,not-a-cidr"); err == nil {
 		t.Error("parsePrefixes(invalid CIDR) should error, not skip")
 	}
@@ -124,7 +120,7 @@ func TestEnvOr(t *testing.T) {
 	if got := envOr(key, "fallback"); got != "explicit" {
 		t.Errorf("envOr(set) = %q, want explicit", got)
 	}
-	// An explicitly-empty env var wins over the fallback (LookupEnv distinguishes set-empty from unset).
+	// LookupEnv tells set-but-empty from unset.
 	t.Setenv(key, "")
 	if got := envOr(key, "fallback"); got != "" {
 		t.Errorf("envOr(set-empty) = %q, want \"\" (set-empty overrides fallback)", got)

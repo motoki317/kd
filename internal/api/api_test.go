@@ -32,16 +32,12 @@ import (
 	"github.com/motoki317/kd/internal/rbac"
 )
 
-// ctxPath is the context segment used in every test URL below — newServer always builds an
-// in-cluster registry, which serves a single cache under this sentinel name.
 const ctxPath = "/api/v1/contexts/" + registry.InClusterContext
 
 func meta(ns, name, uid string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Namespace: ns, Name: name, UID: types.UID(uid)}
 }
 
-// fixtureResources is the closed GVR set the api tests inject through a static discoverer,
-// covering every kind referenced by fixtureObjs and the events/logs endpoints.
 var fixtureResources = []discovery.Resource{
 	{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}, Kind: "Namespace", Namespaced: false},
 	{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}, Kind: "Node", Namespaced: false},
@@ -54,19 +50,13 @@ var fixtureResources = []discovery.Resource{
 	{GVR: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, Kind: "ReplicaSet", Namespaced: true},
 }
 
-// newServer builds an in-cluster registry over a fake typed clientset (for log streaming)
-// and a fake dynamic clientset (for cached reads), then prewarms it and wires the API. The
-// static discoverer is required because the fake typed clientset's discovery returns nil
-// for ServerPreferredResources — we have to inject the GVR set explicitly. policy is a
-// policy.yaml document; empty means the built-in default (every user is a viewer).
+// newServer injects a static discoverer because the fake clientset discovers nothing. An empty policy
+// means the built-in default.
 func newServer(t *testing.T, policy string, objs ...runtime.Object) *httptest.Server {
 	t.Helper()
 	typed := fake.NewSimpleClientset(objs...)
 	dyn := dynamicfake.NewSimpleDynamicClient(scheme.Scheme, objs...)
-	// Events are deliberately NOT eager-loaded (DefaultSkipKinds); the events handler queries them
-	// live from the API server, so the events-tab test reads them straight from the typed fake — no
-	// EagerKinds workaround needed (its absence here is what proves the live-query path works in
-	// production, where events are skipped). Discoverer overrides the fake clientset's empty discovery.
+	// Keep events out of the cache here: production skips them too, and the events tests prove the live read.
 	opts := store.Options{
 		Discoverer: discovery.Static(fixtureResources),
 	}
@@ -156,7 +146,6 @@ var fixtureObjs = []runtime.Object{
 }
 
 func TestListNamespacesRBAC(t *testing.T) {
-	// dev is denied secret-ns; admin sees everything.
 	srv := newServer(t, `
 roles:
   no-secret-ns:
@@ -213,8 +202,7 @@ func TestGetGraph(t *testing.T) {
 	}
 }
 
-// An open tab reconnects right after a restart, while the first LISTs are still running. A partial
-// snapshot would replace its graph and drop the selection.
+// An open tab reconnects during startup; a partial snapshot would replace its graph and drop the selection.
 func TestGraphStreamWaitsForInitialSync(t *testing.T) {
 	dyn := dynamicfake.NewSimpleDynamicClient(scheme.Scheme, fixtureObjs...)
 	dyn.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
@@ -261,7 +249,7 @@ func TestResourceDetailRedactsSecret(t *testing.T) {
 	if strings.Contains(string(body), "hunter2") {
 		t.Errorf("secret value leaked in detail response:\n%s", body)
 	}
-	// Encoded form of "hunter2" must not leak either.
+	// "hunter2" in base64.
 	if strings.Contains(string(body), "aHVudGVyMg") {
 		t.Errorf("base64 secret value leaked:\n%s", body)
 	}
@@ -275,8 +263,6 @@ func TestUnauthenticatedRejected(t *testing.T) {
 	}
 }
 
-// TestResourceEventsHandler exercises the events endpoint through HTTP, including the controller-subtree
-// aggregation: a Deployment's events include its pod's event.
 func TestResourceEventsHandler(t *testing.T) {
 	objs := []runtime.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
@@ -321,9 +307,6 @@ func TestResourceEventsHandler(t *testing.T) {
 	}
 }
 
-// TestEventStreamSendsEvents verifies the SSE events feed sends an initial `events` frame carrying
-// the subtree-aggregated list (the Deployment's stream includes its pod's FailedScheduling), so the
-// drawer holds one connection instead of polling the REST endpoint.
 func TestEventStreamSendsEvents(t *testing.T) {
 	objs := []runtime.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
@@ -378,8 +361,6 @@ func TestEventStreamSendsEvents(t *testing.T) {
 	}
 }
 
-// TestNamespacesStreamSendsSnapshot verifies the namespaces SSE feed sends an initial `namespaces`
-// frame with the RBAC-filtered list, so the sidebar holds one connection instead of polling /namespaces.
 func TestNamespacesStreamSendsSnapshot(t *testing.T) {
 	srv := newServer(t, "", fixtureObjs...)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -436,9 +417,6 @@ func TestGraphStreamSendsSnapshot(t *testing.T) {
 		if strings.HasPrefix(sc.Text(), "event: snapshot") {
 			sawSnapshot = true
 		}
-		// The summary event lets the sidebar override the streamed /namespaces health from the
-		// UNFILTERED graph — so the sidebar can't disagree with /namespaces just because the
-		// current view filtered out a degraded resource.
 		if strings.HasPrefix(sc.Text(), "event: summary") {
 			sawSummary = true
 		}
@@ -630,10 +608,7 @@ func TestLogStream(t *testing.T) {
 	}
 }
 
-// TestClusterScopedLogStream verifies a cluster-scoped resource's logs resolve through the cluster
-// sentinel: a control-plane Node owns its static pods (mirror-pod ownerReferences), and those pods
-// are namespaced — absent from the cluster-scope snapshot — so the handler must merge cluster-wide
-// pods in or the Node's Logs tab waits on "no pods" forever.
+// A Node owns its static pods, which are namespaced and so absent from the cluster snapshot.
 func TestClusterScopedLogStream(t *testing.T) {
 	objs := []runtime.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}},
@@ -670,8 +645,6 @@ func TestClusterScopedLogStream(t *testing.T) {
 	}
 }
 
-// TestAggregatedLogStream verifies a workload's log stream merges its descendant pods, tagging
-// each line with the source pod so the client can label them.
 func TestAggregatedLogStream(t *testing.T) {
 	owner := func(uid string) []metav1.OwnerReference {
 		return []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "web-rs", UID: types.UID(uid), Controller: ptr(true)}}
@@ -713,15 +686,12 @@ func TestAggregatedLogStream(t *testing.T) {
 			seenPods[ll.Pod] = true
 		}
 	}
-	// The fake clientset returns a canned log line per GetLogs call, so each descendant pod
-	// contributes at least one tagged line.
+	// The fake clientset returns one canned line per GetLogs call.
 	if !seenPods["web-a"] || !seenPods["web-b"] {
 		t.Errorf("aggregated stream covered pods %v, want both web-a and web-b", seenPods)
 	}
 }
 
-// The client needs a source container tag to label and timestamp-order the merged view across init,
-// app, and ephemeral containers.
 func TestAllContainersLogStream(t *testing.T) {
 	objs := []runtime.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
@@ -773,8 +743,6 @@ func TestAllContainersLogStream(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
-// denyShopLogsYAML denies the `logs` resource in the shop namespace to user dev, on top of
-// the viewer default — the namespace-scoped log-deny shape both log tests below need.
 const denyShopLogsYAML = `
 roles:
   no-shop-logs:
@@ -793,12 +761,7 @@ func TestLogStreamForbidden(t *testing.T) {
 	}
 }
 
-// TestClusterScopeLogStreamRespectsNamespaceDeny guards the cluster-scope log path against an RBAC
-// bypass: the path merges pods from every namespace (a Node's static pods ride along), but the
-// request is authorized only against the cluster scope. A pod whose namespace the caller is denied
-// `logs` on must NOT stream just because it was addressed through `__cluster__`. dev is allowed the
-// cluster scope (viewer default) but denied shop logs, so the cluster-scope request returns 200
-// (cluster logs are permitted) yet yields NO log event for the shop pod web-1.
+// The cluster scope is allowed, so the request succeeds, but it must not return logs of a denied namespace.
 func TestClusterScopeLogStreamRespectsNamespaceDeny(t *testing.T) {
 	srv := newServer(t, denyShopLogsYAML, fixtureObjs...)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -820,14 +783,11 @@ func TestClusterScopeLogStreamRespectsNamespaceDeny(t *testing.T) {
 			t.Fatal("streamed a shop pod's logs via the cluster scope despite a shop logs deny — RBAC bypass")
 		}
 		if strings.HasPrefix(sc.Text(), "event: done") {
-			break // one-shot dump finished with no pods, as expected
+			break
 		}
 	}
 }
 
-// TestContextsHandlerInClusterMode covers the gating contract used by the client switcher:
-// in-cluster mode reports enabled=false and a single ready context, so the UI knows to hide
-// the switcher (FR-001 / FR-005).
 func TestContextsHandlerInClusterMode(t *testing.T) {
 	srv := newServer(t, "", fixtureObjs...)
 	resp, body := get(t, srv, "/api/v1/contexts", "alice")
@@ -858,15 +818,12 @@ func TestContextsHandlerInClusterMode(t *testing.T) {
 	if len(out.Contexts) != 1 || out.Contexts[0].Name != registry.InClusterContext || out.Contexts[0].Status != "ready" {
 		t.Errorf("contexts = %+v, want one ready %q entry", out.Contexts, registry.InClusterContext)
 	}
-	// Build identity rides the bootstrap response (the About card reads it). The test binary has no
-	// ldflags stamp, so version.Get falls back to dev/unknown or the VCS stamp — never empty.
+	// A test binary has no ldflags, so these are the fallbacks.
 	if out.Build.Version == "" || out.Build.Commit == "" {
 		t.Errorf("build = %+v, want non-empty version and commit", out.Build)
 	}
 }
 
-// TestKindsHandler covers the /kinds discovery endpoint the client uses to label cards with the
-// cluster's own abbreviations: kinds the API gives a short name appear, kinds without are absent.
 func TestKindsHandler(t *testing.T) {
 	srv := newServer(t, "", fixtureObjs...)
 	resp, body := get(t, srv, ctxPath+"/kinds", "alice")
@@ -887,11 +844,6 @@ func TestKindsHandler(t *testing.T) {
 	}
 }
 
-// TestUnknownContext404 ensures path-level ctx mismatches surface as 404 rather than 500,
-// so a stale ?ctx= bookmark doesn't crash the client.
-// TestNamespacesIncludesClusterPseudoEntry covers FR-004: the [cluster] pseudo-namespace
-// is listed alongside real namespaces (pinned first by handleNamespaces) so the client can
-// surface it in the sidebar without the operator having to know the sentinel name.
 func TestNamespacesIncludesClusterPseudoEntry(t *testing.T) {
 	srv := newServer(t, "", fixtureObjs...)
 	resp, body := get(t, srv, ctxPath+"/namespaces", "alice")
@@ -909,11 +861,7 @@ func TestNamespacesIncludesClusterPseudoEntry(t *testing.T) {
 	}
 }
 
-// TestNamespacesHidesClusterPseudoEntryWhenDenied covers the RBAC gate on the cluster
-// pseudo-namespace: a user with only namespaced grants (no cluster-scoped read like nodes)
-// gets the namespace list without a [cluster] entry, so the sidebar doesn't surface a row
-// that 403s on every drill-in. The policy locks down the defaults and grants alice every
-// action in `shop` only.
+// An entry that the viewer cannot open would only lead to a 403.
 func TestNamespacesHidesClusterPseudoEntryWhenDenied(t *testing.T) {
 	srv := newServer(t, `
 defaultRoles: []
@@ -941,9 +889,6 @@ users:
 	}
 }
 
-// TestNamespacesShowsClusterEntryForClusterScopedGrant is the positive half of the gate:
-// a `clusterScoped: true` allow rule must surface the [cluster] sidebar entry, and the
-// entry must agree with the drill-in (the cluster graph request succeeds for the same user).
 func TestNamespacesShowsClusterEntryForClusterScopedGrant(t *testing.T) {
 	srv := newServer(t, `
 defaultRoles: []
@@ -972,9 +917,6 @@ users:
 	}
 }
 
-// TestClusterScopeGraph covers the routing contract: GET /namespaces/__cluster__/graph
-// serves the cluster snapshot (cluster-scoped objects, no namespaced ones) via the same
-// handler path as a real namespace.
 func TestClusterScopeGraph(t *testing.T) {
 	objs := []runtime.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
@@ -1090,8 +1032,6 @@ func TestClusterResourceEventsExcludeDeniedNamespaces(t *testing.T) {
 	}
 }
 
-// Kubelets do not know the API server's UIDs for their own Node and static pods, so their events
-// carry the node name or the static pod's local UID instead.
 func TestResourceEventsMatchesKubeletUIDs(t *testing.T) {
 	mirror := meta("team-a", "proxy-host-a", "mirror-uid")
 	mirror.Annotations = map[string]string{corev1.MirrorPodAnnotationKey: "static-uid"}

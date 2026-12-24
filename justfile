@@ -2,9 +2,8 @@
 default:
     @just --list
 
-# Multi-line recipes use [script] (bash reads the temp file as an argument), NOT shebangs (kernel
-# exec of the temp file) — shebang recipes die with EACCES when just's tempdir (XDG_RUNTIME_DIR on
-# Linux) is mounted noexec, as WSL2 mounts /run/user.
+# Multi-line recipes use [script], not shebangs: just executes a shebang recipe from its temporary directory,
+# which WSL2 mounts noexec.
 set script-interpreter := ['bash', '-euo', 'pipefail']
 
 # Run the Go API (:9123) and the Vite dev server (:5173) together.
@@ -23,10 +22,8 @@ dev-server:
 dev-web:
     cd web && npm run dev
 
-# Build the client, embed it, and build the kd binary into ./kd. Stamps internal/version via
-# -ldflags so the About card and `kd --version` report the build. --match 'v[0-9]*' picks the APP
-# tag (vX.Y.Z), never the chart-v* tags that share the commit; --always --dirty keep it non-empty
-# and mark a modified tree.
+# The match pattern excludes chart-v* tags, which can be on the same commit.
+# Build the client, embed it, and build the kd binary into ./kd.
 [script]
 build: build-web
     v="$(git describe --tags --always --dirty --match 'v[0-9]*' 2>/dev/null || echo dev)"
@@ -58,18 +55,10 @@ check: check-go
     golangci-lint run ./... || true
     cd web && npm run typecheck
 
-# Pre-commit gate (wired as a git pre-commit hook by the flake's git-hooks
-# integration): every commit must build. `build` runs `tsc -b && vite build` plus
-# the embedded go build; gofmt/vet and the test suites guard the rest. (Skips the
-# slow advisory golangci-lint that `check` runs, to keep per-slice commits fast.)
+# Pre-commit gate: build, gofmt, go vet, and tests, without the slow golangci-lint.
 pre-commit: build check-go test
 
-# Verify the Nix flake build. Wired as a git pre-commit hook that runs ONLY when a
-# commit touches dependency/flake files (see the `files` filter in flake.nix) — the
-# only changes that break the Nix path (stale vendorHash or a flake
-# error). That file gate is only sound because the flake sets proxyVendor, which
-# pins vendorHash to go.mod/go.sum alone (see the comment in flake.nix).
-# ~60–95s, so it is kept off the per-commit hot path.
+# Verify the Nix build. The pre-commit hook runs this only for dependency and flake changes (~60–95 s).
 nix-build:
     nix build .#kd --no-link --print-build-logs
 
@@ -86,9 +75,8 @@ fmt:
 setup:
     cd web && npm install
 
-# Throwaway k3d demo cluster (kubeconfig at /tmp/kd-demo.kubeconfig), seeded with the healthy demo
-# namespaces. For broken shapes, apply docs/demo/diagnostics/ — see docs/live-debug.md.
-# --servers-memory 6GB caps reported node capacity so the Nodes-view usage bars register.
+# --servers-memory lowers the reported node capacity, so that the usage bars in the Nodes view are visible.
+# Create a k3d demo cluster with healthy workloads (kubeconfig: /tmp/kd-demo.kubeconfig). See docs/live-debug.md.
 [script]
 demo-up:
     k3d cluster create kd-demo --servers-memory 6GB --kubeconfig-update-default=false --wait
