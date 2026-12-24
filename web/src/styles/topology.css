@@ -18,8 +18,8 @@
   position: relative;
   min-width: 0;
   background-color: var(--bg);
-  /* Blueprint grid (theme overhaul): an engineering field — fine minor lines every 26px with a
-     heavier major line every 130px (5×), both drawn in faint cyan off the accent. Replaces the old
+  /* Blueprint grid (theme overhaul): an engineering field — fine minor lines with a
+     heavier major line every fifth cell, both drawn in faint cyan off the accent. Replaces the old
      dot grid so the canvas reads as a schematic the cards are drafted onto. A cyan sheen above
      center keeps the quiet "stage" lift so cards sit on a surface, not in fog. */
   background-image:
@@ -28,9 +28,7 @@
     linear-gradient(var(--grid-major) 1px, transparent 1px),
     linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
     radial-gradient(ellipse 72% 52% at 50% 35%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 72%);
-  /* At-rest sizing (scale 1); Topology.tsx overrides background-size + position inline so the grid
-     pans and zooms WITH the cards. Keep the 26/130 here in sync with GRID_MINOR/GRID_MAJOR there. */
-  background-size: 26px 26px, 26px 26px, 130px 130px, 130px 130px, 100% 100%;
+  /* Topology.tsx sets background-size + position inline so the grid pans and zooms WITH the cards. */
 }
 /* Zoomed out past label legibility the minor lines (now scaled below ~12px) collapse into a haze, so
    drop them — major lines + sheen still carry the field. The five background-image layers stay (only

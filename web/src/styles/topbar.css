@@ -166,12 +166,6 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.legend {
-  display: flex;
-  gap: 12px;
-  font-size: var(--fs-meta);
-  color: var(--text-dim);
-}
 .legend-item {
   display: inline-flex;
   align-items: center;
@@ -198,9 +192,6 @@
 .legend-item:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
-}
-.legend-item.dim {
-  opacity: 0.4;
 }
 .legend-count {
   color: var(--text);

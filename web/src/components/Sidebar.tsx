@@ -114,7 +114,7 @@ export default function Sidebar(props: Props) {
         <Show when={troubled() > 0}>
           {/* The trouble count is also the jump affordance: clicking it steps to the next troubled
               namespace, worst-first and cycling, so the operator can triage all of them
-              with repeated clicks without scanning the list or knowing the shortcut. Falls back to a
+              with repeated clicks without scanning the list. Falls back to a
               plain badge when no jump handler is wired. */}
           <Show
             when={props.onJumpToTrouble}

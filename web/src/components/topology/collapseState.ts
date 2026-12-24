@@ -15,7 +15,7 @@ export function createExpandedClusters() {
   return { expandedClusters, setExpandedClusters, toggleCluster }
 }
 
-// Auto-expand the fold hiding a navigated-to selection. Enter-cycle, j/k stepping, and deep-links
+// Auto-expand the fold hiding a navigated-to selection. Enter-cycle, ↑↓ stepping, and deep-links
 // all walk the FULL node set (troubled-first), so a target is often a node folded behind a "+N more"
 // pill: the drawer opens but the node isn't rendered, so there's no on-canvas .selected marker and
 // the operator can't see where it lives. When the selection isn't currently visible, find the single

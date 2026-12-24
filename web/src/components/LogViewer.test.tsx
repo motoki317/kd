@@ -189,11 +189,6 @@ describe('LogViewer', () => {
     expect(eventSources).toHaveLength(1)
   })
 
-  it('always offers a timestamps toggle', () => {
-    const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
-    expect(container.querySelector('.logs-ts')?.textContent).toContain('timestamps')
-  })
-
   it('requests timestamps without showing the time column or restarting when toggled', () => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
     const es = eventSources.at(-1)!

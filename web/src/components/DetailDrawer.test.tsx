@@ -230,28 +230,6 @@ describe('DetailDrawer', () => {
     expect(active()).toBe('Manifest')
   })
 
-  it('toggles an expanded (canvas-filling) mode via the tab-bar full-screen button', () => {
-    const { container } = render(() => (
-      <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />
-    ))
-    const drawer = container.querySelector('.drawer') as HTMLElement
-    // The full-screen toggle lives in the tab bar (not the header), so every tab can expand.
-    const btn = container.querySelector('.drawer-fullscreen') as HTMLButtonElement
-    expect(btn).toBeTruthy()
-    // Starts compact.
-    expect(drawer.classList.contains('expanded')).toBe(false)
-    expect(btn.getAttribute('aria-pressed')).toBe('false')
-    expect(btn.textContent).toContain('full screen')
-    // Click expands.
-    btn.click()
-    expect(drawer.classList.contains('expanded')).toBe(true)
-    expect(btn.getAttribute('aria-pressed')).toBe('true')
-    expect(btn.textContent).toContain('restore')
-    // Click again restores.
-    btn.click()
-    expect(drawer.classList.contains('expanded')).toBe(false)
-  })
-
   it('offers a left-edge resize handle only when resizing is wired and the panel is compact', () => {
     // No resize props → no handle (callers/tests that don't wire resizing).
     const bare = render(() => <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />)
@@ -293,14 +271,6 @@ describe('DetailDrawer', () => {
     // Expanding the panel hides the handle — it fills the canvas, so there's no edge to drag.
     ;(container.querySelector('.drawer-fullscreen') as HTMLButtonElement).click()
     expect(container.querySelector('.drawer-resizer')).toBeNull()
-  })
-
-  it('[ / ] do nothing when no node is shown', () => {
-    const { container } = render(() => <DetailDrawer ctx="test-ctx" node={null} onClose={() => {}} />)
-    // Should be empty — no drawer rendered.
-    expect(container.querySelector('.drawer-tabs')).toBeFalsy()
-    // Dispatching keydown should not throw.
-    expect(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: ']' }))).not.toThrow()
   })
 
   it('renders labels as key/value chips, sorted by key', () => {
@@ -698,8 +668,12 @@ describe('DetailDrawer', () => {
     expect(toggle.closest('[role="tabpanel"]')).toBeNull()
     expect(toggle.closest('[role="tablist"]')).toBeNull()
     expect(drawer.classList.contains('expanded')).toBe(false)
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(toggle.textContent).toContain('full screen')
     toggle.click()
     expect(drawer.classList.contains('expanded')).toBe(true)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(toggle.textContent).toContain('restore')
     toggle.click()
     expect(drawer.classList.contains('expanded')).toBe(false)
   })

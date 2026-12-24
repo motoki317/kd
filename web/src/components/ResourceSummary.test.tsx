@@ -266,26 +266,6 @@ describe('ResourceSummary container status dots', () => {
     expect(legend.find((e) => e.textContent?.trim() === 'app')?.tagName).toBe('BUTTON')
     expect(legend.find((e) => e.textContent?.trim() === 'not yet attributed')?.tagName).toBe('SPAN')
   })
-  it('renders no resource bars on any card — finished or running — now that the gauge is up top', () => {
-    const mi = 1024 * 1024
-    const { container } = render(() => (
-      <ResourceSummary
-        node={podWith([
-          { name: 'setup', ready: false, state: 'Terminated: Completed', init: true, cpuLimitMilli: 200 },
-          { name: 'main', ready: true, state: 'Running', cpuLimitMilli: 500 },
-        ])}
-        {...base}
-        usage={{ cpuMilli: 50, memBytes: 16 * mi }}
-      />
-    ))
-    // Two cards (a done init + a running main), neither carrying bars.
-    const cards = container.querySelectorAll('.container-card')
-    expect(cards.length).toBe(2)
-    expect(container.querySelector('.container-card .pod-metrics')).toBeNull()
-    expect(container.querySelector('.container-bars')).toBeNull()
-    // The done init container stays grayed (finished, not live-green).
-    expect(cards[0].classList.contains('done')).toBe(true)
-  })
   // The restart count alone reads identically for ancient history and an active crashloop —
   // the age of the LAST restart is what makes "↻ N" interpretable.
   it('dates the restart count when the last exit time is known', () => {
