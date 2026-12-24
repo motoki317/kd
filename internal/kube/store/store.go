@@ -389,18 +389,16 @@ func (c *Cache) startCRDWatcher(ctx context.Context) {
 		// 10MB+ when clusters carry large OpenAPI schemas — Argo Workflow CRDs alone are ~1MB
 		// each), appearing as orphan cards in the topology without any edges. Starting the
 		// informer here, after the main sync, keeps that expensive download off the hot
-		// startup path. We wait for the initial sync before attaching handlers so the replay
-		// of every existing CRD doesn't fire N consecutive reconcile rounds.
+		// startup path.
 		inf := c.factory.ForResource(crdsGVR).Informer()
 		// Base wiring only — no UID indexer or change handler, and not added to c.resources: CRD objects
 		// stay invisible in topology snapshots (graph.Build never draws edges to them, so they'd appear
 		// only as orphan cards; operators can re-enable via --eager-kinds=customresourcedefinitions).
 		c.wireInformerBase(inf, crdsGVR)
 		c.factory.Start(c.stopCh)
-		// Block until the CRD informer's initial LIST completes (or 30s elapses). The
-		// initial Add replay fires during this window; our handler is not attached yet, so
-		// existing CRDs don't trigger reconciles — we don't need them to, because
-		// registerEager already covered all GVRs from the startup discovery call.
+		// Attaching a handler replays every cached CRD as an Add. Waiting for the initial LIST
+		// makes that one burst, which coalesces into a single reconcile that also picks up CRDs
+		// installed since the startup discovery.
 		deadline, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		cache.WaitForCacheSync(deadline.Done(), inf.HasSynced)
@@ -410,9 +408,24 @@ func (c *Cache) startCRDWatcher(ctx context.Context) {
 	}
 
 	_, _ = crdInf.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc:    func(any) { c.triggerReconcile(ctx) },
+		AddFunc: func(any) { c.triggerReconcile(ctx) },
+		// Discovery omits a CRD until it is Established and follows its served versions, and both
+		// arrive as updates.
+		UpdateFunc: func(old, updated any) {
+			// The resync replays unchanged objects as updates.
+			if resourceVersion(old) != resourceVersion(updated) {
+				c.triggerReconcile(ctx)
+			}
+		},
 		DeleteFunc: func(obj any) { c.removeResourcesForCRD(obj) },
 	})
+}
+
+func resourceVersion(obj any) string {
+	if m, ok := obj.(metav1.Object); ok {
+		return m.GetResourceVersion()
+	}
+	return ""
 }
 
 // removeResourcesForCRD drops the cached informer entry for a just-deleted CustomResourceDefinition
@@ -472,10 +485,19 @@ func (c *Cache) triggerReconcile(ctx context.Context) {
 	go c.reconcileLoop(ctx)
 }
 
+// reconcileDelay batches CRD bursts, and lets the API server publish a new kind: its discovery
+// follows the same CRD events as kd, so an immediate request can still miss the kind.
+const reconcileDelay = time.Second
+
 // reconcileLoop runs reconciles serially until no more are pending. Each iteration reads
-// pending under the lock, clears it, runs the reconcile unlocked, then re-checks.
+// pending under the lock, clears it, waits, reconciles unlocked, then re-checks.
 func (c *Cache) reconcileLoop(ctx context.Context) {
 	for {
+		select {
+		case <-c.stopCh:
+			return
+		case <-time.After(reconcileDelay):
+		}
 		c.reconcile(ctx)
 		c.reconcileMu.Lock()
 		if !c.reconcilePending {

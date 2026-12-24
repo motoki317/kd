@@ -32,7 +32,7 @@ doesn't already import at compile time.
   API (`ServerPreferredResources` — preferred version per group) and feeds the GVR list
   to the store.
 - **CRD churn** is handled by watching the CustomResourceDefinitions GVR and re-running
-  discovery on add/remove. New CRDs start a new informer on the same factory; removed CRDs
+  discovery when one is added or updated. New CRDs start a new informer on the same factory; removed CRDs
   leave a dead informer whose watch errors are throttled silently (the dynamic factory has
   no per-informer stop in v1).
 - **Eager-load default** with high-cardinality exclusions: events, leases, endpointslices,
