@@ -28,7 +28,7 @@ describe('shortNodeName', () => {
     expect(shortNodeName('gke-prod-default-pool-abc12345-xy3z')).toBe('gke-prod-default-pool-abc12345-xy3z')
   })
   it('does not strip a leading-dot edge case into an empty string', () => {
-    expect(shortNodeName('.hidden')).toBe('.hidden') // indexOf('.')===0, not >0 → unchanged
+    expect(shortNodeName('.hidden')).toBe('.hidden')
   })
 })
 
@@ -41,7 +41,6 @@ describe('kindShortLabel', () => {
   })
 
   it("prefers the cluster's API short name, upper-cased", () => {
-    // The user's examples: kubectl abbreviates these, the old hardcoded guesses didn't.
     setServerShortNames({ ConfigMap: 'cm', PodDisruptionBudget: 'pdb', Deployment: 'deploy' })
     flush()
     expect(kindShortLabel('ConfigMap')).toBe('CM')
@@ -62,7 +61,7 @@ describe('cardKindLabel', () => {
 
   it('passes short labels through untouched', () => {
     expect(cardKindLabel('Pod')).toBe('POD')
-    expect(cardKindLabel('Service')).toBe('SERVICE') // 'SERVICE' is exactly 7 chars → fits, untouched
+    expect(cardKindLabel('Service')).toBe('SERVICE') // exactly 7 characters
   })
 
   it('keeps the 6-char API/fallback shorts intact', () => {
@@ -73,7 +72,6 @@ describe('cardKindLabel', () => {
   })
 
   it('ellipsis-truncates an unabbreviated long kind so it fits the icon column', () => {
-    // A CRD with no API short name upper-cases to its full kind; cap at 7 chars incl. the ellipsis.
     expect(cardKindLabel('ClusterIssuer')).toBe('CLUSTE…')
     expect(cardKindLabel('Workflow')).toBe('WORKFL…')
   })
@@ -101,7 +99,7 @@ describe('cardName', () => {
     expect(cardName('web', undefined)).toBe('web')
   })
   it('middle-truncates the relative tail but keeps the elision mark within budget', () => {
-    const out = cardName('owner', 'owner') // no strip (would be empty) → unmarked
+    const out = cardName('owner', 'owner')
     expect(out).toBe('owner')
     const long = cardName(`api-7d9f-${'x'.repeat(40)}`, 'api-7d9f')
     expect(out.length).toBeLessThanOrEqual(22)
@@ -109,7 +107,6 @@ describe('cardName', () => {
     expect(long.length).toBeLessThanOrEqual(22)
   })
   it('middle-truncates an over-long name to the card budget', () => {
-    // The name has its own row with no competing badge, so it uses full CARD_NAME_MAX.
     const long = 'kube-scheduler-docker-desktop'
     const out = cardName(long, undefined)
     expect(out.length).toBeLessThan(long.length)
@@ -128,18 +125,15 @@ describe('prefixParentNames', () => {
     expect(m.get('po')).toBe('api-7d9f')
   })
   it('keeps the LONGEST prefix-parent (closest ancestor wins)', () => {
-    // Deployment "api" and ReplicaSet "api-7d9f" both prefix the Pod; the ReplicaSet is closer.
     const nodes = [n('dep', 'api'), n('rs', 'api-7d9f'), n('po', 'api-7d9f-2xkp')]
     const m = prefixParentNames(nodes, [e('dep', 'po'), e('rs', 'po')])
     expect(m.get('po')).toBe('api-7d9f')
   })
   it('ignores an edge whose source name is not an ancestor prefix (a Service selecting a Pod)', () => {
-    // "frontend" does not prefix "api-7d9f-2xkp", so no relative stripping.
     const m = prefixParentNames([n('svc', 'frontend'), n('po', 'api-7d9f-2xkp')], [e('svc', 'po', 'selects')])
     expect(m.has('po')).toBe(false)
   })
   it('requires the hyphen boundary (a bare string prefix without "-" is not a parent)', () => {
-    // "api" prefixes "apiserver" textually but not at a '-' boundary → not a tree parent.
     const m = prefixParentNames([n('a', 'api'), n('b', 'apiserver')], [e('a', 'b')])
     expect(m.has('b')).toBe(false)
   })
@@ -159,8 +153,6 @@ describe('cardStatus', () => {
     expect(cardStatus('2/2')).toBe('2/2')
   })
   it('end-truncates a long status to the row width (keeps the meaningful head)', () => {
-    // The bad cases that used to overflow: "Init:CrashLoopBackOff", "Ready,SchedulingDisabled",
-    // "Pending:ContainerCreating". End-truncation keeps the leading reason for triage.
     const out = cardStatus('Init:CrashLoopBackOff exceeded threshold (15)')
     expect(out.length).toBeLessThan('Init:CrashLoopBackOff exceeded threshold (15)'.length)
     expect(out.startsWith('Init:Crash')).toBe(true)
@@ -169,7 +161,6 @@ describe('cardStatus', () => {
 })
 
 describe('cardTitle', () => {
-  // A fixed clock so relativeAge is deterministic: the node was created 2 hours before `now`.
   const now = new Date('2026-01-01T12:00:00Z')
   const twoHoursAgo = '2026-01-01T10:00:00Z'
 

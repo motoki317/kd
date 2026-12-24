@@ -3,9 +3,7 @@ import { hasKindIcon, kindFromRef, kindInitials } from './icons'
 
 describe('kindIcon', () => {
   it('has an icon for every kind the server currently emits', () => {
-    // Covers `kindFromType` in internal/kube/graph/build.go. Each is also a search alias /
-    // appears as a topology card kind, so a missing icon means a card prints kind text at a
-    // different x-offset than its peers — visually inconsistent.
+    // Covers `kindFromType` in internal/kube/graph/build.go.
     const kinds = [
       'Pod',
       'Service',
@@ -27,12 +25,9 @@ describe('kindIcon', () => {
       'RoleBinding',
       'ClusterRole',
       'ClusterRoleBinding',
-      // Cluster-scoped kinds surfaced by the dynamic-informer store.
       'PersistentVolume',
       'CustomResourceDefinition',
       'StorageClass',
-      // Common cluster-scope / policy kinds: show up in real namespaces or the
-      // [cluster] view, so a fallback square is a downgrade.
       'APIService',
       'CSINode',
       'CSIDriver',

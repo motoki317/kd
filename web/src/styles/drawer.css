@@ -1,45 +1,33 @@
-/* Drawer */
-/* Mid-width deliberately protects the drawer's reading width and lets the canvas yield; only the
-   640px phone breakpoint switches to an overlay. */
+/* At medium widths the canvas shrinks instead of the drawer, because logs need the width. */
 .drawer {
   width: var(--drawer-w);
-  /* Cap to .main's width minus the canvas floor (--canvas-min), NOT a viewport-relative 70vw: the
-     drawer sits right of the namespace sidebar, so a viewport cap ignored that offset and let the
-     drawer overflow the viewport — clipping its own close button — and overlap the toolbar on small
-     laptops / half-screen windows. Below ~640px the full-width overlay (layout.css) overrides this. */
+  /* Relative to .main, not to the viewport: the sidebar takes part of the viewport, and the
+     drawer would overflow and cut off its close button. */
   max-width: calc(100% - var(--canvas-min));
   flex: 0 0 auto;
-  /* Blueprint keyline: the drawer reads as a panel snapped onto the schematic — a cyan-bled left
-     edge with a hairline glow, matching the topbar/sidebar frame. */
   border-left: 1px solid var(--keyline);
   box-shadow: -1px 0 0 var(--glow-soft);
   background: var(--surface);
   display: flex;
   flex-direction: column;
   min-height: 0;
-  /* Drawer slides in from the right on mount and out on close. The Show-driven exit keeps the
-     drawer alive for the exit-animation's duration (see DetailDrawer's displayNode/exiting). */
+  /* DetailDrawer keeps the element until drawer-out ends. */
   animation: drawer-in 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .drawer.exiting {
   animation: drawer-out 0.22s cubic-bezier(0.55, 0, 0.7, 0.2) forwards;
   pointer-events: none;
 }
-/* Drag handle on the drawer's LEFT edge — the mirror of .sidebar-resizer (layout.css). The drawer is
-   a static flex item flush to .main's right edge, so the handle is positioned against .main (the
-   positioned ancestor) rather than the drawer itself — keeping .drawer unpositioned so the health
-   stripe still paints across its top (topology.css .stripe-over-drawer). The right offset mirrors the
-   drawer's own width:var(--drawer-w)/max-width clamp, so the handle tracks the rendered edge as it
-   resizes (and as the canvas-floor cap narrows the drawer on small screens). A centered hairline
-   brightens on hover/focus; the 6px hit target clears the
-   WCAG minimum. body.resizing-col (layout.css) handles the drag cursor + selection suppression. */
+/* Positioned against .main, because .drawer must stay unpositioned for the health stripe to
+   paint over it (.stripe-over-drawer). `right` repeats the drawer's width and max-width, so that
+   the handle follows its edge. */
 .drawer-resizer {
   position: absolute;
   top: 0;
   bottom: 0;
   right: min(var(--drawer-w), calc(100% - var(--canvas-min)));
   width: 6px;
-  margin-right: -3px; /* straddle the border so neither side loses layout width */
+  margin-right: -3px; /* centered on the border, so neither side loses width */
   z-index: 6;
   cursor: col-resize;
   background: transparent;
@@ -63,10 +51,6 @@
 .drawer-resizer:focus-visible {
   outline: none;
 }
-/* Expanded mode: lift the drawer out of the flex row and fill the whole canvas area
-   (.main is position: relative), covering the topology so logs/manifests get the full width. The
-   topbar + namespace sidebar stay visible for navigation. The drop shadow seats it above the canvas
-   it now hides. */
 .drawer.expanded {
   position: absolute;
   inset: 0;
@@ -75,32 +59,21 @@
   z-index: 20;
   box-shadow: -8px 0 30px rgba(0, 0, 0, 0.18);
 }
-/* A verbose resource summary — tall for a pod (containers, images, ports, labels) — must not shove the
-   active tab panel (logs/events/manifest) off-screen. Cap it and let it scroll so the tab panel always
-   gets room; the header actions sit outside this box and stay fixed. The cap applies in the side panel
-   too (the user's "add a maximum height to the top parts"), and tightens when expanded — there the tab
-   IS the focus. */
+/* A Pod with many containers and labels must not push the tab panel off the screen. */
 .drawer-summary {
-  /* Fill the FULL header width (flex-1, min-width:0 so a long name still truncates rather than
-     pushing wider): the action cluster overlays absolutely instead of sitting beside, so the bars,
-     chips and container cards stop losing ~100px of width to three icons that only occupy the top
-     28px — only the hero reserves clearance (its padding-right below). */
+  /* The actions overlay the header instead of taking a column, which would narrow every row
+     below them. */
   flex: 1;
   min-width: 0;
   max-height: 42vh;
   overflow-y: auto;
-  /* Flexbox owns the vertical rhythm: the stacked blocks (hero, meta, gauges, kind facts, container
-     cards, labels) sit on one uniform gap and carry NO margins of their own — per-block margins had
-     drifted out of step (a 10px gauge among 8px neighbours). The gap stays consistent as blocks come
-     and go. */
+  /* The gap sets all vertical spacing. Give the blocks no margins of their own. */
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-/* Expanded mode trades the resource summary for reading space: keep only the hero (the one-line
-   identity + health tint that keeps the operator oriented and is the drawer's only health signal), and
-   hand the freed height to the active tab panel — logs/events/manifest are growing flex children, so
-   they fill it. The gauges, meta, kind facts, container cards and labels return on restore. */
+/* Expanded mode keeps only the hero, which carries the identity and health. The tab panel gets
+   the rest. */
 .drawer.expanded .drawer-summary {
   max-height: none;
   overflow: visible;
@@ -127,12 +100,9 @@
   align-items: flex-start;
   padding: 14px 16px;
   border-bottom: 1px solid var(--keyline);
-  /* Anchor for the absolutely-overlaid action cluster (see .drawer-actions). */
+  /* containing block for .drawer-actions */
   position: relative;
 }
-/* Transient notice under the topbar when a URL-seeded namespace couldn't be opened (RBAC-denied,
-   deleted, absent from a switched context) and the app fell back elsewhere — the silent redirect
-   needs words. Caution tint, not alarm: the app recovered, the operator just needs to know. */
 .ns-notice {
   display: flex;
   align-items: center;
@@ -158,9 +128,6 @@
   color: var(--text);
 }
 
-/* Terminal banner when the inspected resource vanished from the live graph: a strip across the
-   drawer's top, above the (now historical) summary. Degraded tint — the resource is gone, which
-   on a watched rollout is expected, so a calm strip rather than an alarm. */
 .drawer-deleted {
   flex: 0 0 auto;
   margin: 12px 16px 0;
@@ -172,18 +139,13 @@
   font-size: var(--fs-meta);
   line-height: 1.45;
 }
-/* Drawer hero header: big kind icon on the left, kind label + name stacked on the
-   right — mirrors the topology card so the drawer reads as the card "expanded". The hero picks
-   up a health-tinted icon stroke so it pops at a glance before any text is read. */
 .drawer-hero {
   display: flex;
   align-items: center;
   gap: 14px;
   min-width: 0;
   flex: 1;
-  /* Clearance for the overlaid action cluster — only the hero's identity lines share its row, so
-     only they reserve space; everything below uses the full drawer width. Widens when the back
-     button joins the cluster. */
+  /* Room for .drawer-actions, which overlays only this row. */
   padding-right: 100px;
 }
 .drawer-header:has(.drawer-back) .drawer-hero {
@@ -204,9 +166,6 @@
   flex-direction: column;
   gap: 2px;
 }
-/* Health tints for the hero icon: only the icon stroke shifts, so kind + name stay readable text
-   while the silhouette announces status (healthy stays neutral-dim so the eye lands on actual
-   trouble first). */
 .health-tint-degraded .drawer-hero-icon { color: var(--health-degraded); }
 .health-tint-progressing .drawer-hero-icon { color: var(--health-progressing); }
 .health-tint-suspended .drawer-hero-icon { color: var(--health-suspended); }
@@ -227,29 +186,24 @@
   color: var(--text-dim);
 }
 .drawer-name {
-  /* The name is the data an operator acts on - set in the data face. */
   font-family: var(--font-mono);
   font-size: var(--fs-title);
   font-weight: 600;
-  /* anywhere (not break-all): wrap k8s names at their hyphens, splitting mid-word only
-     when a single segment exceeds the line; also shrinks min-content inside this flex row. */
+  /* Breaks names at their hyphens first. It also lowers min-content, so the name can shrink in
+     this flex row. */
   overflow-wrap: anywhere;
   display: flex;
   align-items: baseline;
   gap: 8px;
   min-width: 0;
 }
-/* The resource's status/phase echoed under the name (see ResourceSummary). Sits just below the name
-   (proximity) and is health-coloured for troubled states (contrast), matching the card's status text. */
 .drawer-status {
   font-size: var(--fs-meta);
   font-weight: 600;
   line-height: 1.3;
   word-break: break-word;
 }
-/* The failure reason for an unhealthy resource. A left accent in the degraded hue ties it to the
-   trouble without shouting; clamped to 3 lines (full text on hover via title) so a long k8s message
-   doesn't push the tabs/body off-screen. */
+/* The full text is in the title attribute. */
 .drawer-message {
   padding: 6px 9px;
   border-left: 2px solid var(--health-degraded);
@@ -264,7 +218,6 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-/* Keep the copy affordance quiet until the header is hovered, so the name stays the focus. */
 .drawer-name .copy-btn {
   opacity: 0;
   transition: opacity 0.12s;
@@ -284,14 +237,10 @@
 .pod-metrics {
   display: flex;
   flex-direction: column;
-  gap: 9px; /* between resource groups (CPU / Mem) */
+  gap: 9px;
 }
-/* One resource's Use+Req bars, grouped under a CPU/Mem heading (Proximity) so the two read as a pair —
-   the same "Use over Req" stack the Nodes capacity view draws for each node. */
-/* The group is a grid; each row borrows its columns via subgrid so EVERY bar's track shares one left
-   gutter AND one right edge — the shared ruler that makes equal usage draw equal length across the
-   Lim/Req (or Cap/Alloc) bars. Without it, per-row `auto` value columns of differing width would skew
-   each track and break the comparison. The group label spans all columns as a heading row. */
+/* Rows share their columns through subgrid. Without it the value column has a different width in
+   each row, and equal usage would not have equal length. */
 .metric-group {
   display: grid;
   grid-template-columns: 34px 1fr auto;
@@ -314,8 +263,6 @@
   align-items: center;
   font-size: var(--fs-meta);
 }
-/* "Use" / "Req" per-bar label — mirrors the capacity view's axis labels; the two bars share one fill
-   colour, so this word (and the Use-over-Req order) is what distinguishes them (Repetition + explicit). */
 .metric-sublabel {
   color: var(--text-dim);
   font-weight: 500;
@@ -323,16 +270,11 @@
   text-transform: uppercase;
   letter-spacing: 0.03em;
 }
-/* The bar is a positioning cell spanning the full value column; the visible track inside it is sized to
-   the bound, so its right edge IS the bar's ceiling. */
 .metric-bar {
   position: relative;
   height: 8px;
 }
-/* The track: its LENGTH encodes the bound on the group's shared scale — the bar ends at its ceiling
-   (Req shorter than Lim), and extends past it to the usage on a burst (the metric-burst then hatches the
-   excess). This replaces a fixed-width track + a bound tick: the relative bound lengths read straight
-   off the bars, like a Nodes-view bullet. */
+/* The track ends at the bound, or at the usage when that is higher. */
 .metric-track {
   position: absolute;
   inset: 0 auto 0 0;
@@ -340,28 +282,19 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-m);
 }
-/* No request/limit to gauge against — a dashed, empty full-width track signals "ungauged" so the bar
-   can't be misread as "at capacity". */
+/* Dashed and empty, so that it does not look full. */
 .metric-bar.unconstrained {
   border: 1px dashed var(--border);
   border-radius: var(--radius-m);
 }
-/* Fill = live usage on the group's shared scale, so its length is directly comparable across the bars
-   (and to nothing else on screen — it is the same usage on Lim and Req). A single neutral accent; the
-   "over a bound" signal is the hatched overshoot past the ceiling, not a colour change. Drawn over the
-   track. */
 .metric-fill {
   position: absolute;
   inset: 0 auto 0 0;
   background: var(--accent);
   border-radius: 4px 0 0 4px;
   transition: width 0.2s;
-  /* Blueprint: a faint cyan bloom so the live-usage bar reads as a lit gauge, not a flat fill. */
   box-shadow: 0 0 5px var(--glow-soft);
 }
-/* Multi-container fill: one segment per container, widths proportional to each share (flex-grow =
-   value), colours keyed to the card swatches. Total width identical to the plain fill — the stack
-   changes WHO is using, never HOW MUCH. overflow hidden keeps inner segments inside the rounded end. */
 .metric-fill-stack {
   display: flex;
   background: none;
@@ -369,17 +302,15 @@
 }
 .metric-seg {
   height: 100%;
-  min-width: 1px; /* a sliver of a tiny share stays visible (and hoverable) instead of rounding to 0px */
+  min-width: 1px; /* keeps a tiny share visible */
 }
-/* The legend's colour key for a workload-gauge segment: a SQUARE (4px radius would read as the
-   round health dot) sized to the 11px legend text, with the same colour its segment draws. */
+/* Square, because round means health. */
 .container-swatch {
   flex: none;
   width: 9px;
   height: 9px;
   border-radius: var(--radius-s);
 }
-/* The pod/workload gauge legend: names each segment colour (the per-container or per-pod split). */
 .metric-legend {
   display: flex;
   flex-wrap: wrap;
@@ -391,14 +322,10 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  /* Same defence the card's .container-name carries: a max-length (63-char) container name must
-     wrap inside the drawer, not push it into horizontal scroll. */
+  /* A container name can have 63 characters and must wrap inside the drawer. */
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* A filterable legend's items are buttons: click to drop that container/pod from the gauge. Reset the
-   native button chrome so they read as the same dim labels, just clickable; the cursor + hover lift
-   announce the affordance (the title spells out what the click does). */
 .metric-legend-item.legend-toggle {
   border: 0;
   background: none;
@@ -417,8 +344,6 @@
   outline-offset: 2px;
   border-radius: var(--radius-s);
 }
-/* A hidden segment: struck through with a hollow swatch so "excluded from the gauge" reads at a
-   glance (Contrast) and stays clearly re-enableable. */
 .metric-legend-item.legend-off {
   opacity: 0.5;
   text-decoration: line-through;
@@ -427,17 +352,13 @@
   background: transparent !important;
   box-shadow: inset 0 0 0 1.5px var(--text-dim);
 }
-/* The per-container OOM alarm: amber like .container-last-terminated (a caution, not a current
-   failure), indented to the card's detail column. Appears only when live memory crosses 90% of the
-   container's own limit, so a calm card stays calm. */
+/* Amber, because the container has not failed yet. */
 .container-near-limit {
   padding-left: 16px;
   font-size: var(--fs-meta);
   color: var(--caution-text);
   font-variant-numeric: tabular-nums;
 }
-/* Overshoot: the slice of the fill beyond the ceiling, hatched (colour-independent) so "past its
-   request/limit" pulls the eye the same way the Nodes view's burst overlay does. */
 .metric-burst {
   position: absolute;
   top: 0;
@@ -460,17 +381,12 @@
 .metric-ref {
   color: var(--text-dim);
 }
-/* Names what a rolled-up workload gauge sums ("summed across N pods") so its bars aren't misread as
-   a single pod's. Right-aligned under the value column it qualifies. */
 .metric-caption {
   color: var(--text-dim);
   font-size: var(--fs-meta);
   text-align: right;
   margin-top: 1px;
 }
-/* Caption + gauge-scoped controls on one row: the group-by toggle sits left, the caption keeps its
-   right-aligned home under the value column. Wraps rather than overflowing if a future locale or
-   control makes the row outgrow a phone-width drawer. */
 .metric-caption-row {
   display: flex;
   align-items: center;
@@ -485,8 +401,6 @@
   display: flex;
   gap: 4px;
 }
-/* Each meta fact gets its own bordered pill — age, restarts, host, capacity, ns — so
-   the row reads as a strip of discrete facts instead of a dot-separated run-on. */
 .drawer-meta > span,
 .drawer-meta > button.drawer-age {
   border: 1px solid var(--border);
@@ -495,8 +409,6 @@
   padding: 2px 8px;
   white-space: nowrap;
 }
-/* Host meta rendered as a button so it can navigate to its Node; strip default chrome
-   to match the sibling spans, and add a quiet hover so the click affordance is visible. */
 button.drawer-age {
   font: inherit;
   color: inherit;
@@ -512,8 +424,6 @@ button.drawer-host:hover {
   flex-direction: column;
   gap: 12px;
 }
-/* A container group — "Init containers" / "Containers" — with a count, so the operator reads how
-   many of each kind exist before scanning the cards. */
 .container-group {
   display: flex;
   flex-direction: column;
@@ -536,17 +446,13 @@ button.drawer-host:hover {
   padding: 0 6px;
   font-size: var(--fs-meta);
 }
-/* A finished init-container section folds into a <details> collapsed by default (its done steps are
-   noise on a healthy pod). `.container-card` sets an explicit `display`, which overrides the UA "hide
-   closed content" rule (same trap as .drawer-labels), so re-hide the cards while the section is closed. */
+/* The `display` of .container-card overrides the browser rule that hides closed <details>
+   content. */
 .container-group-init:not([open]) > .container-card {
   display: none;
 }
-/* Disclosure triangle shared by the drawer's collapsible <details> sections — the init-container
-   group and the labels list — so they signal "expandable" the same way. A small filled triangle is
-   hung in the left gutter (a flex <summary> drops the native triangle cross-browser), pointing right
-   when collapsed and down when open. Gutter placement keeps each section label aligned with the
-   drawer's other caps labels rather than indenting it the way a native marker would. */
+/* A flex <summary> loses its native marker. The triangle sits in the left gutter so that the
+   label stays aligned with the other labels. */
 summary.container-group-head,
 .drawer-labels > summary {
   position: relative;
@@ -574,14 +480,10 @@ summary.container-group-head::before,
 .drawer-labels[open] > summary::before {
   transform: rotate(90deg);
 }
-/* "done" suffix on a folded init section — dim, so it reads as a state hint, not a second label. */
 .container-group-note {
   color: var(--text-dim);
   opacity: 0.8;
 }
-/* One card per container pairs its runtime status (head row) with its image (indented below), so the
-   two facts an operator wants — "is it OK?" and "what's it running?" — sit together instead of in two
-   separate lists. Health tint mirrors the topology card so trouble reads at a glance. */
 .container-card {
   display: flex;
   flex-direction: column;
@@ -601,8 +503,7 @@ summary.container-group-head::before,
   background: color-mix(in srgb, var(--health-progressing) 7%, var(--surface));
   border-left-color: var(--health-progressing);
 }
-/* A cleanly-exited container is DONE, not running: a quiet gray left border, no tinted background —
-   it must not compete with a live (green) or broken (red) container for the eye. */
+/* Gray, because a finished container must not compete with a running or failed one. */
 .container-card.done {
   border-left-color: var(--text-dim);
 }
@@ -621,14 +522,12 @@ summary.container-group-head::before,
 .container-name {
   color: var(--text);
   font-weight: 600;
-  /* Allow wrapping for long container names rather than truncating; the head's flex-wrap absorbs it. */
   white-space: normal;
   overflow-wrap: anywhere;
   flex: 0 1 auto;
 }
 .container-state {
-  /* color is set inline to the container's health hue, so the state word itself carries the status.
-     Long messages ("Waiting: CrashLoopBackOff: Back-off restarting …") wrap rather than ellipsise. */
+  /* Long messages, such as a CrashLoopBackOff reason, wrap. */
   white-space: normal;
   overflow-wrap: anywhere;
   flex: 1 1 auto;
@@ -640,16 +539,12 @@ summary.container-group-head::before,
   color: var(--degraded-text);
   flex: none;
 }
-/* Why the container previously exited (its last restart). Indented to align under the name like the
-   image row, and amber (--health-suspended) — a PAST termination is a caution that must stand out from
-   the live green "Running" state without reading as a current failure (red). */
+/* Amber, because a past exit is not a current failure. */
 .container-last-terminated {
   padding-left: 16px;
   font-size: var(--fs-meta);
   color: var(--caution-text);
 }
-/* The container's running image, indented under the name (past the status dot) so the card reads as
-   "this container → runs this image". Same chip look as the workload image list for consistency. */
 .container-image {
   display: flex;
   align-items: center;
@@ -689,17 +584,12 @@ summary.container-group-head::before,
   border: 1px solid var(--border);
   border-radius: var(--radius-m);
   padding: 3px 8px;
-  /* Long registry paths (registry.example.com/namespace/very-long-image-name:tag) wrap rather than
-     truncate — operators usually want to see the whole tag, not a cut-off ellipsis. */
+  /* Wrap, because the end of the path holds the tag. */
   white-space: normal;
   overflow-wrap: anywhere;
 }
-/* Image reference emphasis (Contrast): the registry/account/path prefix is infra noise — usually
-   identical across a pod's containers — so it's dimmed (opacity is context-relative, staying the
-   faintest part whether the code base colour is --text or --text-dim), while the tag/digest is
-   pulled bright + semibold because "which version is running" is the operator's first question. The
-   repo name keeps the base code colour in between. Reuses the same emphasise-what-matters / dim-the-
-   context language as the capacity bars' value-vs-capacity styling. */
+/* The registry path is usually the same for all containers, and the tag tells which version
+   runs. */
 .image-ref-prefix {
   opacity: 0.55;
 }
@@ -707,9 +597,7 @@ summary.container-group-head::before,
   color: var(--text);
   font-weight: 600;
 }
-/* Small badge that flags an image without a pinned tag/digest — same shape as label-chip but
-   tinted in the Suspended (amber) hue so it reads as "you should know about this" rather than
-   "this is broken". The full explanation lives in the title. */
+/* Amber, because a missing tag is a risk, not a failure. */
 .image-floating-tag {
   flex: 0 0 auto;
   font-size: var(--fs-meta);
@@ -740,9 +628,8 @@ summary.container-group-head::before,
   border: 1px solid var(--border);
   border-radius: var(--radius-m);
   padding: 2px 7px;
-  /* A long unbreakable token (a helm-style selector pair, a cloud taint key, an LB hostname) sets
-     the chip's min-content and pushes it past the drawer edge at phone width — wrap inside the chip
-     instead, the .route-row treatment. */
+  /* A long token, such as a selector or a load balancer name, would push the chip out of a
+     phone-width drawer. */
   overflow-wrap: anywhere;
 }
 .addr-label {
@@ -782,7 +669,6 @@ summary.container-group-head::before,
   border: 1px solid var(--border);
   border-radius: var(--radius-m);
   padding: 3px 8px;
-  /* Long ingress paths or RBAC verb lists wrap inside the chip instead of being clipped. */
   white-space: normal;
   overflow-wrap: anywhere;
   display: inline-flex;
@@ -792,16 +678,11 @@ summary.container-group-head::before,
 .route-arrow {
   color: var(--text-dim);
 }
-/* A ConfigMap/Secret data-key row: the key reads bright, its size dim and right-aligned (Contrast +
-   Alignment), so a column of keys scans by name with sizes lined up — the node-bar value/capacity idiom. */
 .route-row.data-key {
   justify-content: space-between;
 }
-/* A wildcard-verb RBAC rule (can do anything to its resources) wears the caution colour + an explicit
-   filled tag, so an over-privileged grant stands out from the bounded rules around it (contrast). The
-   tag text is a fixed dark tone because amber needs dark contrast in BOTH themes (--bg would flip to a
-   light tone in light mode and wash out). Reuses --health-suspended — the one caution vocabulary the
-   taint/PDB chips already speak (repetition). */
+/* Dark text in both themes, because the amber tag needs it. --bg would turn light in the light
+   theme. */
 .route-row.route-priv {
   border-color: var(--health-suspended);
   color: var(--caution-text);
@@ -824,13 +705,10 @@ summary.container-group-head::before,
   color: var(--text-dim);
   white-space: nowrap;
 }
-/* A Job's failed-pod count reads as trouble (degraded colour), so it stands apart from the neutral
-   last-run / active chips beside it. */
 .port-addr.port-failed code {
   color: var(--degraded-text);
 }
-/* A PDB allowing 0 disruptions isn't broken, but it's a heads-up — a node drain blocks here — so the
-   count takes the caution (suspended) colour rather than the alarming degraded red. */
+/* Amber, because 0 allowed disruptions blocks a node drain but nothing is broken. */
 .port-addr.port-caution code {
   color: var(--caution-text);
 }
@@ -848,11 +726,7 @@ summary.container-group-head::before,
   max-height: 132px;
   overflow: auto;
 }
-/* The <details> defaults to closed (labels are noise until asked for — a Pod can carry 20+ operator-
-   internal labels). But setting `display: flex` above on a direct child of <details> overrides the UA
-   stylesheet's low-specificity `details:not([open]) > :not(summary) { display: none }`, so the chips
-   stayed visible whether open or closed and the "Labels · N" summary was a dead toggle. Re-hide them
-   while collapsed. */
+/* The `display` of .label-chips overrides the browser rule that hides closed <details> content. */
 .drawer-labels:not([open]) .label-chips {
   display: none;
 }
@@ -864,8 +738,6 @@ summary.container-group-head::before,
   font-size: var(--fs-meta);
   max-width: 100%;
   overflow: hidden;
-  /* Each chip is a button — strip the browser defaults so it still reads as a
-     pill but signals "I do something" on hover (a subtle border lift). */
   background: transparent;
   padding: 0;
   font-family: inherit;
@@ -897,8 +769,7 @@ summary.container-group-head::before,
 .label-val {
   color: var(--text);
   padding: 2px 6px;
-  /* Long label values (full image tags, ARN-like strings) wrap rather than being clipped — see
-     the whole value at the cost of taller chips. */
+  /* Wrap, because the whole value matters. */
   white-space: normal;
   overflow-wrap: anywhere;
   min-width: 0;
@@ -925,10 +796,7 @@ summary.container-group-head::before,
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-/* Action cluster at top-right of the drawer header. Overlaid absolutely rather than flexed beside
-   the summary: in the flex layout its width narrowed EVERY summary row (bars, chips, container
-   cards) even though the icons only occupy the top 28px. The panel-coloured pill keeps the icons
-   legible when the summary scrolls beneath them — invisible against the unscrolled header. */
+/* The background keeps the icons readable when the summary scrolls below them. */
 .drawer-actions {
   display: flex;
   align-items: center;
@@ -940,9 +808,6 @@ summary.container-group-head::before,
   background: var(--surface);
   border-radius: var(--radius-m);
 }
-/* Share button: same circular footprint as drawer-close so the two read as a paired action set
-   ("get out", "send"). Subtler default state until hover; flashes green for ~1s on a successful
-   copy via the .copied class. */
 .drawer-share,
 .drawer-back {
   border: 0;
@@ -972,8 +837,6 @@ summary.container-group-head::before,
   background: color-mix(in srgb, var(--health-healthy) 14%, transparent);
 }
 
-/* Tab bar: the tablist plus the full-screen toggle on one row. The bottom keyline lives here so it
-   spans the whole row (toggle included), not just the tabs. */
 .drawer-tabbar {
   flex: 0 0 auto;
   display: flex;
@@ -981,16 +844,12 @@ summary.container-group-head::before,
   padding: 0 12px 0 16px;
   border-bottom: 1px solid var(--keyline);
 }
-/* Pod drawers tab between Logs and Manifest; underline marks the active tab. */
 .drawer-tabs {
   display: flex;
   gap: 2px;
   flex: 1 1 auto;
   min-width: 0;
 }
-/* Full-screen toggle: right-aligned action in the tab bar, available on every tab. Borderless to sit
-   cleanly beside the borderless tabs; icon + word (never icon-only). Accent-tinted when active so the
-   "expanded" mode badges its own state. */
 .drawer-fullscreen {
   margin-left: auto;
   align-self: center;
@@ -1045,7 +904,6 @@ summary.container-group-head::before,
 .drawer-tabs button.active {
   color: var(--accent);
   border-bottom-color: var(--accent);
-  /* Blueprint: the active tab's underline carries a cyan glow so the live tab reads as energized. */
   box-shadow: 0 1px 0 var(--glow);
 }
 .drawer-tabs button:focus-visible {
@@ -1068,13 +926,10 @@ summary.container-group-head::before,
   background: var(--degraded-badge);
   color: #fff;
   border-color: var(--degraded-badge);
-  /* Soft red glow so a Warning-events tab announces trouble at a glance — same vocabulary as
-     the non-healthy card halo. */
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--health-degraded) 22%, transparent);
 }
 
-/* Logs and Manifest are the drawer's two body panels: the active one fills, the other is hidden
-   (display:none, so it leaves the flex flow) while staying mounted to preserve its state. */
+/* The hidden panel stays mounted to keep its state. */
 .logs-panel {
   display: flex;
   flex-direction: column;

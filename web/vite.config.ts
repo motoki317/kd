@@ -1,10 +1,8 @@
 import { defineConfig } from 'vite'
 import solid from '@solidjs/vite-plugin'
 
-// The production build is emitted into the Go server package so it can be embedded
-// via go:embed (see docs/ADR/20260527-architecture-overview.md). In dev, /api is
-// proxied to the Go server so the client and API share an origin (no CORS), and a
-// dev identity header is injected so no forward-auth proxy is needed locally.
+// The Go server embeds the build output (go:embed). The dev proxy gives the client and the API one
+// origin and sends the identity header that the auth proxy sends in production.
 export default defineConfig({
   plugins: [solid()],
   build: {

@@ -8,10 +8,8 @@ import type { Capacity, Health } from './types'
 import { readRawPref, writePref } from './prefs'
 import Sidebar from './components/Sidebar'
 import Topology from './components/Topology'
-// The drawer subtree (manifest viewer, log streamer, usage gauges, kind facts) is interaction-gated:
-// it only matters once a node is selected. Splitting it into its own chunk keeps it off the
-// render-blocking initial bundle, so first paint ships less JS; it prefetches in the background and
-// is ready by the time the operator clicks a card.
+// The drawer is useful only after a selection, so its chunk stays out of the render-blocking
+// bundle.
 const DetailDrawer = lazy(() => import('./components/DetailDrawer'))
 import ContextSwitcher from './components/ContextSwitcher'
 import { applyTheme, loadThemePref, nextThemePref, saveThemePref, type ThemePref } from './theme'
@@ -24,8 +22,6 @@ import { createSidebarHealth } from './sidebarHealth'
 import { createUrlState, createUrlSync, DEFAULT_RELS } from './urlState'
 
 export default function App() {
-  // Where the operator is (ctx/ns) + how the canvas is arranged (group/rels/capRes/orphans/kinds),
-  // seeded from the URL with localStorage fallbacks — see urlState.ts.
   const {
     ctx,
     setCtx,
@@ -46,7 +42,6 @@ export default function App() {
     initialSel,
   } = createUrlState()
 
-  // Contexts/namespaces/kinds bootstrap + the connecting/live/offline ladder — see clusterSession.ts.
   const {
     contextsError,
     refetchContexts,
@@ -69,14 +64,9 @@ export default function App() {
 
   const [selectedId, setSelectedId] = createSignal<string | null>(null)
 
-  // Navigation history: operators walk owner chips and event-source pills to chase a
-  // controller→pod→pod-event trail. Without history, going back means remembering what they had
-  // selected — error-prone after a few hops. A stack of prior selection IDs powers a "back"
-  // button in the drawer. Cleared on namespace/view/ctx change so we don't restore an
-  // ID that no longer exists in the graph.
   const [selectionHistory, setSelectionHistory] = createSignal<string[]>([])
-  // selectAndRemember: the path callers should use whenever a click should be reversible. Plain
-  // setSelectedId stays for cases that shouldn't push (deselection, URL restoration, arrow-key stepping).
+  // Use it for a jump that the drawer's back button must undo. Deselection, URL restore, and
+  // arrow-key steps call setSelectedId directly.
   const selectAndRemember = (next: string) => {
     const prev = selectedId()
     if (prev && prev !== next) setSelectionHistory((h) => [...h, prev])
@@ -91,9 +81,7 @@ export default function App() {
     return true
   }
 
-  // Clicking a legend health spotlights those nodes (fades the rest); click again to clear.
   const [healthFilter, setHealthFilter] = createSignal<Health | null>(null)
-  // Topology search lives here (not in Topology) so it resets on namespace/view change.
   const [search, setSearch] = createSignal('')
   const [showHelp, setShowHelp] = createSignal(false)
   // Without a saved preference, leave the phone canvas unobstructed.
@@ -101,26 +89,18 @@ export default function App() {
     (readRawPref('kd:sidebarHidden') ?? (isNarrowScreen() ? '1' : '0')) === '1',
   )
   createEffect(sidebarHidden, (hidden) => writePref('kd:sidebarHidden', hidden ? '1' : '0'))
-  // Tunable sidebar width: operators with long namespace names want a wider column; those who want
-  // canvas drag it narrow. Persisted (a layout habit, like sidebar-hidden), clamped so a stray drag
-  // can't strand the panel off-screen or starve the canvas. Drives the --sidebar-w token on .body
-  // (which .sidebar reads), so the existing width rule needs no change.
   const SIDEBAR_MIN = 180
   const SIDEBAR_MAX = 480
   const clampSidebar = (w: number) => Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(w)))
   const [sidebarWidth, setSidebarWidth] = createSignal(clampSidebar(Number(readRawPref('kd:sidebarWidth')) || 230))
   createEffect(sidebarWidth, (width) => writePref('kd:sidebarWidth', String(width)))
-  // Shared pointer-drag scaffolding for both edge resizers. Pointer events (not mouse) so it works under
-  // touch/pen; window-level listeners so a fast drag that outruns the 6px handle keeps tracking; the body
-  // class suppresses text selection + sets the col-resize cursor for the whole drag. onDelta receives the
-  // signed pixel delta from the drag start; each resizer maps it to its own value + clamp.
+  // Window listeners keep tracking a fast drag that outruns the 6px handle.
   const startDrag = (e: PointerEvent, onDelta: (dx: number) => void) => {
     e.preventDefault()
     const startX = e.clientX
     const onMove = (ev: PointerEvent) => onDelta(ev.clientX - startX)
-    // End on pointercancel as well as pointerup: on touch/pen the OS can steal the gesture (a system
-    // swipe, a long-press menu) and fire ONLY pointercancel — without it the move/up listeners leak and
-    // the body keeps `resizing-col` (global text-select suppression + a stuck col-resize cursor).
+    // The OS can take over a touch gesture and fire only pointercancel. Without it the listeners
+    // leak and the page keeps the resize cursor.
     const onUp = () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
@@ -132,20 +112,12 @@ export default function App() {
     window.addEventListener('pointercancel', onUp)
     document.body.classList.add('resizing-col')
   }
-  // Drag the divider between the sidebar and canvas: the pixel delta widens the sidebar 1:1.
   const startSidebarResize = (e: PointerEvent) => {
     const startW = sidebarWidth()
     startDrag(e, (dx) => setSidebarWidth(clampSidebar(startW + dx)))
   }
-  // Tunable drawer (resource-detail panel) width — the mirror of the sidebar resizer on the right
-  // edge. Sized RELATIVE TO THE VIEWPORT (vw) rather than a fixed pixel count: a fixed-px panel reads
-  // tiny beside the canvas on a wide monitor, so the width tracks viewport width. Default 45vw,
-  // draggable 15–50vw — operators reading logs/manifests want a wide panel, up to half the viewport. A
-  // 360px FLOOR keeps logs/manifests readable where 15vw would be too narrow on a small screen; the
-  // drawer's own max-width:calc(100% - --canvas-min) (drawer.css) still reserves the canvas floor at
-  // the top end. Persisted as the vw percentage (kd:drawerPct); the resizer retunes it. Drives the
-  // --drawer-w token on .body (which .drawer reads); the vw range is clamped so a stray drag (or stale
-  // persisted value) can't strand the panel off-screen.
+  // A viewport percentage, because a fixed pixel width looks tiny on a wide monitor. The pixel
+  // floor keeps logs readable on a small one, and drawer.css reserves --canvas-min at the top end.
   const DRAWER_MIN_PX = 360
   const DRAWER_MIN_PCT = 15
   const DRAWER_MAX_PCT = 50
@@ -153,17 +125,12 @@ export default function App() {
   const clampDrawer = (p: number) => Math.max(DRAWER_MIN_PCT, Math.min(DRAWER_MAX_PCT, p))
   const [drawerPct, setDrawerPct] = createSignal(clampDrawer(Number(readRawPref('kd:drawerPct')) || DRAWER_DEFAULT_PCT))
   createEffect(drawerPct, (pct) => writePref('kd:drawerPct', String(pct)))
-  // The drawer sits at the right, so it grows LEFTWARD: dragging its left-edge handle left widens it
-  // (opposite sign from the sidebar). The pointer's pixel delta is converted to vw (via innerWidth, the
-  // unit --drawer-w resolves against) so the drag stays 1:1 with the cursor.
   const startDrawerResize = (e: PointerEvent) => {
     const startPct = drawerPct()
     const pxPerVw = window.innerWidth / 100
     startDrag(e, (dx) => setDrawerPct(clampDrawer(startPct - dx / pxPerVw)))
   }
-  // REACTIVE phone-width signal for overlay gating (isNarrowScreen is a one-shot read): while the
-  // sidebar OVERLAYS the canvas, the covered surface must leave the Tab order (inert below) — a
-  // keyboard user tabbing the overlay otherwise lands on invisible toolbar chips under it.
+  // Reactive, unlike isNarrowScreen(), because `inert` below must follow a resize.
   const [narrowScreen, setNarrowScreen] = createSignal(isNarrowScreen())
   if (typeof matchMedia === 'function') {
     const mq = matchMedia(NARROW_SCREEN_QUERY)
@@ -171,10 +138,6 @@ export default function App() {
     mq.addEventListener('change', onMq)
     onCleanup(() => mq.removeEventListener('change', onMq))
   }
-  // Theme preference: light / dark / system, cycled from a topbar toggle. The effect
-  // persists the choice and re-stamps <html data-theme>; index.tsx already applied it pre-render.
-  // When the choice is 'system', track OS scheme changes live so the canvas follows a mid-session
-  // OS flip — the explicit pins ignore the OS, so we tear the listener down when not on 'system'.
   const [themePref, setThemePref] = createSignal<ThemePref>(loadThemePref())
   createEffect(themePref, (pref) => {
     saveThemePref(pref)
@@ -186,16 +149,10 @@ export default function App() {
     return () => mq.removeEventListener('change', onChange)
   })
   const [graph, setGraph] = createStore<GraphState>(emptyState())
-  // The cluster-wide capacity feed (all Nodes + Pods across every namespace, with live usage) the
-  // Nodes group-by draws. Independent of the namespace-scoped graph: a node hosts pods from every
-  // namespace, so the view always shows the whole cluster and dims pods outside the selected
-  // namespace. Null until the first `capacity` event; cleared on resubscribe.
   const [capacity, setCapacity] = createSignal<Capacity | null>(null)
 
   const nodes = createMemo(() => Object.values(graph.nodes))
   const edges = createMemo(() => graph.edges)
-  // Selection-derived state for the drawer (capacity-feed fallback, live usage, the "deleted"
-  // terminal state) — see selection.ts.
   const {
     capById,
     selectedNode,
@@ -207,11 +164,8 @@ export default function App() {
     selectionDeleted,
   } = createSelectionDetails({ selectedId, graph, capacity, nodes, live: connected })
 
-  // Keep the lazy drawer subtree off the render-blocking initial load: don't mount it (and thus
-  // don't fetch its chunk) until either a node is selected or the browser goes idle after first
-  // paint. The flag latches true and never flips back, so once mounted the drawer STAYS mounted —
-  // its slide-out animation depends on the node lingering through unmount, which a bare
-  // `Show when={selected}` would cut short. Idle-prefetch means it's ready before the first click.
+  // Once mounted, the drawer stays mounted: its slide-out animation needs the node after
+  // deselection, which `<Show when={selected}>` would remove.
   const [drawerMounted, setDrawerMounted] = createSignal(false)
   onSettled(() => {
     const ric = (globalThis as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback
@@ -219,18 +173,13 @@ export default function App() {
     else setTimeout(() => setDrawerMounted(true), 200)
   })
 
-  // A URL-seeded "Kind/name" selection to restore once its node appears in the graph (UIDs aren't
-  // stable across reloads, so we key the link on the stable identity).
+  // "Kind/name" from the URL, because UIDs change when a resource is recreated.
   let pendingSel = initialSel
   const linkedCtx = untrack(ctx)
   const linkedNamespace = untrack(namespace)
 
-  // Mirror the view state back into the URL (replace, not push) — see urlState.ts.
   createUrlSync({ ctx, contextsInfo, namespace, groupBy, relFilter, capResource, showOrphaned, kindFilter, selectedNode })
 
-  // Reflect ctx + ns + view in the tab title so operators with multiple cluster tabs can tell
-  // them apart from the OS chrome (and re-find one in a tab-switcher). Format: "ns · ctx · kd"
-  // when both are known, falling back gracefully — the trailing "kd" anchors recognition.
   createEffect(() => {
     const parts: string[] = []
     if (namespace()) parts.push(namespaceLabel(namespace()!))
@@ -241,13 +190,12 @@ export default function App() {
     document.title = title
   })
 
-  // Restore a URL-seeded selection once its node arrives (then stop tracking). Search the namespace
-  // graph first, then the cluster-wide capacity feed — a Nodes-view deep-link can name a pod that lives
-  // only in capById (the cluster-scope Nodes case), which the graph snapshot never holds.
+  // The Nodes view can link to a Pod that only the capacity feed holds.
   createEffect(
     () => {
       if (!pendingSel) return null
-      // Once the operator selects something or leaves the linked place, a late match would steal the selection.
+      // Once the operator selects something or leaves the linked place, a late match would steal
+      // the selection.
       const left = (linkedCtx && ctx() !== linkedCtx) || (linkedNamespace && namespace() !== linkedNamespace)
       const match = uniqueSelection([...nodes(), ...capById().values()], pendingSel, namespace())
       return { stale: !!selectedId() || !!left, id: match?.id }
@@ -259,28 +207,22 @@ export default function App() {
     },
   )
 
-  // The live connection dot pings once per SSE data event (snapshot/patch): a one-shot animation
-  // re-armed by removing the class, forcing a reflow, then re-adding it — so rapid patches each
-  // restart it. Static at rest (no events → no animation → zero idle compositing); the perpetual
-  // heartbeat this replaces cost ~5% idle CPU redrawing the canvas every refresh. See topbar.css.
+  // The dot animates once per event. An endless animation costs about 5% CPU on an idle page.
   let connDotRef: HTMLSpanElement | undefined
   let lastPing = 0
   const pingLive = () => {
     const el = connDotRef
     if (!el || !el.isConnected) return
-    // Throttle to ~1/s: a busy cluster patches faster than the 0.5s ping, and re-arming every patch
-    // would keep the animation (and full-canvas compositing) running continuously — the very idle
-    // cost this replaces. One ping/sec under load reads as "very live" and stays bounded.
+    // A busy cluster patches faster than the 0.5 s ping, which would keep the animation running all
+    // the time.
     const t = performance.now()
     if (t - lastPing < 1000) return
     lastPing = t
     el.classList.remove('conn-ping')
-    void el.offsetWidth
+    void el.offsetWidth // restarts the animation
     el.classList.add('conn-ping')
   }
 
-  // The SSE graph feed: (re)subscribes on ctx/ns change and applies snapshot/patch/summary/capacity
-  // events — see graphSubscription.ts.
   const { setReconnectTick } = createGraphSubscription({
     ctx,
     namespace,
@@ -305,11 +247,8 @@ export default function App() {
     },
   })
 
-  // Sidebar rows reconciled from the merged poll+live health + the favicon attention badge — see sidebarHealth.ts.
   const { sidebarNs } = createSidebarHealth({ mergedNamespaces })
 
-  // Global keyboard shortcuts (returns the ref-setter for the search box "/" focuses) — see
-  // appKeyboard.ts. Deliberately four bindings; everything else is click-driven.
   const { searchRef } = createAppKeyboard({
     nodes,
     search,
@@ -327,11 +266,6 @@ export default function App() {
   return (
     <div class="app">
       <header class="topbar">
-        {/* Clickable home: resets grouping + relationships + filters + selection without touching
-            the namespace. Operators land on the default "group by relationship,
-            ownership only, no spotlight" stance — without hunting for the right controls. */}
-        {/* Sidebar toggle: the only way to reclaim (or restore) the namespace column. Far left,
-            directly above the panel it controls (proximity); shares the topbar-utility chrome. */}
         <button
           class="sidebar-btn"
           type="button"
@@ -341,7 +275,6 @@ export default function App() {
           aria-label={sidebarHidden() ? 'Show the namespace sidebar' : 'Hide the namespace sidebar'}
           onClick={() => setSidebarHidden((v) => !v)}
         >
-          {/* panel-left glyph: frame + divider marking the column being toggled */}
           <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
             <rect x="3" y="4.5" width="18" height="15" rx="2" />
             <line x1="9.5" y1="4.5" x2="9.5" y2="19.5" />
@@ -361,10 +294,6 @@ export default function App() {
             setSelectedId(null)
           }}
         >
-          {/* Brand mark: a tiny stacked-tier glyph that echoes the ownership tree the
-              dashboard draws (a controller over its children). Pure decoration — the "kd" text
-              still carries the name — but anchors the topbar so the brand reads as a logo rather
-              than a bare lowercase word. */}
           <svg class="brand-mark" viewBox="0 0 16 16" width="20" height="20" aria-hidden="true">
             <rect x="5" y="2" width="6" height="2.4" rx="1" />
             <rect x="3" y="6.6" width="10" height="2.4" rx="1" />
@@ -374,11 +303,6 @@ export default function App() {
         </button>
         <ContextSwitcher info={contextsInfo()} current={ctx()} onSelect={setCtx} />
         <Show when={namespace()}>
-          {/* Breadcrumb keeps context (which ns + view) visible regardless of where the eye is —
-              sidebar highlight only helps when the operator is looking at the sidebar. When the
-              cluster pseudo-namespace is active, a server-box icon precedes the text to reinforce
-              "this is cluster scope, not a namespace" without requiring the user to read the
-              brackets. */}
           <span class="crumb">
             <span class="crumb-sep">›</span>
             <Show when={namespace() === CLUSTER_SCOPE}>
@@ -395,15 +319,8 @@ export default function App() {
           </span>
         </Show>
         <div class="topbar-spacer" />
-        {/* The group-by segmented control + relationship/health/kind filters all live together in
-            the Topology toolbar now (one control surface on the canvas), so the topbar stays just
-            brand · context · breadcrumb · status · theme. */}
-        {/* When offline, the conn pill becomes clickable as a manual reconnect:
-            EventSource auto-reconnects, but on a long backoff — operators who know the server is
-            back shouldn't have to wait it out. role/title shift to reflect the affordance.
-            Hidden entirely in the no-access / not-signed-in states: with no namespace there is no
-            stream for the pill to describe, and "connecting…" would promise progress that can
-            never come. */}
+        {/* After an HTTP error, only the slow watchdog in api.ts reconnects, so the pill is a manual retry.
+            Without a namespace no stream opens, and "connecting…" would never end. */}
         <Show when={!noNamespaces() && !authFailed()}>
         <Show
           when={connState() === 'offline'}
@@ -429,9 +346,8 @@ export default function App() {
             aria-label="Reconnect to the cluster"
             title="Offline — click to reconnect"
             onClick={() => {
-              // With no namespace (the list itself failed) the subscribe effect has nothing to
-              // re-run against — retry the failed bootstrap fetches too, so one button serves
-              // every failure class.
+              // Without a namespace the graph stream has nothing to reopen, so retry the failed
+              // lists too.
               if (contextsError()) refetchContexts()
               if (namespacesError()) refetchNamespaces()
               setReconnectTick((n) => n + 1)
@@ -441,9 +357,6 @@ export default function App() {
           </button>
         </Show>
         </Show>
-        {/* Theme toggle: one button cycles system → light → dark. The glyph names the
-            CURRENT mode (auto/sun/moon) and the title spells out what a click switches to, so the
-            three-way control stays legible without a dropdown stealing topbar width. */}
         <button
           class="theme-btn"
           type="button"
@@ -453,7 +366,6 @@ export default function App() {
         >
           <Switch>
             <Match when={themePref() === 'light'}>
-              {/* sun */}
               <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
                 <circle cx="12" cy="12" r="4.2" />
                 <g stroke-linecap="round">
@@ -469,13 +381,11 @@ export default function App() {
               </svg>
             </Match>
             <Match when={themePref() === 'dark'}>
-              {/* moon */}
               <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
                 <path d="M20 14.5A8 8 0 0 1 9.5 4a7 7 0 1 0 10.5 10.5z" />
               </svg>
             </Match>
             <Match when={themePref() === 'system'}>
-              {/* auto: half-filled disc reading "follows the OS" */}
               <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
                 <circle cx="12" cy="12" r="8.5" />
                 <path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none" />
@@ -488,9 +398,8 @@ export default function App() {
         </button>
       </header>
 
-      {/* A sibling of the topbar, NOT a child: inside the header's flex row a full-width strip
-          collapses the items beside it (the zero-basis flex-wrap trap). role=status so screen
-          readers hear the silent redirect too. */}
+      {/* Not a child of the topbar: a full-width strip in that wrapping flex row collapses the
+          items beside it. */}
       <Show when={nsNotice()}>
         <div class="ns-notice" role="status">
           {nsNotice()}
@@ -506,8 +415,8 @@ export default function App() {
           selected={namespace()}
           onSelect={(name) => {
             setNamespace(name)
-            // A phone-width sidebar overlays the canvas, so picking a namespace dismisses it —
-            // the operator's next move is reading the topology it was covering.
+            // On a phone the sidebar covers the topology that the operator picked the namespace
+            // for.
             if (isNarrowScreen()) setSidebarHidden(true)
           }}
           loading={namespacesLoading()}
@@ -516,10 +425,8 @@ export default function App() {
           flash={nsFlash()}
           onJumpToTrouble={jumpToTrouble}
         />
-        {/* Drag handle to retune the sidebar width. A focusable separator (WAI-ARIA window-splitter
-            model) so the column is resizable by keyboard too — ←/→ nudge, Home/End jump to the
-            min/max — keeping the four GLOBAL shortcuts intact (these are scoped to the handle, like
-            the tablist arrows). Hidden when the sidebar is collapsed or overlaying (phone width). */}
+        {/* A focusable separator (WAI-ARIA window splitter), so the arrow keys, Home, and End
+            also resize it. */}
         <Show when={!sidebarHidden()}>
           <div
             class="sidebar-resizer"
@@ -541,9 +448,8 @@ export default function App() {
             }}
           />
         </Show>
-        {/* While the sidebar OVERLAYS the canvas (phone width), everything under it leaves the Tab
-            order — without inert, a keyboard user tabbing the overlay lands on invisible toolbar
-            chips beneath it. Desktop side-by-side keeps both surfaces interactive. */}
+        {/* On a phone the sidebar covers the canvas, so the covered controls must leave the Tab
+            order. */}
         <main class="main" inert={narrowScreen() && !sidebarHidden()}>
           <Topology
             nodes={nodes()}
@@ -554,7 +460,6 @@ export default function App() {
             onKindFilter={toggleKind}
             onHealthFilter={(h) => setHealthFilter(h)}
             onClearFilters={() => {
-              // Same effect as Escape with no selection: reset every filter at once.
               setSearch('')
               setHealthFilter(null)
               setKindFilter(new Set<string>())
@@ -563,11 +468,6 @@ export default function App() {
             offline={connState() === 'offline'}
             noAccess={noNamespaces()}
             authFailed={authFailed()}
-            // The active context's cache-build error (expired credentials, unreachable API) — the
-            // diagnosis behind an offline state. Without it the empty-state's "use retry" sends an
-            // operator with an expired SSO session into a retry loop; the reason ("getting
-            // credentials: exec…") names the actual fix. Only the switcher's disabled-option
-            // tooltip carried it before, which native selects barely surface.
             offlineReason={contextsInfo()?.contexts.find((c) => c.name === ctx())?.error}
             groupBy={groupBy()}
             onGroupBy={setGroupBy}
@@ -587,7 +487,8 @@ export default function App() {
             onDeselect={() => setSelectedId(null)}
           />
           <Show when={drawerMounted() || drawerNode()}>
-          {/* A tab that outlives a redeploy cannot load the chunk. It loses the drawer, not the page. */}
+          {/* A tab that outlives a redeploy cannot load the chunk. It loses the drawer, not the
+              page. */}
           <Errored fallback={(err) => void console.error('drawer:', err())}>
           <Loading>
           <DetailDrawer
@@ -597,17 +498,12 @@ export default function App() {
             usage={selectedUsage()}
             workloadUsage={selectedWorkloadUsage()}
             hostCapacity={selectedHostCapacity()}
-            // A cross-reference jump pushes history so the drawer back button walks back to
-            // the resource the operator came from. selectAndRemember pushes the prior selection only
-            // when changing to a different node — so re-selecting the same node is a no-op.
             onNavigateRef={(ref) => {
               const match = uniqueSelection(Object.values(graph.nodes), ref)
               if (match) selectAndRemember(match.id)
               return !!match
             }}
-            // The host chip can't resolve through the namespace graph (a Pod's Node never rides along),
-            // so jump explicitly: switch to the Nodes view and select the Node out of the cluster-wide
-            // capacity feed, which is the only place its UID is known.
+            // The namespace graph never holds a Node, so find it in the capacity feed.
             onGoToNode={(host) => {
               setGroupBy('nodes')
               const node = [...capById().values()].find((n) => n.kind === 'Node' && n.name === host)
@@ -629,9 +525,8 @@ export default function App() {
         </main>
       </div>
 
-      {/* Always present (not behind a Show) so the live region exists before its text changes —
-          a region inserted at the same time as its content doesn't reliably announce. Visually
-          hidden; speaks the selection to assistive tech as j/k steps through the graph. */}
+      {/* Always present: screen readers do not reliably announce a live region that is inserted
+          with its text. */}
       <div class="sr-only" role="status" aria-live="polite">
         {selectionAnnouncement()}
       </div>
@@ -639,11 +534,6 @@ export default function App() {
       <Show when={showHelp()}>
         <div class="help-backdrop" onClick={() => setShowHelp(false)}>
           <div class="help-panel" role="dialog" aria-label="Help" onClick={(e) => e.stopPropagation()}>
-            {/* About: logo, name, one-line description, and the running binary's build identity
-                (version + commit). Reference, not interactive surface — a new operator opening this
-                card sees what kd is and which build is live. The card stays one column with no
-                internal scroll; the keyboard surface below is still the four bindings — if THAT
-                regrows past what an operator can hold in their head, trim it (see appKeyboard.ts). */}
             <div class="help-about">
               <svg class="help-logo" viewBox="0 0 16 16" width="30" height="30" aria-hidden="true">
                 <rect x="5" y="2" width="6" height="2.4" rx="1" />
@@ -653,9 +543,6 @@ export default function App() {
               <div class="help-about-body">
                 <div class="help-about-name">
                   kd
-                  {/* Official GitHub mark beside the title, sized to it; links to the repo in a new
-                      tab. Icon-only by user direction — the adjacent title + the title tooltip carry
-                      the meaning. */}
                   <a
                     class="help-gh"
                     href="https://github.com/motoki317/kd"
@@ -678,8 +565,6 @@ export default function App() {
                 </p>
                 <Show when={contextsInfo()?.build}>
                   {(build) => (
-                    // version + commit are DATA (Plex Mono). The commit chip is shown only when the
-                    // version doesn't already carry the SHA (a clean tag) — see showCommitChip.
                     <div class="help-build">
                       <span class="help-build-version">{build().version}</span>
                       <Show when={showCommitChip(build())}>
@@ -708,8 +593,6 @@ export default function App() {
               </li>
             </ul>
             <h3>Lines on the map</h3>
-            {/* Legend matching the topology rendering — the only cue is shape, not colour. Solid =
-                ownership backbone; dashed = any other relationship (hover an edge for its kind). */}
             <ul class="help-edges">
               <li>
                 <svg viewBox="0 0 36 10" width="36" height="10" aria-hidden="true">

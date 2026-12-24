@@ -43,24 +43,21 @@ describe('filterLogLines', () => {
 
   it('hides lines whose detected level is toggled off, keeping unleveled lines', () => {
     const lvlLines: LogEntry[] = [
-      { pod: 'a', line: 'E0521 12:00:00.0 1 main.go:1] boom' }, // error
-      { pod: 'a', line: 'W0521 12:00:00.0 1 main.go:2] careful' }, // warn
-      { pod: 'a', line: 'I0521 12:00:00.0 1 main.go:3] hello' }, // info
-      { pod: 'a', line: 'just some output with no level' }, // unleveled → always kept
+      { pod: 'a', line: 'E0521 12:00:00.0 1 main.go:1] boom' },
+      { pod: 'a', line: 'W0521 12:00:00.0 1 main.go:2] careful' },
+      { pod: 'a', line: 'I0521 12:00:00.0 1 main.go:3] hello' },
+      { pod: 'a', line: 'just some output with no level' },
     ]
-    // Hiding info drops only the info line; the unleveled line survives.
     expect(filterLogLines(lvlLines, '', false, new Set(['info'])).map((l) => l.line)).toEqual([
       'E0521 12:00:00.0 1 main.go:1] boom',
       'W0521 12:00:00.0 1 main.go:2] careful',
       'just some output with no level',
     ])
-    // "Errors + warnings only" = hide info and debug.
     expect(filterLogLines(lvlLines, '', false, new Set(['info', 'debug'])).map((l) => l.line)).toEqual([
       'E0521 12:00:00.0 1 main.go:1] boom',
       'W0521 12:00:00.0 1 main.go:2] careful',
       'just some output with no level',
     ])
-    // An empty hidden set is a no-op (every line kept).
     expect(filterLogLines(lvlLines, '', false, new Set())).toHaveLength(4)
   })
 
@@ -70,19 +67,16 @@ describe('filterLogLines', () => {
       { pod: 'a', line: 'I0521 1 db pool warmed' },
       { pod: 'a', line: 'E0521 1 cache miss' },
     ]
-    // query "db" + hide info → only the error line mentioning db.
     expect(filterLogLines(lvlLines, 'db', false, new Set(['info'])).map((l) => l.line)).toEqual([
       'E0521 1 db connection refused',
     ])
   })
 
   it('matches case-sensitively when asked', () => {
-    // Case-insensitive "ERROR" matches both the upper-case level and the prose "error".
     expect(filterLogLines(lines, 'ERROR', false).map((l) => l.line)).toEqual([
       'ERROR failed to connect to db',
       'error: retrying connection',
     ])
-    // Case-sensitive "ERROR" matches only the upper-case level line.
     expect(filterLogLines(lines, 'ERROR', true).map((l) => l.line)).toEqual(['ERROR failed to connect to db'])
   })
 })
@@ -110,10 +104,10 @@ describe('parseJsonLog', () => {
   })
   it('returns null for non-JSON, arrays, and objects without a string message — they stay raw', () => {
     expect(parseJsonLog('plain text line')).toBeNull()
-    expect(parseJsonLog('E0521 12:00:00 main.go:42] boom')).toBeNull() // klog, not JSON
+    expect(parseJsonLog('E0521 12:00:00 main.go:42] boom')).toBeNull()
     expect(parseJsonLog('[1,2,3]')).toBeNull()
-    expect(parseJsonLog('{"level":"info","count":3}')).toBeNull() // no message field
-    expect(parseJsonLog('{"message":42}')).toBeNull() // message not a string
+    expect(parseJsonLog('{"level":"info","count":3}')).toBeNull()
+    expect(parseJsonLog('{"message":42}')).toBeNull()
     expect(parseJsonLog('{ not valid json')).toBeNull()
   })
   it('yields empty extras when the only fields are the message and dropped keys', () => {
@@ -123,7 +117,6 @@ describe('parseJsonLog', () => {
 
 describe('parseLogfmtLog', () => {
   it('leads with the message and drops time/level metadata that dominates a logfmt left edge', () => {
-    // The real argocd-dex shape dogfooded on staging — time/level eat the scannable left, msg is buried.
     const line = 'time="2026-06-05T08:26:36Z" level=info msg="ArgoCD Dex Server is starting" built="2026-05-28T11:30"'
     expect(parseLogfmtLog(line)).toEqual({ message: 'ArgoCD Dex Server is starting', extras: 'built=2026-05-28T11:30' })
   })
@@ -137,9 +130,9 @@ describe('parseLogfmtLog', () => {
     expect(parseLogfmtLog('ts=2026 level=info msg=ready')).toEqual({ message: 'ready', extras: '' })
   })
   it('leaves non-logfmt lines raw — klog, prose, and pairs without a msg field', () => {
-    expect(parseLogfmtLog('E0521 12:00:00 main.go:42] boom')).toBeNull() // klog: no leading key=
-    expect(parseLogfmtLog('starting server on port 8080')).toBeNull() // prose
-    expect(parseLogfmtLog('level=info component=db connected')).toBeNull() // structured but no message to lead with
+    expect(parseLogfmtLog('E0521 12:00:00 main.go:42] boom')).toBeNull()
+    expect(parseLogfmtLog('starting server on port 8080')).toBeNull()
+    expect(parseLogfmtLog('level=info component=db connected')).toBeNull()
   })
 })
 
@@ -156,13 +149,9 @@ describe('parseLogLevel', () => {
     expect(parseLogLevel('severity=DEBUG trace data')).toBe('debug')
   })
   it('finds the level in a JSON line even when it sits after a long leading message', () => {
-    // pino/bunyan and other message-first loggers put `level` past the first 64 chars; the badge/
-    // level-filter/jump-to-error must still classify it (the head-only scan missed it).
     expect(parseLogLevel('{"message":"this message is intentionally quite long to push things","level":"error"}')).toBe('error')
     expect(parseLogLevel('{"msg":"a fairly verbose human-readable line that runs well past sixty chars","log.level":"WARN"}')).toBe('warn')
-    // The whole-line scan is gated to JSON: a stray "level=" deep in an UNSTRUCTURED line (past the
-    // 64-char head) stays unbadged, so prose can't hijack the badge. The prefix here runs well past
-    // 64 chars before "level=" appears.
+    // Outside JSON only the first 64 characters count.
     expect(parseLogLevel('plain unstructured prose that rambles on at considerable length before mentioning level=error')).toBeNull()
   })
   it('detects an uppercase level token after a timestamp or in brackets', () => {
@@ -171,23 +160,17 @@ describe('parseLogLevel', () => {
     expect(parseLogLevel('12:00:00 INFO started')).toBe('info')
   })
   it('detects a bare lowercase level field at the line start or after a timestamp', () => {
-    // VictoriaMetrics / zap-console / many Go loggers: "<RFC3339 ts>\t<level>\t<source>\t<msg>". The
-    // level is a standalone LOWERCASE field — not key=value, not an UPPERCASE token — so the older
-    // rules missed it and the line went unbadged.
     expect(parseLogLevel('2026-05-21T12:00:00.000Z\tinfo\tlib/scrape/scraper.go:114\treading configs')).toBe('info')
     expect(parseLogLevel('2026-05-21T12:00:00.000Z\twarn\tlib/storage.go:9\tdisk nearly full')).toBe('warn')
-    // Space-separated date + time (two leading tokens) before the level, too.
     expect(parseLogLevel('2026-05-21 12:00:00,123 error connection refused')).toBe('error')
-    // A console logger with no timestamp that leads with the level.
     expect(parseLogLevel('debug entering handler')).toBe('debug')
   })
   it('does NOT badge a lowercase level word buried in prose', () => {
     expect(parseLogLevel('handled request, no error occurred')).toBeNull()
     expect(parseLogLevel('starting server on :8080')).toBeNull()
-    // A level word must be a whole token in the leading slot — a substring or a non-leading token stays prose.
-    expect(parseLogLevel('information about the cluster follows')).toBeNull() // "info" is a substring of a word
-    expect(parseLogLevel('traceback (most recent call last):')).toBeNull() // "trace" is a substring of a word
-    expect(parseLogLevel('2026 errors were logged today')).toBeNull() // level word not in the field slot
+    expect(parseLogLevel('information about the cluster follows')).toBeNull()
+    expect(parseLogLevel('traceback (most recent call last):')).toBeNull()
+    expect(parseLogLevel('2026 errors were logged today')).toBeNull()
   })
   it('folds fatal/panic into error and trace into debug', () => {
     expect(parseLogLevel('FATAL boom')).toBe('error')

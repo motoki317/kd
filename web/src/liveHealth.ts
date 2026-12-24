@@ -1,13 +1,6 @@
-// The per-namespace live-health cache: real-time SSE `summary` events accumulated and merged over the
-// namespaces health stream (a coarse cluster-wide refresh, ~15s cadence), so the sidebar shows each
-// namespace's freshest known health without flapping as the operator navigates. Extracted from the
-// cluster session as a factory taking plain accessors, so the context/generation gating is
-// unit-testable (liveHealth.test.ts) without the namespaces stream.
-//
-// Background: the SSE `summary` is per-stream and carries NO namespace name — it is implicitly the open
-// namespace's. The old code kept it in a single signal cleared on every switch, so the open row showed
-// real-time truth while every other row (and the open one the instant you left) showed the ≤15s-stale
-// poll; navigating in/out of a namespace whose health changed in that window flapped its dot and count.
+// The graph stream reports the health of the open namespace at once. The namespace list can be up
+// to 15 s behind. Merging both here keeps a row's last live value after the operator leaves the
+// namespace, so its dot does not flip back to an old state.
 
 import { createMemo, createStore, type Accessor } from 'solid-js'
 import type { NamespaceInfo, NamespaceSummary } from './api'
@@ -21,12 +14,8 @@ export function createLiveHealth(deps: {
   const { ctx, namespaceList, pollGen } = deps
   const [liveByNs, setLiveByNs] = createStore<Record<string, LiveHealth>>({})
 
-  // Record a stream's summary into the cache, keyed by namespace and tagged with the context it was
-  // streamed FOR plus the current poll generation. Guarded against a late event from a torn-down
-  // EventSource of a previous context (EventSource.close() does not retract already-queued handlers):
-  // such an event must not clobber the new context's valid entry for a same-named namespace. The
-  // merge also filters by context, so this guard is belt-and-suspenders — together they make a
-  // same-named namespace across clusters impossible to cross-contaminate.
+  // EventSource.close() does not cancel events that are already queued. A late event from the
+  // previous context must not overwrite a namespace of the same name.
   const recordSummary = (eventCtx: string, ns: string, summary: NamespaceSummary) => {
     if (eventCtx !== ctx()) return
     setLiveByNs((live) => {
@@ -34,10 +23,6 @@ export function createLiveHealth(deps: {
     })
   }
 
-  // A single glitch-free memo folding the three sources (poll list + live cache + poll generation),
-  // so the sidebar projection re-runs exactly when the merged value changes — the property the
-  // sidebar relies on to avoid the cluster-switch stale-latch. The current context is read here so the
-  // merge can drop entries belonging to a previous one.
   const mergedNamespaces = createMemo(() => mergeNamespaceHealth(namespaceList(), liveByNs, pollGen(), ctx()))
 
   return { mergedNamespaces, recordSummary }

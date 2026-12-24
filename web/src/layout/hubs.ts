@@ -1,6 +1,3 @@
-// Hub-leaf folding: detect high-fanout parents (hubs), grid-wrap their degree-1 leaves into
-// per-kind blocks, and fold each crowded kind behind its own "+N more" pill.
-
 import type { EdgeType, KEdge, KNode } from '../types'
 import {
   byName,
@@ -15,9 +12,7 @@ import {
 } from './core'
 import { pillId, pillNode, splitForFold } from './collapse'
 
-// blockDims lays a per-kind block's m cells column-major into a vertical-first grid: rows fill down
-// to LEAF_COL_MAX before a second column starts, so a collapsed block (m ≤ COLLAPSE_VISIBLE+1) is one
-// tall column with the pill at the bottom, and an expanded block wraps rather than running off-screen.
+// Fills a column to LEAF_COL_MAX before the next one starts.
 export function blockDims(m: number): { cols: number; rows: number; w: number; h: number } {
   const rows = Math.min(m, LEAF_COL_MAX)
   const cols = Math.ceil(m / rows)
@@ -29,8 +24,6 @@ export function blockDims(m: number): { cols: number; rows: number; w: number; h
   }
 }
 
-// A LeafBlock is one kind's cards (+ its optional "+N older" pill) under a hub, laid as its own
-// column block.
 export interface LeafBlock {
   kind: string
   cells: Array<KNode & { collapse?: CollapseMeta; collapseGroup?: string }>
@@ -42,22 +35,12 @@ export interface LeafBlock {
 
 export interface Hub {
   id: string
-  // Per-kind blocks. All sit at the SAME depth (one rank to the hub's right)
-  // because they are all direct children of the hub — depth must not vary by kind. They stack along
-  // the cross-flow axis (down the column), each a vertical run so same-kind cards group and the
-  // pill lands at the bottom of its run.
+  // All blocks have the same depth, because they are all direct children of the hub.
   blocks: LeafBlock[]
-  // One entry per "+N older" pill folded out of this hub's leaves: the pill id and the edge type to
-  // bundle from the hub to it (all hidden same-kind siblings shared the hub via this relationship).
+  // `type` is the relationship that the hidden leaves share with the hub.
   pills: { id: string; type: EdgeType }[]
 }
 
-// collapseHubLeaves groups a hub's degree-1 leaves per kind into separate blocks (Services together,
-// Secrets together, …) and folds each kind independently: the first + last cards of a kind stay and
-// its hidden middle folds behind that kind's own "+N more" pill (D5). A kind's hidden leaves
-// vanish from the component — their only edge was to the hub — replaced by one bundled hub→pill edge
-// (D6) typed by the relationship they shared with the hub. Each cell of a folded kind
-// carries its collapseGroup so Topology frames the kinds separately.
 function collapseHubLeaves(
   hubId: string,
   leaves: KNode[],
@@ -72,7 +55,7 @@ function collapseHubLeaves(
   }
   const blocks: LeafBlock[] = []
   const pills: { id: string; type: EdgeType }[] = []
-  // Stable kind order so a hub's blocks keep their left-to-right slots across SSE patches.
+  // Sorted, so that the blocks keep their places when a patch arrives.
   for (const [kind, list] of [...byKind.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     const key = `sib:${hubId}:${kind}`
     const isExpanded = expanded.has(key)
@@ -80,22 +63,16 @@ function collapseHubLeaves(
     const cells: Array<KNode & { collapse?: CollapseMeta; collapseGroup?: string }> = [...split.visible]
     if (split.hidden.length) {
       const meta: CollapseMeta = { key, groupKind: kind, hidden: split.hidden, expanded: isExpanded }
-      const id = pillId(key) // the bundled hub→pill edge below must target the same id pillNode mints
-      // Splice the pill into its slot in the column — between the first and last cards while collapsed,
-      // at the bottom once expanded — so the kind reads in one stable natural order whichever way.
+      const id = pillId(key)
       cells.splice(split.pillIndex, 0, { ...pillNode(key, split.hidden.length), collapse: meta })
-      // Bundle the hub's edges to the hidden siblings into one hub→pill edge — but only while
-      // collapsed. Expanded, the siblings are drawn as real leaves with their own hub edges, so the
-      // pill is a bare re-collapse toggle with no edge.
+      // Only while collapsed. When expanded, the siblings have their own edges.
       if (!isExpanded) {
         const hid = new Set(split.hidden.map((h) => h.id))
         const e = edges.find((x) => (x.from === hubId && hid.has(x.to)) || (x.to === hubId && hid.has(x.from)))
         pills.push({ id, type: e ? e.type : 'ownerReference' })
       }
     }
-    // Frame a block only when its kind actually folds (i.e. it has a "+ show N more" pill), so the
-    // grouping border and the show-more affordance appear together — a kind small enough to show in
-    // full needs no border. Tag each cell with the per-kind frame key so connGroups can box it.
+    // Only a folded kind gets a frame.
     const frameKey = split.hidden.length ? key : undefined
     const tagged = frameKey ? cells.map((c) => ({ ...c, collapseGroup: frameKey })) : cells
     blocks.push({ kind, cells: tagged, ...blockDims(tagged.length) })
@@ -103,32 +80,23 @@ function collapseHubLeaves(
   return { blocks, pills }
 }
 
-// findHubs detects nodes whose many degree-1 CHILDREN should be grid-wrapped. A leaf is wrapped
-// beside its hub. Only fan-OUT children are wrapped — a fan-IN hub's many parents
-// stay in the Dagre skeleton so they align in their own depth column rather than folding into a
-// confusing partial frame (see the per-hub note below).
 export function findHubs(nodes: KNode[], edges: KEdge[], expanded: ReadonlySet<string>, prioritize?: (n: KNode) => boolean): { hubs: Hub[]; wrapped: Set<string> } {
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const outdeg = new Map<string, number>()
   for (const e of edges) outdeg.set(e.from, (outdeg.get(e.from) ?? 0) + 1)
 
-  // A wrappable fan-out leaf is a SINK — it owns no children (out-degree 0). It may still have MORE
-  // than one PARENT: an Argo Application is owned by an ApplicationSet yet also refers to an AppProject,
-  // so keying off total degree (the old degree===1 test) left every such multi-parent leaf unwrapped —
-  // the argocd "long ungrouped column" report. Each leaf is claimed by ONE primary hub so it is wrapped
-  // exactly once: an ownerReference parent wins over a looser refers parent, ties broken by id for
-  // determinism. Secondary parents keep their honest edges to whatever stays visible. Only the child
-  // (fan-out) side is wrapped — a shared target's many PARENTS stay in the skeleton (see the note below).
+  // A leaf has no children but can have several parents: an Argo CD Application has an
+  // ApplicationSet and an AppProject. Exactly one parent wraps it, and an ownerReference wins over
+  // a looser reference.
   const ownerPrio = (e: KEdge) => (e.type === 'ownerReference' ? 0 : 1)
   const parentsOf = new Map<string, KEdge[]>()
   for (const e of edges) {
     const leaf = byId.get(e.to)
-    if (!leaf || leaf.kind === COLLAPSE_KIND) continue // missing or a pre-folded pill is not a wrappable leaf
-    // Fold ownership: a leaf already framed by foldSiblingSubtrees (its sibling group reached here
-    // because a sibling owns a subtree) is OFF-LIMITS — re-folding it would mint a second pill on the
-    // same `sib:<hub>:<kind>` key. Skip it; the sibling fold already gave it a pill + frame.
+    if (!leaf || leaf.kind === COLLAPSE_KIND) continue
+    // foldSiblingSubtrees already folded this leaf. A second fold would add another pill with the
+    // same key.
     if ((leaf as { collapseGroup?: string }).collapseGroup) continue
-    if ((outdeg.get(e.to) ?? 0) !== 0) continue // a node with children of its own is not a leaf
+    if ((outdeg.get(e.to) ?? 0) !== 0) continue
     const list = parentsOf.get(e.to)
     if (list) list.push(e)
     else parentsOf.set(e.to, [e])
@@ -147,25 +115,17 @@ export function findHubs(nodes: KNode[], edges: KEdge[], expanded: ReadonlySet<s
   const wrapped = new Set<string>()
   for (const id of childrenOf.keys()) {
     const children = childrenOf.get(id) ?? []
-    // Wrap only fan-OUT children (the hub is their shared parent). Fan-IN parents are deliberately
-    // NOT wrapped: folding a shared target's many degree-1 PARENTS (e.g. the dozen Pods that all
-    // mount one Secret in the Volumes view) split the Pod kind into a framed mid-column subset with
-    // its unrelated siblings stranded above and below — a confusing partial frame in the parent
-    // column. Left in the skeleton, those parents instead align cleanly in the leftmost depth column
-    // (placeColumns) with one honest edge each, which is what the operator expects.
+    // Only children are wrapped. The many parents of a shared Secret stay in their own column,
+    // because framing a part of them was confusing.
     if (children.length < FANOUT_MIN) continue
     const leaves = [...children].sort(byName)
-    // Group this hub's leaves per kind and fold each crowded kind into its own "+N older" pill
-    // (D5/D6). All kind blocks sit at one depth (stacked down the column), so a multi-kind CRD
-    // owner's Services / Secrets / … all read as direct children on the same level.
     const collapsed = collapseHubLeaves(id, leaves, edges, expanded, prioritize)
     hubs.push({
       id,
       blocks: collapsed.blocks,
       pills: collapsed.pills,
     })
-    // Every ORIGINAL leaf is owned by the hub (excluded from the Dagre skeleton); hidden ones simply
-    // never get placed, and their hub edge is replaced by the bundled hub→pill edge below.
+    // Includes the hidden leaves, so that nothing else places them.
     for (const l of leaves) wrapped.add(l.id)
   }
   return { hubs, wrapped }

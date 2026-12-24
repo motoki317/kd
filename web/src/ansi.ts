@@ -1,9 +1,5 @@
-// parseAnsi splits a log line into styled segments, interpreting the common subset of ANSI SGR
-// escape codes (\x1b[…m). It handles standard 16-color foreground/background (30–37, 90–97, 40–47,
-// 100–107), the 256-color palette (38;5;N / 48;5;N), truecolor (38;2;R;G;B / 48;2;R;G;B), plus
-// reset (0), bold (1), dim (2), italic (3), underline (4), and the corresponding "off" codes
-// (22/23/24/39/49). Unknown CSI sequences (e.g. cursor moves) are dropped silently so a log line
-// with stray non-SGR escapes still renders cleanly.
+// Handles SGR colors and text styles. Drops all other CSI sequences, such as cursor moves, so that
+// they do not show up in a log line.
 
 export type AnsiStyle = {
   fg?: string
@@ -16,7 +12,7 @@ export type AnsiStyle = {
 
 export type AnsiSegment = { text: string; style: AnsiStyle }
 
-// 16-color palette tuned for the dark log pane (#0e131b bg). Bright variants are the 8–15 indices.
+// Tuned for the dark log pane (#0e131b).
 const ANSI16 = [
   '#3b3b3b', // black
   '#f56565', // red
@@ -26,7 +22,7 @@ const ANSI16 = [
   '#b794f4', // magenta
   '#0bc5ea', // cyan
   '#d6deea', // white
-  '#6b7280', // bright black (gray)
+  '#6b7280', // bright black
   '#fc8181', // bright red
   '#9ae6b4', // bright green
   '#f6e05e', // bright yellow
@@ -53,7 +49,7 @@ function palette256(idx: number): string {
 }
 
 function applyParams(prev: AnsiStyle, body: string): AnsiStyle {
-  // An empty SGR ("\x1b[m") is the canonical reset. So is "0".
+  // "\x1b[m" also means reset.
   if (body === '' || body === '0') return {}
   const params = body.split(';').map((p) => (p === '' ? 0 : Number(p)))
   let s: AnsiStyle = { ...prev }
@@ -92,7 +88,7 @@ function applyParams(prev: AnsiStyle, body: string): AnsiStyle {
         else s.bg = c
         i += 4
       } else {
-        // Malformed extended color — skip the lone 38/48.
+        // Malformed extended color: skip only the 38 or 48.
         i += 1
       }
     }
@@ -112,7 +108,7 @@ export function parseAnsi(input: string): AnsiSegment[] {
       break
     }
     if (next > i) segs.push({ text: input.slice(i, next), style: { ...style } })
-    // CSI: ESC '[' …params… <final byte 0x40–0x7e>. SGR uses 'm' as the final.
+    // CSI is ESC '[', parameters, and a final byte in 0x40–0x7e. SGR ends with 'm'.
     let j = next + 2
     while (j < input.length) {
       const c = input.charCodeAt(j)
@@ -122,13 +118,11 @@ export function parseAnsi(input: string): AnsiSegment[] {
     if (j < input.length && input[j] === 'm') {
       style = applyParams(style, input.slice(next + 2, j))
     }
-    // Non-'m' CSI (cursor moves, etc.) and runaway sequences are dropped without emitting text.
     i = j + 1
   }
   return segs
 }
 
-// Converts a parsed AnsiStyle into the inline CSS the renderer applies to a <span>.
 export function ansiStyleToCss(style: AnsiStyle): Record<string, string> {
   const css: Record<string, string> = {}
   if (style.fg) css.color = style.fg
@@ -140,8 +134,6 @@ export function ansiStyleToCss(style: AnsiStyle): Record<string, string> {
   return css
 }
 
-// True when the line contains at least one CSI escape — lets the caller pick a fast path for
-// the common case of plain log lines (no segmentation needed).
 export function hasAnsi(input: string): boolean {
   return input.indexOf('\x1b[') !== -1
 }

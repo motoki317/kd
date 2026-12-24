@@ -10,10 +10,8 @@ describe('prefs', () => {
   it('readPref returns the stored value only when it is allowed, else the fallback', () => {
     localStorage.setItem('kd:x', 'b')
     expect(readPref('kd:x', 'a', ['a', 'b', 'c'])).toBe('b')
-    // A stale/corrupt value not in the allow-list can never poison the signal.
     localStorage.setItem('kd:x', 'legacy')
     expect(readPref('kd:x', 'a', ['a', 'b', 'c'])).toBe('a')
-    // Missing key → fallback.
     expect(readPref('kd:missing', 'a', ['a', 'b'])).toBe('a')
   })
 
@@ -29,7 +27,7 @@ describe('prefs', () => {
   })
 
   it('survives storage that throws (private mode / disabled) without propagating', () => {
-    // Safari private mode exposes localStorage but throws on access — must not crash the caller.
+    // Safari private mode exposes localStorage but throws on access.
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new DOMException('denied')
     })

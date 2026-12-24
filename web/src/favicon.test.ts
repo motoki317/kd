@@ -28,11 +28,11 @@ describe('favicon', () => {
     it('omits the badge when worst is null', () => {
       const svg = faviconSvg(null)
       expect(svg).not.toContain('<circle')
-      expect(svg).toContain('<rect') // brand mark still present
+      expect(svg).toContain('<rect')
     })
 
     it('embeds the badge with the matching health hex when worst is set', () => {
-      // Degraded color from index.css is #e5544b — favicon mirrors it directly.
+      // --health-degraded in styles/tokens.css
       const svg = faviconSvg('Degraded')
       expect(svg).toContain('<circle')
       expect(svg).toContain('#e5544b')

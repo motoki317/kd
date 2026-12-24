@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { showCommitChip } from './buildInfo'
 
-// Fictional SHAs (abc1234…) per the leakage rule — never a real commit from this repo.
 describe('showCommitChip', () => {
   it('shows the chip on a clean semver tag — the tag carries no SHA', () => {
     expect(showCommitChip({ version: 'v0.3.1', commit: 'abc1234def567890abc1234def567890abc12345' })).toBe(true)

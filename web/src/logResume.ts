@@ -9,12 +9,9 @@ interface SourceResume {
   lines: Map<string, number>
 }
 
-// createLogResume drops the lines kd re-sends after a log stream reconnects. The server's replay
-// filter (logResume in internal/api/logstream.go) lasts one connection, so the client, which holds
-// the displayed lines, applies the same rule across connections: at the last stamp, drop each text
-// only as often as it was shown. Skipping the first N lines at that stamp instead would drop a new
-// line once the re-sent tail starts later. Kubelet stamps are fixed-width, so string order is time
-// order within one container.
+// Drops the lines that kd sends again after a log stream reconnects. At the last stamp, it drops each
+// text only as often as it was shown: skipping the first N lines would lose a new line when the resent
+// tail starts later.
 export function createLogResume() {
   const live = new Map<string, SourceResume>()
   let delivered = new Map<string, SourceResume>()

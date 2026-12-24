@@ -1,18 +1,14 @@
-// Which edges of a horizontally-scrollable row still have content beyond them — drives the fade cues
-// on an overflowing single-line row (the toolbar Kinds filter) so a hard truncation reads as "more
-// this way" instead of "that's all there is". Pure so it's unit-testable without a real layout (jsdom
-// reports 0 for scroll metrics, so the live fade is verified in-browser; this covers the math).
+// Shows a fade where a scrollable row continues, so that a cut-off row does not look complete.
 export interface ScrollEdges {
-  l: boolean // content hidden to the LEFT (scrolled right of start)
-  r: boolean // content hidden to the RIGHT (not yet scrolled to the end)
+  l: boolean // content hidden on the left
+  r: boolean // content hidden on the right
 }
 
-// EPS absorbs sub-pixel scroll offsets (fractional scrollLeft / DPR rounding) so a row sitting at a
-// natural end doesn't flicker its fade on and off.
+// scrollLeft can be fractional, so a row at its end could still show a fade.
 const EPS = 1
 
 export function scrollEdges(scrollLeft: number, scrollWidth: number, clientWidth: number): ScrollEdges {
   const overflow = scrollWidth - clientWidth
-  if (overflow <= EPS) return { l: false, r: false } // fits — no fade either side
+  if (overflow <= EPS) return { l: false, r: false }
   return { l: scrollLeft > EPS, r: scrollLeft < overflow - EPS }
 }

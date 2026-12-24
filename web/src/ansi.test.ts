@@ -23,7 +23,7 @@ describe('parseAnsi', () => {
 
   it('supports bright (90–97) foreground codes', () => {
     const segs = parseAnsi('\x1b[91mbright red\x1b[39m')
-    expect(segs[0].style.fg).toBe('#fc8181') // bright-red entry of the palette
+    expect(segs[0].style.fg).toBe('#fc8181')
   })
 
   it('toggles bold, dim, italic, and underline, then turns them off', () => {
@@ -35,7 +35,7 @@ describe('parseAnsi', () => {
 
   it('handles 256-color extended foreground (38;5;N)', () => {
     const segs = parseAnsi('\x1b[38;5;196mhot\x1b[0m cool')
-    expect(segs[0].style.fg).toBe('rgb(255,0,0)') // palette index 196 = (5,0,0) in the cube
+    expect(segs[0].style.fg).toBe('rgb(255,0,0)') // 196 is (5,0,0) in the 6×6×6 color cube
     expect(segs[1].style.fg).toBeUndefined()
   })
 
@@ -49,7 +49,7 @@ describe('parseAnsi', () => {
     expect(a[0].style.bg).toBeDefined()
     expect(a.length).toBe(1)
     const b = parseAnsi('\x1b[48;5;21mhi\x1b[49m')
-    expect(b[0].style.bg).toBe('rgb(0,0,255)') // index 21 = (0,0,5)
+    expect(b[0].style.bg).toBe('rgb(0,0,255)') // 21 is (0,0,5)
   })
 
   it('drops unknown CSI sequences (cursor moves) without emitting them as text', () => {

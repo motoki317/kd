@@ -23,8 +23,6 @@ describe('aggregateWorkloadUsage', () => {
       limits: { cpuMilli: 500, memBytes: 1000 },
       podCount: 2,
       meteredPods: 2,
-      // per-pod shares (the "group by pod" segment source), name-sorted, summing to the total — each
-      // carries its own req/lim so hiding the replica subtracts its bound from the ceiling too.
       pods: [
         { name: 'a', cpuMilli: 80, memBytes: 150, reqCpu: 100, reqMem: 200, limCpu: 250, limMem: 500 },
         { name: 'b', cpuMilli: 120, memBytes: 250, reqCpu: 100, reqMem: 200, limCpu: 250, limMem: 500 },
@@ -38,20 +36,16 @@ describe('aggregateWorkloadUsage', () => {
   })
 
   it('sums usage AND its bound over only the metered pods, so the ratio is like-for-like', () => {
-    // Pod b is unmetered (no usage reading — metrics-server lag on a fresh replica). Its request must
-    // NOT inflate the denominator while its usage is absent from the numerator, or the gauge reads short.
+    // metrics-server has no reading for Pod b yet.
     const pods = [pod('a', { cpuMilli: 100 }), pod('b', { cpuMilli: 100 })]
     const agg = aggregateWorkloadUsage(pods, { a: { cpuMilli: 70 } })
     expect(agg?.usage).toEqual({ cpuMilli: 70, memBytes: 0 })
-    expect(agg?.podCount).toBe(2) // still reports all replicas exist…
-    expect(agg?.meteredPods).toBe(1) // …but only 1 is metered
-    // request summed over the metered pod only (100), NOT both (200) — matches the usage's pod set.
+    expect(agg?.podCount).toBe(2)
+    expect(agg?.meteredPods).toBe(1)
     expect(agg?.requests).toEqual({ cpuMilli: 100, memBytes: undefined })
   })
 
   it('sums per-container breakdowns by name across the fleet, name-sorted', () => {
-    // Two replicas of an app+sidecar pod: the workload gauge stacks "app vs sidecar fleet-wide",
-    // the same segment vocabulary the pod gauge uses.
     const pods = [pod('a'), pod('b')]
     const usage: Record<string, ResourceUsage> = {
       a: { cpuMilli: 120, memBytes: 300, containers: [{ name: 'sidecar', cpuMilli: 20, memBytes: 100 }, { name: 'app', cpuMilli: 100, memBytes: 200 }] },
@@ -70,10 +64,8 @@ describe('aggregateWorkloadUsage', () => {
   })
 
   it('sums app and native sidecar bounds across replicas while skipping regular init bounds', () => {
-    // The by-container view's ceiling subtrahend: each container name's req/lim summed fleet-wide, from
-    // the replicas' container statuses (spec bounds). Regular init bounds are excluded from pod totals,
-    // so they must not contribute a bound. An ephemeral container passes the bound filter but declares
-    // no bounds, so its entry is empty.
+    // Regular init containers are not part of the Pod's total. An ephemeral container has no
+    // bounds, so its entry is empty.
     const mk = (id: string): KNode =>
       ({
         id,
@@ -106,7 +98,6 @@ describe('aggregateWorkloadUsage', () => {
   })
 
   it('leaves a bound undefined when no pod sets it', () => {
-    // pods set requests but no limits → limits stays undefined (not a phantom 0-ceiling gauge)
     const agg = aggregateWorkloadUsage([pod('a', { cpuMilli: 100, memBytes: 200 })], { a: { cpuMilli: 50, memBytes: 100 } })
     expect(agg?.requests).toEqual({ cpuMilli: 100, memBytes: 200 })
     expect(agg?.limits).toBeUndefined()

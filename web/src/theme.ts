@@ -6,8 +6,7 @@ const STORAGE_KEY = 'kd:theme'
 const ORDER: ThemePref[] = ['system', 'light', 'dark']
 
 export function loadThemePref(): ThemePref {
-  // Via the private-mode-safe pref helper: reading localStorage throws in some browsers, and this
-  // runs at first paint (initTheme) where an exception would blank the page before render.
+  // readPref cannot throw. This runs before the first render, where an error leaves the page blank.
   return readPref(STORAGE_KEY, 'system', ORDER)
 }
 

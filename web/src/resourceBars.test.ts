@@ -13,25 +13,20 @@ describe('drawerResourceBars — Pod / workload', () => {
       limit: { cpuMilli: 400, memBytes: 2 * Gi },
     })
     const cpu = g.find((x) => x.res === 'cpu')!
-    expect(cpu.bars.map((b) => b.label)).toEqual(['Lim', 'Req']) // Lim on top, Req below
+    expect(cpu.bars.map((b) => b.label)).toEqual(['Lim', 'Req'])
     const [lim, req] = cpu.bars
     expect(lim.ceil).toBe(400)
     expect(req.ceil).toBe(200)
-    // groupMax = max(usage 300, lim 400, req 200) = 400. The fill is the SAME usage on both bars, so it
-    // draws the SAME length (0.75) — the comparability the old per-bound-as-100% model lacked.
+    // The longest bar is the limit of 400, so usage 300 fills 0.75 on both.
     expect(lim.fillFrac).toBeCloseTo(0.75)
     expect(req.fillFrac).toBeCloseTo(0.75)
-    // The bounds differ only in track length on the shared ruler: the 400 limit reaches 1.0, the
-    // 200 request only 0.5 — so the Req bar reads visibly shorter.
     expect(lim.boundFrac).toBeCloseTo(1.0)
     expect(req.boundFrac).toBeCloseTo(0.5)
-    // Usage is under the limit but over the request → only the Req bar is "over" (fill past its ceiling).
     expect(lim.over).toBe(false)
     expect(req.over).toBe(true)
   })
 
   it('lets the fill run to the full scale when usage bursts past every bound', () => {
-    // usage 500 is the group max → fill 1.0; the 200 request bound sits at 0.4, so 0.4→1.0 is overshoot.
     const g = drawerResourceBars({ isNode: false, usage: { cpuMilli: 500 }, request: { cpuMilli: 200 } })
     const req = g[0].bars[0]
     expect(req.fillFrac).toBeCloseTo(1.0)
@@ -44,7 +39,7 @@ describe('drawerResourceBars — Pod / workload', () => {
     const lim = g[0].bars[0]
     expect(lim.fillFrac).toBeCloseTo(1.0)
     expect(lim.boundFrac).toBeCloseTo(1.0)
-    expect(lim.over).toBe(false) // usage == bound is full, not over
+    expect(lim.over).toBe(false)
   })
 
   it('falls back to the HOST NODE capacity as the bound when neither limit nor request is set', () => {
@@ -52,7 +47,7 @@ describe('drawerResourceBars — Pod / workload', () => {
     const bar = g[0].bars[0]
     expect(bar.label).toBe('Node')
     expect(bar.ceil).toBe(4000)
-    expect(bar.fillFrac).toBeCloseTo(0.0625) // 250 / 4000 — a small slice of the node
+    expect(bar.fillFrac).toBeCloseTo(0.0625)
     expect(bar.boundFrac).toBeCloseTo(1.0)
     expect(bar.unconstrained).toBeFalsy()
   })
@@ -69,13 +64,12 @@ describe('drawerResourceBars — Pod / workload', () => {
     const cpu = g[0]
     expect(cpu.bars.map((b) => b.label)).toEqual(['Lim', 'Req'])
     expect(cpu.bars.every((b) => b.usage === undefined && b.fillFrac === 0)).toBe(true)
-    // Even with no usage, the track lengths still encode the relative bounds (limit 1.0, request 0.5).
     expect(cpu.bars[0].boundFrac).toBeCloseTo(1.0)
     expect(cpu.bars[1].boundFrac).toBeCloseTo(0.5)
   })
 
   it('omits a resource entirely when it has neither usage nor any bound', () => {
-    const g = drawerResourceBars({ isNode: false, usage: { cpuMilli: 100 } }) // memory has nothing
+    const g = drawerResourceBars({ isNode: false, usage: { cpuMilli: 100 } })
     expect(g.map((x) => x.res)).toEqual(['cpu'])
   })
 })
@@ -92,23 +86,23 @@ describe('drawerResourceBars — Node', () => {
     expect(cpu.bars.map((b) => b.label)).toEqual(['Cap', 'Alloc'])
     expect(cpu.bars[0].ceil).toBe(4000)
     expect(cpu.bars[1].ceil).toBe(3800)
-    expect(cpu.bars.every((b) => b.usage === 600)).toBe(true) // same usage, two bounds
-    expect(cpu.bars[0].fillFrac).toBeCloseTo(cpu.bars[1].fillFrac) // identical fill length
-    expect(cpu.bars[1].boundFrac).toBeCloseTo(0.95) // allocatable 3800 / 4000 scale
+    expect(cpu.bars.every((b) => b.usage === 600)).toBe(true)
+    expect(cpu.bars[0].fillFrac).toBeCloseTo(cpu.bars[1].fillFrac)
+    expect(cpu.bars[1].boundFrac).toBeCloseTo(0.95)
   })
 
   it('flags only the Alloc bar over when node usage spills past allocatable into reserved', () => {
     const g = drawerResourceBars({
       isNode: true,
-      usage: { cpuMilli: 3900 }, // > allocatable (3800), < capacity (4000)
+      usage: { cpuMilli: 3900 }, // between allocatable and capacity
       capacity: { cpuMilli: 4000 },
       allocatable: { cpuMilli: 3800 },
     })
     const [cap, alloc] = g[0].bars
-    expect(cap.over).toBe(false) // 3900 < 4000 capacity
-    expect(alloc.over).toBe(true) // 3900 > 3800 allocatable → fill runs past its ceiling
-    expect(alloc.fillFrac).toBeCloseTo(0.975) // 3900 / 4000
-    expect(alloc.boundFrac).toBeCloseTo(0.95) // 3800 / 4000
+    expect(cap.over).toBe(false)
+    expect(alloc.over).toBe(true)
+    expect(alloc.fillFrac).toBeCloseTo(0.975)
+    expect(alloc.boundFrac).toBeCloseTo(0.95)
   })
 })
 

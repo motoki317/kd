@@ -3,7 +3,7 @@ import { ruleHasWildcardVerb } from './rbac'
 
 describe('ruleHasWildcardVerb', () => {
   it('flags a rule whose verbs are (or include) the wildcard — it can do anything', () => {
-    expect(ruleHasWildcardVerb('*.*: *')).toBe(true) // cluster-admin shape
+    expect(ruleHasWildcardVerb('*.*: *')).toBe(true) // cluster-admin
     expect(ruleHasWildcardVerb('secrets: get, *, list')).toBe(true)
     expect(ruleHasWildcardVerb('pods [web-0]: *')).toBe(true)
   })

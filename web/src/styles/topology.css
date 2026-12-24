@@ -1,16 +1,12 @@
-/* Main + topology */
 .main {
   flex: 1;
   display: flex;
   min-width: 0;
   position: relative;
-  /* Floor for the canvas column so an open drawer never squeezes the topology — and its
-     absolutely-positioned toolbar — to nothing. The drawer's max-width and its resize handle both
-     subtract this from .main's width (NOT the viewport: the drawer sits right of the namespace
-     sidebar), keeping the toolbar legible and the drawer fully on-screen down to ~640px, where the
-     full-width overlay (layout.css) takes over. */
+  /* The drawer's max-width and its resize handle subtract this from the width of .main, so that
+     the toolbar stays usable down to 640px. */
   --canvas-min: 320px;
-  /* Clip the health stripe's over-extension (see .stripe-over-drawer) to the main edge. */
+  /* Cuts off the part of .stripe-over-drawer that is too wide. */
   overflow: hidden;
 }
 .topology {
@@ -18,21 +14,16 @@
   position: relative;
   min-width: 0;
   background-color: var(--bg);
-  /* Blueprint grid (theme overhaul): an engineering field — fine minor lines with a
-     heavier major line every fifth cell, both drawn in faint cyan off the accent. Replaces the old
-     dot grid so the canvas reads as a schematic the cards are drafted onto. A cyan sheen above
-     center keeps the quiet "stage" lift so cards sit on a surface, not in fog. */
   background-image:
     linear-gradient(var(--grid-minor) 1px, transparent 1px),
     linear-gradient(90deg, var(--grid-minor) 1px, transparent 1px),
     linear-gradient(var(--grid-major) 1px, transparent 1px),
     linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
     radial-gradient(ellipse 72% 52% at 50% 35%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 72%);
-  /* Topology.tsx sets background-size + position inline so the grid pans and zooms WITH the cards. */
+  /* Topology.tsx sets the size and position inline, so that the grid moves with the cards. */
 }
-/* Zoomed out past label legibility the minor lines (now scaled below ~12px) collapse into a haze, so
-   drop them — major lines + sheen still carry the field. The five background-image layers stay (only
-   the minor colour goes transparent) so the inline 5-entry size/position list never misaligns. */
+/* Below about 12px the minor lines blur into a haze. Change only their color: the inline size
+   and position lists need all five layers. */
 .topology.labels-hidden {
   --grid-minor: transparent;
 }
@@ -42,8 +33,7 @@
   display: block;
   cursor: grab;
   touch-action: none;
-  /* Drag-pan must not paint native text selection across card labels (pointerdown deliberately
-     skips preventDefault so clicks reach nodes). Copyable values live in the drawer, not here. */
+  /* Dragging must not select card text. */
   user-select: none;
   -webkit-user-select: none;
 }
@@ -78,11 +68,9 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  /* Lets the offline diagnosis line below wrap onto its own full-width row. */
+  /* Lets .topology-empty-reason take its own row. */
   flex-wrap: wrap;
 }
-/* The server-reported reason behind an offline context (a Go error chain) — dim diagnosis under the
-   headline, clamped to a few lines (the tail names the root cause; the full chain is in the title). */
 .topology-empty-reason {
   flex-basis: 100%;
   margin: 6px auto 0;
@@ -96,9 +84,6 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-/* Small ring spinner for the "connecting" empty state: borders the dim text color, with the top
-   border tinted accent so the rotation is visible. Hidden under prefers-reduced-motion since the
-   "Connecting…" copy already conveys the state. */
 .topology-empty-spinner {
   width: 12px;
   height: 12px;
@@ -113,8 +98,6 @@
 @media (prefers-reduced-motion: reduce) {
   .topology-empty-spinner { animation: none; border-color: var(--text-dim); }
 }
-/* Variant of .topology-empty used when a filter (not absence of data) emptied the canvas. The
-   pointer-events override lets the clear button inside actually be clickable. */
 .topology-filtered-out {
   pointer-events: none;
 }
@@ -131,16 +114,10 @@
 .topology-empty-hint {
   font-size: var(--fs-meta);
   font-style: italic;
-  /* Pull-quote treatment so the hint reads as supporting context, not a redundant restatement
-     of the "nothing to show" message. */
   color: color-mix(in srgb, var(--text-dim) 80%, transparent);
   max-width: 320px;
   text-align: center;
 }
-/* Bottom-center toast for the relationship grouping's "all relationships off" state. Non-blocking
-   (pointer-events only on its button) so the cards underneath stay interactive — distinct from
-   .topology-empty, which centers and implies absence of data. Sits at the bottom edge, clear of the
-   bottom-right Fit button. */
 .topology-rels-hidden {
   position: absolute;
   bottom: 16px;
@@ -161,15 +138,6 @@
 .topology-rels-hidden .topology-clear {
   pointer-events: auto;
 }
-/* The canvas control panel: a translucent surface at top-left that unifies the search, grouping,
-   relationship, health, and kind controls into one block (proximity) rather than scattered floating
-   chips. The blur lets the topology faintly show through so it doesn't feel like it blankets the
-   namespace. Capped in both axes so a kind-dense namespace scrolls within the panel instead of
-   running it off the canvas. */
-/* Full-width control bar pinned across the top of the canvas. Edge-to-edge (no side margins or
-   rounded corners) with just a bottom border separating it from the topology — so the Kinds row
-   below gets the whole width before it needs to scroll. Translucent + blurred so the canvas reads
-   faintly through it rather than being walled off. */
 .topology-toolbar {
   position: absolute;
   left: 0;
@@ -186,8 +154,6 @@
   border-bottom: 1px solid var(--border);
   box-shadow: 0 2px 10px color-mix(in srgb, #000 7%, transparent);
 }
-/* A toolbar row holds one or two facets side by side (search+group, relationships+health, kinds),
-   so the panel is a few short rows instead of one per facet. Wraps internally on a narrow canvas. */
 .toolbar-row {
   display: flex;
   flex-wrap: wrap;
@@ -196,11 +162,8 @@
   width: 100%;
 }
 .topology-search {
-  /* The search field anchors row 1; it shouldn't stretch, so the Group control sits right beside
-     it rather than being shoved to the far edge of a wide panel. */
   justify-content: flex-start;
 }
-/* Each facet is an inline label hugging its control group (proximity), so several can share a row. */
 .toolbar-facet {
   display: inline-flex;
   align-items: center;
@@ -217,9 +180,6 @@
   white-space: nowrap;
   user-select: none;
 }
-/* Show-orphaned checkbox: a plain labelled toggle (not a chip — it's a display switch, not a filter
-   value), so it reads distinct from the togglable pills/chips beside it. The trailing count badge
-   reuses the pills' tabular-num count styling so "5 hidden" reads at a glance. */
 .toolbar-checkbox {
   display: inline-flex;
   align-items: center;
@@ -245,9 +205,6 @@
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
-/* Orphan section divider (relationship view): the caption + rule that separate the kind-grouped
-   unconnected resources from the relationship trees above. The label reuses the dim, upper-cased
-   toolbar-label idiom so the section reads as a quiet structural heading, not a card. */
 .orphan-section-label {
   fill: var(--text-dim);
   font-size: 11px;
@@ -260,8 +217,6 @@
   stroke-width: 1;
   stroke-dasharray: 4 4;
 }
-/* Health-filter pills: the controls column of the Health facet — fill the row beside the label and
-   wrap internally. */
 .topology-health-pills {
   flex: 0 1 auto;
   min-width: 0;
@@ -269,17 +224,10 @@
   flex-wrap: wrap;
   gap: 6px;
 }
-/* On the canvas overlay the pills need a solid backing to read against the topology (the topbar
-   gave them one for free); match the kind chips' surface + border so the two filter rows read as
-   siblings (repetition). The active inline tint still wins (two-class < inline). */
 .topology-health-pills .legend-item {
   background: var(--surface);
   border-color: var(--border);
 }
-/* Fixed full-width health-distribution stripe pinned to the top edge of the main view — a status
-   bar like the old topbar stripe, but for the current namespace's resources. Width is the canvas,
-   not the pills, so it never varies as filter states come and go. Sits on top of the canvas's top
-   border so the colored bar reads as the divider. */
 .topology-stripe {
   position: absolute;
   top: 0;
@@ -292,25 +240,16 @@
 }
 .topology-stripe > span {
   height: 100%;
-  /* A floor so a present-but-tiny state never renders sub-pixel and vanishes: the stripe is the
-     at-a-glance health read, and pure flex made a lone Degraded resource in a large namespace
-     (1/2000 → <1px) invisible — the stripe would falsely read "all healthy" while trouble exists.
-     Mirrors the capacity bars' min-segment width. Only present states are rendered, so this can't
-     invent a colour that isn't there; the large Healthy segment absorbs the few px. */
+  /* One Degraded resource among 2000 would be narrower than 1px, and the stripe would look
+     healthy. */
   min-width: 4px;
   transition: flex 0.3s ease;
 }
-/* When the drawer is open .topology shrinks by the drawer width, which would shrink the stripe with
-   it. Extend the stripe right by the max drawer width so it spans the full main view again (the
-   drawer is a static sibling, so .topology's positioned stripe paints over its top edge); .main's
-   overflow:hidden trims any surplus to the main edge. */
+/* The open drawer narrows .topology, but the stripe must span the whole view. .main clips the
+   surplus. */
 .topology-stripe.stripe-over-drawer {
   right: calc(-1 * var(--drawer-w));
 }
-/* Relationship facet — composable toggles for which relationship categories are drawn. Same row
-   rhythm + chip surface as the kind/health filters so the toolbar reads as one block of sibling
-   facets (repetition). Labels are proper-case ("Ownership"), so unlike kind chips they are NOT
-   upper-cased. */
 .topology-rels {
   flex: 0 1 auto;
   min-width: 0;
@@ -347,8 +286,6 @@
   transform: translateY(0);
 }
 .rel-chip.active {
-  /* Active relationships borrow the accent tint like the kind chips, so the drawn relationships
-     read at a glance against the inactive grey row. */
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--text);
@@ -358,9 +295,6 @@
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
-/* The "+N more" disclosure is a control, not a filter — a dashed, fill-less chip so it reads as
-   distinct from the togglable relationship chips beside it (contrast: different function, different
-   look) and never looks "active". */
 .rel-more {
   border-style: dashed;
   color: var(--text-dim);
@@ -369,9 +303,7 @@
   color: var(--text);
 }
 .topology-kinds {
-  /* Each chip is a button; the row reads as a horizontal scan of "what's in this view". A strict
-     single line that scrolls horizontally when the kinds overflow — keeps the bar exactly one row
-     tall regardless of how many kinds a namespace has (the user's slim-bar requirement). */
+  /* Always one row, so that the toolbar does not grow with the number of kinds. */
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -379,7 +311,7 @@
   overflow-x: auto;
   gap: 4px;
   scrollbar-width: thin;
-  padding-bottom: 2px; /* room for the scrollbar track so it doesn't clip the chips */
+  padding-bottom: 2px; /* room for the scrollbar */
 }
 .topology-kinds::-webkit-scrollbar {
   height: 6px;
@@ -388,10 +320,7 @@
   background: var(--border-strong);
   border-radius: 3px;
 }
-/* Edge fades cue the horizontal overflow: a hard truncation reads as "that's all there is"; a fade at
-   an edge reads as "more chips continue this way". JS (scrollEdges) toggles .scroll-l/.scroll-r so a
-   non-overflowing row stays crisp and each fade only appears when there's real content past that edge.
-   The 28px ramp matches a chip's width so a partly-clipped chip dissolves rather than getting sliced. */
+/* scrollEdges.ts decides which side fades. */
 .topology-kinds.scroll-r {
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
   mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
@@ -404,7 +333,6 @@
   -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
   mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
 }
-/* The Kinds facet fills the bar so its chip row has the full width before scrolling. */
 .toolbar-facet-grow {
   flex: 1 1 auto;
   min-width: 0;
@@ -427,13 +355,11 @@
   line-height: 1.4;
 }
 .kind-chip {
-  /* Soft transition so hover/active changes don't snap, matching the legend pills' rhythm. */
   transition: background 0.12s, border-color 0.12s, color 0.12s, transform 0.12s;
 }
 .kind-chip:hover {
   border-color: var(--border-strong);
   color: var(--text);
-  /* Subtle lift on hover so the chip reads as a clickable affordance, not a static label. */
   transform: translateY(-1px);
 }
 .kind-chip:focus-visible {
@@ -444,8 +370,6 @@
   transform: translateY(0);
 }
 .kind-chip.active {
-  /* Active chips borrow the same accent treatment as the legend pills: a tinted background plus
-     coloured border, so the spotlighted kinds read at a glance against the inactive grey row. */
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--text);
@@ -462,18 +386,13 @@
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
-/* Cap an unabbreviated kind (a CRD with no API short name) so a long label ellipsis-truncates
-   rather than stretching the chip row off-screen. Chips can afford more width than a card's icon
-   column, so the cap is generous; the full kind is in the chip's title tooltip. */
+/* A custom resource without a short name can have a long kind. The title has the full text. */
 .kind-chip-label {
   max-width: 14ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Severity dot: small colored pip on chips whose kind carries any non-Healthy
-   resource. Sits between the label and the count so it reads as "this kind has trouble of THIS
-   color" — the inline color is set by JS to match the worst-health hue. */
 .kind-chip-dot {
   display: inline-block;
   width: 6px;
@@ -488,8 +407,6 @@
 .kind-chip.active .kind-chip-count {
   color: var(--text);
 }
-/* Pod chip echoes the card accent so the Pod kind reads with the same visual identity in the
-   filter row as it does on the canvas. */
 .kind-chip.kind-pod {
   color: var(--pod-accent);
 }
@@ -497,9 +414,6 @@
   border-color: var(--pod-accent);
   background: color-mix(in srgb, var(--pod-accent) 14%, transparent);
 }
-/* The Filters disclosure: pushed to the row's right edge so the permanent controls (search,
-   layout, health) keep the left rail. Reads as a quiet utility until it carries the narrowed-kind
-   count badge. */
 .toolbar-filters-btn {
   margin-left: auto;
   display: inline-flex;
@@ -556,8 +470,7 @@
   border: 1px solid var(--border-strong);
   background: var(--surface);
   border-radius: var(--radius-m);
-  /* Left padding leaves room for the icon; right padding leaves room for the clear button (which
-     overlays the field instead of pushing it). */
+  /* Room for the icon on the left and the clear button on the right. */
   padding: 6px 28px 6px 30px;
   font-size: var(--fs-body);
   width: 220px;
@@ -614,8 +527,6 @@
   color: var(--degraded-text);
   cursor: default;
 }
-/* Clear-all button: stays inline with the search row but reads as a quiet text link rather than
-   a CTA — primary action is the search, this is the "undo" affordance next to it. */
 .topology-clear {
   background: transparent;
   border: 0;
@@ -681,9 +592,7 @@
   padding: 2px 10px;
   font-variant-numeric: tabular-nums;
 }
-/* The filtered "M of N" doubles as the frame-the-matches button (same idiom as .topology-matches).
-   Negative margins make the button fill the pill, so the whole pill is the click target while the
-   pill chrome stays on the parent (which also carries the aria-live region). */
+/* Negative margins make the whole pill clickable, while the parent stays the live region. */
 .topology-count-frame {
   font: inherit;
   color: inherit;
@@ -708,8 +617,6 @@
 .topology-count-frame:disabled {
   cursor: default;
 }
-/* Visually-hidden but kept in the accessibility tree — for screen-reader-only context strings
-   (e.g. the word "resources" appended to the bare "M of N" count so the live announcement reads). */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -722,9 +629,7 @@
   border: 0;
 }
 
-/* Interactive kind groups: when onKindFilter is wired, the All-view group bg becomes hoverable
-   so the operator gets a "click here to solo this kind" affordance. Pointer-events on bg only
-   so the cards above keep their own click handlers. */
+/* Only the background reacts, so that the cards above it keep their own clicks. */
 .kind-group-interactive .kind-group-bg {
   cursor: pointer;
   transition: stroke 120ms, fill 120ms;
@@ -734,18 +639,10 @@
   fill: color-mix(in srgb, var(--accent) 4%, var(--surface));
 }
 
-/* Nodes & edges */
 .node {
   cursor: pointer;
-  /* Resting elevation: a tiny drop-shadow lifts every card slightly off the dotted canvas, so cards
-     read as physical "tiles" rather than flat fills. Hover deepens it; transitions
-     here so the lift fades in/out instead of jumping. Transform also transitions so SSE-patched
-     layout shifts glide instead of teleporting. */
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.05));
   transition: opacity 0.12s, filter 0.15s, transform 0.42s cubic-bezier(0.4, 0, 0.2, 1);
-  /* Brief fade on first mount — eases the "connecting → graph" snap and also gentles in SSE-added
-     nodes (a new pod showing up mid-rollout). Runs once per element, doesn't compete with the
-     opacity transition above (which fires on class change, not creation). */
   animation: node-enter 0.32s ease-out;
 }
 .edges path {
@@ -755,8 +652,6 @@
   from { opacity: 0; }
   to { opacity: 1; }
 }
-/* prefers-reduced-motion: skip the entrance animation so the canvas appears immediately for users
-   who've asked the OS to minimize motion. */
 @media (prefers-reduced-motion: reduce) {
   .node, .edges path { animation: none; }
 }
@@ -764,13 +659,9 @@
   filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.12));
 }
 .node.selected {
-  /* Selection is a stronger lift than hover, so picking a card in a dense graph reads as a positive
-     "I'm focused" cue rather than just an outline change. */
   filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.14));
 }
-/* In the holo-grid (dark) a black drop-shadow on the dark ground is invisible — drop it for the
-   resting state (the colored border carries the card edge already) and switch hover/selected to a
-   cyan glow so the lift reads as the panel powering up, not just an outline change. */
+/* A black shadow is invisible on the dark ground, so hover and selection use a glow. */
 [data-theme='dark'] .node {
   filter: none;
 }
@@ -780,8 +671,6 @@
 [data-theme='dark'] .node.selected {
   filter: drop-shadow(0 0 10px var(--glow));
 }
-/* Selection focus: fade everything not connected to the selected node, and light up the edges
-   that are, so a resource's relationships pop out of a dense graph. */
 .node,
 .edges path {
   transition: opacity 0.12s;
@@ -789,9 +678,6 @@
 .node.faded {
   opacity: 0.2;
 }
-/* "+N older" collapse pill: a ghost card that stands in for the folded older same-kind resources.
-   A dashed, muted outline reads as "more behind here, click to reveal" — distinct from a real card
-   (solid fill + health tint) so it never looks like a resource. Shares the .node transform glide. */
 .collapse-pill {
   cursor: pointer;
   transition: opacity 0.12s, transform 0.42s cubic-bezier(0.4, 0, 0.2, 1);
@@ -806,9 +692,7 @@
 .collapse-pill:focus-visible .collapse-pill-bg {
   stroke: var(--accent);
 }
-/* Keyboard focus ring: the pill is a real button now, so a focused pill must be visibly distinct.
-   A solid accent stroke + slightly thicker line reads as "focused here" without the default SVG
-   outline (which clips oddly on a transparent <g>). Mouse focus stays quiet via :focus-visible. */
+/* The default outline clips on a transparent <g>. */
 .collapse-pill:focus {
   outline: none;
 }
@@ -825,16 +709,13 @@
 .collapse-pill:hover .collapse-pill-label {
   fill: var(--accent);
 }
-/* The "● N match" badge borrows the accent so a hidden search/health hit reads as actionable. */
 .collapse-pill-match {
   fill: var(--accent);
   font-size: 11px;
   font-weight: 600;
 }
-/* A collapsed fold hiding a non-healthy resource: the badge colour is set inline (style.fill) per the
-   worst hidden health, so the fold reads as troubled even with no filter active. A presentation `fill`
-   attribute loses to .collapse-pill-match's CSS fill, so this badge carries no accent class and takes
-   its colour from the inline style (which outranks any class). */
+/* The color is set inline. .collapse-pill-match would override a `fill` attribute, so this badge
+   does not use that class. */
 .collapse-pill-trouble {
   font-size: 11px;
   font-weight: 700;
@@ -842,8 +723,6 @@
 .collapse-pill.faded {
   opacity: 0.2;
 }
-/* Expanded ("− show fewer") pill: a filled accent-tinted chip rather than a dashed ghost, so the
-   re-collapse toggle reads as an active control distinct from the "+N older" reveal affordance. */
 .collapse-pill.expanded .collapse-pill-bg {
   fill: color-mix(in srgb, var(--accent) 12%, transparent);
   stroke: var(--accent);
@@ -854,9 +733,6 @@
   fill: var(--accent);
 }
 
-/* Connectivity-view grouping frame (ownership/network/volumes/rbac): a dashed rounded border around
-   a fold's visible siblings + its pill, the only "these belong together" cue those views have (no
-   kind/host container). Underlay, non-interactive — the pill inside owns the click. */
 .conn-frame {
   fill: none;
   stroke: var(--text-dim);
@@ -865,15 +741,12 @@
   opacity: 0.85;
   pointer-events: none;
 }
-/* Expanded fold: a brighter accent frame makes the unfolded block obvious at a glance. */
 .conn-frame.expanded {
   stroke: var(--accent);
   stroke-dasharray: 5 4;
   opacity: 0.9;
 }
-/* A removed node renders briefly at its last position with this class so the layout
-   diff is visible as a fade-out instead of an instant vanish. pointer-events: none keeps it from
-   competing for clicks; the transition is on the .node opacity rule above. */
+/* Keeps a removed node for a moment so that it fades out. */
 .node.exiting {
   opacity: 0;
   pointer-events: none;
@@ -885,21 +758,13 @@
   stroke: var(--accent);
   stroke-width: 2.2;
 }
-/* Non-owner edges (selects, mounts, routes, …) sit at 65% opacity so the parent-child backbone
-   stays visually dominant; dashed already says "not ownership", opacity adds another quiet
-   subordination cue for cluttered services-heavy graphs. */
 .edges path:not(.owner) {
   opacity: 0.65;
 }
 .edges path:not(.owner).faded {
   opacity: 0.06;
 }
-/* Blueprint live-edge data-flow (theme overhaul): a travelling cyan dash laid over NETWORK edges
-   (routes/selects/governs) so traffic links read as LIVE — data physically moving Ingress→Service→
-   Pod — while the ownership backbone stays a still, solid structure. Quiet at rest; brighter and
-   faster on edges adjacent to the selection, so picking a card lights up its connections. The flow
-   path carries no .owner class, so it's a :not(.owner) match — defined after that opacity rule to win
-   on equal specificity; stilled entirely under reduced-motion. */
+/* Must follow the :not(.owner) opacity rule, which has the same specificity here. */
 .edges path.flow {
   stroke: var(--flow);
   stroke-width: 1.5;
@@ -925,12 +790,8 @@
   .edges path.flow { animation: none; opacity: 0.32; }
   .edges path.flow.flow-lit { animation: none; opacity: 0.7; }
 }
-/* One outline colour per card. --card-border is the SINGLE source for every stroke on a card — the
-   body border, the chamfer notch, and the corner brackets all read it — so the whole outline is one
-   uniform colour instead of a health body with cyan corners (the reported "each corner is a different
-   colour"). It carries health at rest and flips to the accent on hover/selection. Ordering is
-   load-bearing: :hover sits BEFORE the health classes so a hovered non-healthy card keeps its status
-   colour, and .target/.selected sit AFTER them so a selection overrides health with the accent. */
+/* Every stroke of a card reads --card-border, so that the outline has one color. The order
+   matters: health overrides :hover, and .target and .selected override health. */
 .node { --card-border: color-mix(in srgb, var(--health-healthy) 55%, var(--border-strong)); }
 .node:hover { --card-border: var(--accent); }
 .node.h-unknown { --card-border: var(--health-unknown); }
@@ -939,9 +800,6 @@
 .node.h-degraded { --card-border: var(--health-degraded); }
 .node.target { --card-border: var(--accent); }
 .node.selected { --card-border: var(--accent); }
-/* Card background carries health: a colored border and pastel tint remain visible at zoom-out.
-   Healthy uses the gentlest tint so a degraded card still pops out of a wall of green; selection
-   overrides with the accent border. */
 .node-bg {
   fill: color-mix(in srgb, var(--health-healthy) 5%, var(--surface));
   stroke: var(--card-border);
@@ -951,10 +809,7 @@
 .node.h-degraded .node-bg {
   stroke-width: 2;
   fill: color-mix(in srgb, var(--health-degraded) 9%, var(--surface));
-  /* Soft health-tinted halo: only non-healthy states wear it, so trouble cards
-     announce themselves from across a packed canvas before the eye reads the border color. The
-     glow lives on .node-bg (not .node) so it doesn't replace the hover/selected lift filter on
-     the parent group. */
+  /* On .node-bg, because the parent's filter is used for hover and selection. */
   filter: drop-shadow(0 0 6px color-mix(in srgb, var(--health-degraded) 38%, transparent));
 }
 .node.h-progressing .node-bg {
@@ -974,23 +829,16 @@
 .node.selected .node-bg {
   stroke-width: 2.5;
 }
-/* Edge-hover endpoint halo: an accent ring + glow distinct from the resting health
-   tint, so hovering an edge makes "these two cards" pop even when they're far apart. Transient, so it
-   sits below .selected in the cascade and a selected endpoint keeps its selection look. */
+/* Before .selected, so that a selected endpoint keeps its look. */
 .node.target .node-bg {
   stroke-width: 2.5;
   filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 50%, transparent));
 }
-/* The wide transparent companion path is the hover target; the visible line stays thin. pointer-events
-   on the stroke band only — the fill is none, so this never blocks clicks inside the (empty) loop. */
+/* The visible line is too thin to hit. Only the stroke reacts, so that the area inside an edge
+   does not block clicks. */
 .edge-hit {
   pointer-events: stroke;
 }
-/* Blueprint notch + corner brackets (theme overhaul). The chamfered top-right cut and the corner
-   brackets both read --card-border, so they're the SAME colour as the body border (one uniform
-   outline, never a cyan corner on a health body). Brackets stay muted at rest — a wall of cards must
-   read calm — and the cut + brackets light up (full opacity, a matching glow) when the card is
-   hovered or selected. Colour is carried entirely by --card-border; these only modulate opacity. */
 .node-notch {
   fill: none;
   stroke: var(--card-border);
@@ -1014,11 +862,8 @@
   opacity: 1;
   filter: drop-shadow(0 0 3px var(--glow));
 }
-/* Kind icon: monochrome in the dim text color so it never competes with the health-tinted body
-   (the body carries status; the icon carries type). Official glyphs (icons.tsx) self-declare
-   fill/stroke per path and read `color` via currentColor; kd-drawn glyphs inherit the stroke
-   rules. The .large variant hosts a scale(2) transform, so its base stroke is halved to render
-   at the same 1.5px visual thickness. */
+/* Official glyphs read `color`, and kd's own glyphs inherit the stroke. .large is scaled by 2,
+   so its stroke is halved. */
 .node-icon {
   fill: none;
   stroke: var(--text-dim);
@@ -1030,9 +875,6 @@
 .node-icon-large {
   stroke-width: 0.75;
 }
-/* Pod kind accent: pod cards are the fundamental workload, so the icon and the kind
-   label pick up --pod-accent. The card body + border still carry health, and the accent stays
-   visually quiet against a degraded red / progressing amber border so status never gets lost. */
 .node.kind-pod .node-icon {
   stroke: var(--pod-accent);
   color: var(--pod-accent);
@@ -1062,8 +904,7 @@
   fill: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
-/* Card text fades out when zoomed far out: at that scale it's a few unreadable pixels,
-   so the overview reads cleaner as icon + health-color only. The icon stays. */
+/* Too small to read at this zoom level. */
 .node-kind,
 .node-name,
 .node-status,

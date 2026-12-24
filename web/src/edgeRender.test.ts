@@ -10,21 +10,19 @@ describe('edgePath', () => {
     expect(edgePath([{ x: 0, y: 0 }, { x: 10, y: 0 }])).toBe('M 0,0 L 10,0')
   })
 
-  // SVG numbers carry float noise (7 → 7.0000001); compare the command structure and the values
-  // numerically rather than as an exact string.
+  // SVG numbers carry float noise (7 → 7.0000001), so compare them numerically.
   const nums = (d: string) => d.match(/-?\d+(\.\d+)?/g)!.map(Number)
   const cmds = (d: string) => d.match(/[MLQ]/g)!.join('')
 
   it('rounds each interior elbow with a quadratic bezier, keeping the final segment axis-aligned', () => {
-    // A right-angle elbow at (100,0): legs long enough that the 7px corner radius is not clamped. The
-    // corner pulls back 7px before the vertex (L 93,0) and curves 7px past it (Q 100,0 100,7).
+    // Both legs are longer than twice the 7px radius, so it is not clamped.
     const d = edgePath([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }])
     expect(cmds(d)).toBe('MLQL')
     expect(nums(d)).toEqual([0, 0, 93, 0, 100, 0, 100, 7, 100, 100].map((n) => expect.closeTo(n, 6)))
   })
 
   it('clamps the corner radius to half the shorter adjacent segment so stubby legs do not overshoot', () => {
-    // The leg into the vertex is only 4px, so the radius clamps to 2 (half of 4), not the 7px default.
+    // Half of the 4px leg.
     const d = edgePath([{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 100 }])
     expect(cmds(d)).toBe('MLQL')
     expect(nums(d)).toEqual([0, 0, 2, 0, 4, 0, 4, 2, 4, 100].map((n) => expect.closeTo(n, 6)))

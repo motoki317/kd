@@ -4,19 +4,13 @@ import type { Health } from './types'
 
 export interface KindStat {
   count: number
-  // The most-severe non-Healthy health among this kind's nodes, or null when all are Healthy — drives
-  // the per-chip severity dot ("which kinds carry trouble"). Healthy never sets it, so a kind with no
-  // trouble shows no dot.
+  // null when all are Healthy
   worst: Health | null
 }
 
-// kindStats tallies per-kind counts and the worst (most-severe non-Healthy) health across the
-// CURRENTLY LAID-OUT nodes, used to badge the kind-filter chips. The load-bearing subtlety is the
-// collapse pill: a synthetic "+N more" pill is folded back into the count ONLY while collapsed (its
-// hidden nodes aren't drawn, so the chip must still include them); once expanded those nodes are real
-// cards counted directly, so folding them back too would double-count. A pill also drags descendants of
-// another kind (a folded Workflow's Pods) — those fold back the same way so every kind chip stays
-// honest regardless of what is currently folded.
+// Counts the resources behind a collapsed pill, because they are not in `nodes`. When the pill is
+// expanded they are, so it adds nothing. A fold can also hide children of another kind, such as a
+// Workflow's Pods.
 export function kindStats(nodes: PositionedNode[]): Map<string, KindStat> {
   const stats = new Map<string, KindStat>()
   const add = (n: { kind: string; health: Health }) => {

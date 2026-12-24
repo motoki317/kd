@@ -1,16 +1,10 @@
 import type { LogEntry } from './api'
 
-// LogLevel is the normalized severity kd recognizes in a log line; fatal/panic fold into error and
-// trace into debug so the badge palette stays small.
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug'
 
-// defaultLogContainer picks which container the viewer streams when the operator hasn't chosen one.
-// It mirrors the server's defaultLogContainer (internal/api/logstream.go): prefer a container named
-// "main" — the Argo Workflows step that does the real work, sitting behind a `wait` executor sidecar
-// that's listed FIRST — so a workflow pod's logs aren't pure executor noise. Falls back to the first
-// container for an ordinary app+sidecar pod (no `main`). Keeping the two in lockstep means the picker
-// shows the same container the server actually streams, whether the stream is a single pod or an
-// aggregated workload.
+// Must match defaultLogContainer in internal/api/logstream.go, so that the picker names the
+// container that the server streams. In an Argo Workflows Pod the `wait` sidecar is listed first,
+// and `main` does the work.
 export function defaultLogContainer(containers: string[]): string {
   return containers.includes('main') ? 'main' : (containers[0] ?? '')
 }
@@ -23,14 +17,7 @@ function classifyLevel(word: string): LogLevel {
   return 'info'
 }
 
-// parseLogLevel best-effort extracts a severity from the head of a log line so the viewer can show a
-// colored badge for error-first scanning. Deliberately CONSERVATIVE to avoid badging prose: it only
-// recognizes (1) klog/glog "E0521 …" prefixes, (2) an explicit structured field (level=warn,
-// "level":"error", severity=info), (3) an UPPERCASE level token near the start ("<ts> ERROR …",
-// "[WARN]"), or (4) a bare level word of ANY case in the leading FIELD slot — at the line start or
-// right after a timestamp ("<ts><TAB>info<TAB>…", as VictoriaMetrics / zap-console / many Go loggers
-// emit). A lowercase level word anywhere ELSE (buried in prose) is still ignored. Returns null when
-// unsure.
+// Returns null when unsure: a badge on ordinary prose is worse than no badge.
 export function parseLogLevel(line: string): LogLevel | null {
   const head = line.slice(0, 64)
   const klog = /^[EWIF]\d{4}\s/.exec(head)
@@ -38,43 +25,30 @@ export function parseLogLevel(line: string): LogLevel | null {
     const c = head[0]
     return c === 'E' || c === 'F' ? 'error' : c === 'W' ? 'warn' : 'info'
   }
-  // Structured field (level=warn, "log.level":"INFO"). For a JSON line the level can sit AFTER a long
-  // message (pino/bunyan and message-first loggers), so scan the whole line — the kv pattern demands a
-  // `level:value` shape, so it stays safe from prose. Non-JSON lines keep the cheap 64-char head scan.
+  // In a JSON line the level can follow a long message (pino, bunyan), so scan the whole line. The
+  // `level:value` shape does not occur in prose.
   const kvScope = line.charCodeAt(0) === 123 /* { */ ? line : head
   const kv = /\b(?:lvl|level|severity)"?\s*[:=]\s*"?(error|err|fatal|panic|warn|warning|info|debug|trace)\b/i.exec(kvScope)
   if (kv) return classifyLevel(kv[1])
-  // Bare uppercase token ("<ts> ERROR …", "[WARN]") — head-only: a stray ERROR deep in an
-  // unstructured line is usually prose, not the line's own severity.
+  // Only near the start: deeper in the line, "ERROR" is usually prose.
   const tok = /(?:^|[\s[(])(ERROR|ERR|FATAL|PANIC|WARN|WARNING|INFO|DEBUG|TRACE)(?:[\s\])]|:)/.exec(head)
   if (tok) return classifyLevel(tok[1])
-  // Bare level word — ANY case — in the leading field slot: the line starts with it, or with up to
-  // two timestamp-shaped tokens (e.g. "2026-…T…Z<TAB>" or "<date> <time> ") then it, bounded by a
-  // delimiter. This is the VictoriaMetrics / zap-console "<ts>\tinfo\t<src>\t<msg>" shape, which the
-  // UPPERCASE-only rule above misses. Anchoring to that positional slot is what keeps a lowercase
-  // level safe from prose: "returned an error" never starts with a level word or a timestamp.
+  // A level word of any case, at the start or after a timestamp, as VictoriaMetrics and zap print
+  // it. "returned an error" does not match, because it starts with neither.
   const positional = /^(?:[0-9][0-9:.,T/+\-Z]*[ \t]+){0,2}(error|err|fatal|panic|warn|warning|info|debug|trace)(?=[ \t:]|$)/i.exec(head)
   if (positional) return classifyLevel(positional[1])
   return null
 }
 
-// parseJsonLog recognizes a JSON-object log line (Elasticsearch, zap, logrus, pino, bunyan, …) and
-// splits it into the human message and the remaining fields, so the viewer can LEAD with the message —
-// the part an operator actually reads — instead of a wall of raw JSON with the message buried
-// mid-object. Returns null for anything that isn't a JSON object carrying a recognizable message field,
-// so plain-text/klog lines fall through to the normal renderer untouched. NON-DESTRUCTIVE: `extras`
-// carries every other field except the ones the viewer ALREADY surfaces (the level badge + the time
-// column), so nothing readable is hidden; callers keep the raw line for copy/grep — this only reorders
-// what is shown. Conservative on purpose: an object without a string message stays raw rather than
-// guessing which field is the message.
+// Splits the message from the other fields so that the viewer can show it first. Returns null
+// without a string message, instead of guessing which field it is.
 const JSON_MSG_KEYS = ['message', 'msg', 'log'] as const
-// Keys already represented by the badge/time column (or pure noise) — dropped from `extras` so the
-// reformat is a net DE-clutter. Everything else is preserved as `key=value`.
+// The level badge and the time column already show these.
 const JSON_DROP_KEYS = new Set(['message', 'msg', 'log', 'level', 'lvl', 'severity', 'log.level', '@timestamp', 'timestamp', 'time', 'ts'])
 
 export function parseJsonLog(line: string): { message: string; extras: string } | null {
   const t = line.trimStart()
-  if (t[0] !== '{') return null // fast path: the vast majority of lines are not JSON objects
+  if (t[0] !== '{') return null // Most lines are not JSON, so skip the parser.
   let obj: unknown
   try {
     obj = JSON.parse(t)
@@ -92,27 +66,22 @@ export function parseJsonLog(line: string): { message: string; extras: string } 
   return { message: rec[msgKey] as string, extras }
 }
 
-// parseLogfmtLog does for logfmt (`key=value key="quoted value" …`) what parseJsonLog does for JSON:
-// the Go ecosystem (argocd, prometheus, controller-runtime, logrus' text formatter) emits lines whose
-// left edge is `time="…" level=info` metadata, burying the `msg="…"` an operator actually reads. This
-// splits out the message so the viewer leads with it and dims the rest, reusing the same drop-set so
-// the badge/time column aren't duplicated. CONSERVATIVE: the line must START with a `key=` token AND
-// carry a msg/message field — so a klog line ("I0521 …") or prose with an incidental `foo=bar` is left
-// raw. NON-DESTRUCTIVE: extras keeps every other pair, and the raw line still backs copy/grep.
+// The same split for logfmt. The line must start with `key=` and have a message field, so that
+// prose with one `foo=bar` stays raw.
 const LOGFMT_PAIR = /([A-Za-z0-9_.\-]+)=("(?:[^"\\]|\\.)*"|[^\s"]*)/g
 
 export function parseLogfmtLog(line: string): { message: string; extras: string } | null {
   const t = line.trimStart()
-  if (!/^[A-Za-z0-9_.\-]+=/.test(t)) return null // must open with a key= token — the logfmt signal
+  if (!/^[A-Za-z0-9_.\-]+=/.test(t)) return null
   const pairs: Array<[string, string]> = []
   LOGFMT_PAIR.lastIndex = 0
   for (let m = LOGFMT_PAIR.exec(t); m; m = LOGFMT_PAIR.exec(t)) {
     let val = m[2]
-    if (val.length >= 2 && val[0] === '"') val = val.slice(1, -1).replace(/\\(.)/g, '$1') // unquote + unescape
+    if (val.length >= 2 && val[0] === '"') val = val.slice(1, -1).replace(/\\(.)/g, '$1')
     pairs.push([m[1], val])
   }
   const msg = pairs.find(([k]) => (JSON_MSG_KEYS as readonly string[]).includes(k))
-  if (!msg) return null // no human message to lead with — leave the line raw
+  if (!msg) return null
   const extras = pairs
     .filter(([k]) => !JSON_DROP_KEYS.has(k))
     .map(([k, v]) => `${k}=${v}`)
@@ -120,24 +89,15 @@ export function parseLogfmtLog(line: string): { message: string; extras: string 
   return { message: msg[1], extras }
 }
 
-// formatLogTime compacts a kubectl --timestamps RFC3339Nano stamp (2026-05-29T05:40:51.832381Z) to
-// HH:MM:SS.mmm for the timestamp column. It slices the time substring out directly rather than
-// parsing into a Date, so the value stays in the source's UTC (lining up with kubectl --timestamps)
-// and sub-millisecond noise is trimmed. The full stamp stays available in the line's title. Returns
-// the input unchanged when it isn't an RFC3339 timestamp (some logs carry their own time prefix).
+// Cuts the string instead of parsing a Date, so that the time stays in UTC as in `kubectl logs
+// --timestamps`.
 export function formatLogTime(raw: string): string {
   const m = /T(\d{2}:\d{2}:\d{2})(?:\.(\d+))?/.exec(raw)
   if (!m) return raw
   return m[2] ? `${m[1]}.${m[2].slice(0, 3)}` : m[1]
 }
 
-// filterLogLines keeps only the lines whose text contains the query — the in-viewer "grep" for
-// finding an error in a busy stream. Case-insensitive by default (the common triage need); pass
-// caseSensitive to match exactly. An empty/whitespace query keeps every line, so the filter is off
-// until the user types. hiddenLevels additionally drops lines whose DETECTED level is
-// toggled off — combined with the substring filter via AND. Lines with no confident level (stack-trace
-// bodies, continuation lines, plain stdout) are always kept so hiding INFO/DEBUG noise doesn't swallow
-// the context around an error.
+// Lines without a detected level always stay, because they include the stack trace of an error.
 export function filterLogLines(
   lines: LogEntry[],
   query: string,
@@ -158,10 +118,6 @@ export function filterLogLines(
   })
 }
 
-// splitByMatch chops a line into alternating "outside" / "match" segments for the query, so the
-// renderer can highlight the hits. Case-insensitive by default; caseSensitive matches exactly. With
-// an empty query, returns a single match=false segment covering the whole line — keeps the
-// renderer's loop uniform whether highlighting is active or not.
 export function splitByMatch(line: string, query: string, caseSensitive = false): Array<{ text: string; match: boolean }> {
   const q = query.trim()
   if (!q) return [{ text: line, match: false }]

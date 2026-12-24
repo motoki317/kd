@@ -1,4 +1,3 @@
-/* ---- Capacity & usage view (Nodes group-by) ---- */
 .cap-row-label {
   font-size: var(--fs-meta);
   font-weight: 600;
@@ -10,9 +9,8 @@
   fill: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
-/* The node name is a link to its drawer. The parent .cap-row-label sets pointer-events:none so the
-   card beneath stays the expand target; re-enable it on the name alone, with an underline-on-hover +
-   accent-when-selected affordance mirroring a selected pod segment. */
+/* The parent sets pointer-events: none so that a click reaches the card. The name alone is a
+   link. */
 .cap-row-host.clickable {
   pointer-events: auto;
   cursor: pointer;
@@ -23,11 +21,7 @@
 .cap-row-host.selected {
   fill: var(--accent);
 }
-/* Each node is a bordered card; the entire card is the expand/collapse hit target (a tiny caret was
-   too small to click). A faint accent tint on hover signals the whole row is clickable. */
 .cap-node-frame {
-  /* Opaque surface (theme overhaul): the Node box is a solid drafted panel like every other view's
-     cards/groups, not a transparent frame the grid shows through. */
   fill: var(--surface);
   stroke: var(--border);
   stroke-width: 1;
@@ -39,8 +33,7 @@
   fill: color-mix(in srgb, var(--accent) 7%, var(--surface));
   stroke: color-mix(in srgb, var(--accent) 50%, var(--border));
 }
-/* Keyboard focus ring for the row-button: SVG has no usable default outline, so accent the frame's
-   own stroke. Mouse focus stays quiet via :focus-visible on the focusable <g class="cap-row">. */
+/* SVG has no usable default outline. */
 .cap-row:focus {
   outline: none;
 }
@@ -51,35 +44,25 @@
 .cap-node-frame.expanded {
   fill: color-mix(in srgb, var(--text-dim) 5%, var(--surface));
 }
-/* The Node resource itself is selected (its name clicked) — accent the card frame so the selected
-   node reads at a glance, the same Contrast cue a selected pod segment gets. */
 .cap-node-frame.selected {
   stroke: var(--accent);
   stroke-width: 2;
 }
-/* These three are health-coloured TEXT on the canvas surface, so they take the darker *-text inks (not
-   the vivid --health-* graphics values), which clear the 4.5:1 text bar on the light theme's near-white
-   surface — the vivid amber/red measured 1.86/3.41 there. Same rule the node-status text follows
-   (healthTextColor); the dark theme maps the inks back to vivid. */
+/* Text uses the *-text colors for contrast, as healthTextColor in health.ts explains. */
 .cap-warn {
   fill: var(--degraded-text);
   font-weight: 600;
 }
-/* Cordoned marker on a node row — amber like the Suspended health it reflects (an intentional
-   pause, not damage), where .cap-warn's red means actual trouble. */
+/* Amber, because a cordon is intentional. */
 .cap-cordoned {
   fill: var(--caution-text);
   font-weight: 600;
 }
-/* A node nearing its pod-count ceiling (~110): CPU/mem bars can read near-empty while pod SLOTS are the
-   binding constraint, so amber the count — caution (scheduling will start to fail), not damage, the same
-   semantic as cordoned. Two-class selector out-specifies the base .cap-row-meta dim fill. */
+/* A node can run out of Pod slots (about 110) while its CPU and memory bars are almost empty. */
 .cap-row-meta.near-cap {
   fill: var(--caution-text);
   font-weight: 600;
 }
-/* "Req" / "Use" axis labels in the left gutter, right-aligned against the bars so each bar reads
-   with an explicit name rather than the operator having to infer which stripe is which. */
 .cap-axis-label {
   font-size: var(--fs-caps);
   font-weight: 600;
@@ -89,8 +72,6 @@
   letter-spacing: 0.04em;
   pointer-events: none;
 }
-/* "value / capacity" sat just past each bar (proximity): the live total reads with the bar it
-   describes instead of crammed beside the node name. The current value is emphasized, capacity dim. */
 .cap-bar-value {
   font-size: var(--fs-meta);
   fill: var(--text-dim);
@@ -101,8 +82,6 @@
   fill: var(--text);
   font-weight: 600;
 }
-/* Bar tracks: the full-capacity backdrop segments fill against; the remaining length reads as
-   headroom, anything past the right edge as overcommit/overuse (the capacity line marks it). */
 .cap-track {
   fill: color-mix(in srgb, var(--text-dim) 12%, var(--surface));
   stroke: var(--border);
@@ -112,15 +91,12 @@
 .cap-track.req {
   fill: color-mix(in srgb, var(--text-dim) 7%, var(--surface));
 }
-/* The node's total usage across all namespaces. It's REAL usage (non-pod/system overhead), so it reads
-   as a solid mid-gray — visibly "used", not an empty hint — while staying neutral so a namespace's own
-   pods (bright accent segments on top) still win the eye. */
+/* Real usage outside Pods, so it is solid, but neutral so that the namespace's own Pods stand
+   out. */
 .cap-track-nodeuse {
   fill: color-mix(in srgb, var(--text-dim) 55%, var(--surface));
   cursor: pointer;
 }
-/* Usage segments — each pod sized by actual usage. Health hue tints non-healthy pods; bursting
-   (usage over request) and near-limit get explicit accents so the risk states read at a glance. */
 .cap-seg,
 .cap-seg-g {
   cursor: pointer;
@@ -130,8 +106,6 @@
   fill: var(--health-suspended);
   font-weight: 500;
 }
-/* Requested and usage segments share ONE colour scheme (the req bar is not a lighter shade): a pod
-   reads as the same colour on both bars, and selecting it emphasises both identically. */
 .cap-seg.use,
 .cap-seg.req {
   fill: var(--accent);
@@ -158,16 +132,13 @@
   stroke: var(--health-degraded);
   stroke-width: 1.4;
 }
-/* Fixed-size warning notch above a near-limit segment (the stroke above vanishes at a few px wide).
-   Red on purpose — it marks OOM/throttle risk, the Use bar's most urgent state, outranking the
-   bursting hatch. pointer-events:none keeps the segment's own hover/click the target. */
+/* The stroke disappears on a segment a few pixels wide, so near-limit also gets a notch of fixed
+   size. */
 .cap-near-marker {
   fill: var(--health-degraded);
   pointer-events: none;
 }
-/* Pods from OTHER namespaces render gray regardless of health, so the selected namespace's pods (in
-   the node's full pod set) stand out as the bright block. Placed after the health rules so its
-   equal-specificity fill wins. Still clickable/hoverable — explicitly identified, not hidden. */
+/* Must follow the health rules: at equal specificity, gray wins only by order. */
 .cap-seg.use.other {
   fill: color-mix(in srgb, var(--text-dim) 70%, var(--surface));
   stroke: var(--surface);
@@ -175,12 +146,8 @@
 .cap-seg.req.other {
   fill: color-mix(in srgb, var(--text-dim) 52%, var(--surface));
 }
-/* The "small pods" fold (own pods too tiny to draw individually, rolled into one block) is styled
-   exactly like a normal pod segment — same accent fill, no border — so the bar reads uniformly; it is
-   identified by hover ("N small pods") and its position after the individual pods, and click-expands. */
 
-/* Burst overlay (usage over request): a hatch on top of the health-colored segment, so it reads as
-   "bursting" without colliding with the amber suspended-health hue a recolor would. */
+/* A hatch instead of a color, because amber already means Suspended. */
 .cap-burst-overlay {
   fill: url(#cap-burst-hatch);
   pointer-events: none;
@@ -195,9 +162,6 @@
 .cap-seg.faded {
   opacity: 0.18;
 }
-/* Hover-spotlight: a node row whose pod isn't the one being hovered recedes WHOLE (frame, tracks,
-   value labels, name) so the spotlit pod's node is the only lit chrome — completing the "fades the
-   rest" the per-segment fade only half-applied. Transition matches the segments' so they fade together. */
 .cap-row.faded {
   opacity: 0.32;
   transition: opacity 0.12s ease;
@@ -207,17 +171,9 @@
   stroke-width: 1.6;
   pointer-events: none;
 }
-/* Per-pod bullets (expanded detail). Each pod is its own bordered CARD: two stacked bars (Use over Req
-   via CapBulletBar) reusing the SAME .cap-track / .cap-seg classes, drawn at the global capacity scale so
-   a pod's bar is comparable to its node's track. A tick (.cap-bullet-tick) marks the request/limit and
-   usage past it extends + hatches. Clicking the card zooms to it. */
 .cap-bullet {
   cursor: pointer;
 }
-/* The bordered card framing one expanded pod. A faint fill + border lifts it off the canvas as a
-   distinct click target — the WHOLE card is clickable (the user clicks it to zoom in), so it must
-   receive pointer events on its fill, not just the thin bars inside it. The selected pod's border
-   turns accent. */
 .cap-bullet-frame {
   fill: color-mix(in srgb, var(--text-dim) 5%, var(--surface));
   stroke: var(--border);
@@ -230,14 +186,11 @@
   stroke: var(--accent);
   stroke-width: 2;
 }
-/* Reference tick on an expanded pod bar: a thin upright mark at the request (Req bar) / limit (Use bar)
-   so the usage fill reads as "under" or "over" its reservation at a glance. */
 .cap-bullet-tick {
   stroke: var(--text-dim);
   stroke-width: 1.4;
   pointer-events: none;
 }
-/* The expanded bullet pod-name header — its own text node, left-anchored above the two gauge bars. */
 .cap-bullet-name {
   font-size: var(--fs-meta);
   fill: var(--text);
@@ -251,8 +204,6 @@
 .cap-bullet.faded {
   opacity: 0.25;
 }
-/* Capacity-bar hover tooltip — a Grafana-style floating card that follows the cursor. Fixed to the
-   viewport (positioned from clientX/clientY), above everything, and click-through. */
 .cap-tooltip {
   position: fixed;
   z-index: 60;
@@ -270,8 +221,7 @@
 .cap-tooltip-name {
   font-size: var(--fs-body);
   font-weight: 600;
-  /* anywhere (not break-all): wrap k8s names at their hyphens, splitting mid-word
-     only when a single segment (a pod-template hash) exceeds the line. */
+  /* Unlike break-all, `anywhere` breaks Kubernetes names at their hyphens first. */
   overflow-wrap: anywhere;
 }
 .cap-tooltip-sub {
@@ -279,15 +229,12 @@
   color: var(--text-dim);
   font-size: var(--fs-meta);
 }
-/* The single hovered amount — the headline of the minimal tooltip (the bars carry the totals). */
 .cap-tooltip-value {
   margin-top: 6px;
   font-size: var(--fs-title);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-/* Trailing action line on aggregate folds ("Click to expand…") — dim, clearly subordinate to the
-   name/value facts above it. */
 .cap-tooltip-hint {
   margin-top: 6px;
   padding-top: 5px;
@@ -295,17 +242,13 @@
   color: var(--text-dim);
   font-size: var(--fs-meta);
 }
-/* Count of non-healthy resources, pushed to the right so the dot+name read first. */
 .ns-count {
   flex: none;
   font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
   color: var(--text-dim);
 }
-/* Health dot, filled per state: green = healthy, red = degraded, gray = unknown, etc.
-   Was a hollow gray ring when healthy — which read as "everything is gray / off" rather than
-   "everything is fine". A filled green dot makes a healthy cluster scan as a wall of green with
-   colored exceptions, the dashboard idiom operators expect. */
+/* Filled also when healthy: a hollow gray ring looked like "off". */
 .ns-dot {
   flex: 0 0 auto;
   width: 8px;
@@ -320,9 +263,7 @@
   color: var(--accent);
   font-weight: 600;
 }
-/* Jump-landing pulse: a one-shot accent ring + glow on a programmatic jump (Alt+T,
-   first-load). box-shadow rather than background so it layers over the .active tint and the ::before
-   bar without fighting them, and fades to nothing — the row keeps its normal active look afterward. */
+/* box-shadow, so that it does not compete with the .active background and ::before bar. */
 @keyframes ns-flash {
   0% {
     box-shadow: inset 0 0 0 2px var(--accent), 0 0 12px color-mix(in srgb, var(--accent) 55%, transparent);

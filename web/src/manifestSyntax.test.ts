@@ -9,9 +9,8 @@ import {
   type TokType,
 } from './manifestSyntax'
 
-// A marshaled-Deployment-shaped YAML fixture: block-style maps, a "- " sequence, bare scalars, a
-// quoted ambiguous scalar ("false"), a number, an empty flow map ({}), and a value with an embedded
-// colon (nginx:1.25) and a "#" (a URL) that must NOT be read as a key separator or a comment.
+// Includes values that are easy to misread: a quoted "false", {}, `nginx:1.25`, and a "#" inside a
+// value.
 const YAML = `metadata:
   labels:
     app: api-b
@@ -33,8 +32,7 @@ spec:
         resources: {}
 `
 
-// A ConfigMap-shaped YAML fixture exercising a block scalar (key: |) whose indented body — including a
-// blank line and a less-indented inner line — is verbatim string content until the next sibling key.
+// The block scalar contains a blank line and lines of different indent.
 const YAML_BLOCK = `data:
   nginx.conf: |
     server {
@@ -66,7 +64,6 @@ const roundTrip = (text: string, format: 'yaml' | 'json') =>
     .map((t) => t.text)
     .join('')
 
-// Returns the type the tokenizer assigned to the first token whose text equals `text`.
 const typeOf = (tokens: Token[], text: string): TokType | undefined => tokens.find((t) => t.text === text)?.type
 
 describe('tokenizeManifest round-trip (the corruption-proof invariant)', () => {
@@ -91,9 +88,9 @@ describe('YAML classification', () => {
   })
   it('colors bare and quoted scalar values as strings', () => {
     expect(typeOf(tokens, 'api-b')).toBe('string')
-    expect(typeOf(tokens, 'nginx:1.25')).toBe('string') // embedded colon stays inside the value
-    expect(typeOf(tokens, '"false"')).toBe('string') // quoted ambiguous scalar is a string, not a keyword
-    expect(typeOf(tokens, '/healthz#frag')).toBe('string') // "#" is part of the value, not a comment
+    expect(typeOf(tokens, 'nginx:1.25')).toBe('string')
+    expect(typeOf(tokens, '"false"')).toBe('string')
+    expect(typeOf(tokens, '/healthz#frag')).toBe('string')
   })
   it('colors numbers and structural punctuation', () => {
     expect(typeOf(tokens, '3')).toBe('number')
@@ -135,9 +132,7 @@ describe('JSON classification', () => {
   })
 })
 
-// Sequence-heavy fixture in the exact shape `sigs.k8s.io/yaml` (yaml.v2) emits: sequence items sit at
-// the SAME indent as their parent key (containers:/ports:/env: each followed by "- " items at its own
-// column), which a naive "next line is deeper" fold rule would miss entirely.
+// As sigs.k8s.io/yaml prints it: list items at the indent of their parent key.
 const YAML_SEQ = `spec:
   containers:
   - name: api-b
@@ -167,7 +162,6 @@ describe('splitManifestLines', () => {
     ] as const) {
       const lines = splitManifestLines(src, fmt)
       expect(lines.map((l) => l.text).join('\n')).toBe(src)
-      // each line's own tokens also reproduce the line
       for (const l of lines) expect(l.tokens.map((t) => t.text).join('')).toBe(l.text)
     }
   })
@@ -176,7 +170,6 @@ describe('splitManifestLines', () => {
 describe('computeFolds — YAML sequence-aware regions', () => {
   it('folds block-sequence keys whose items sit at the parent indent', () => {
     const headers = headerTexts(YAML_SEQ, 'yaml')
-    // The sections operators most want to collapse — all are "key:" + same-indent "- " items.
     expect(headers).toContain('containers:')
     expect(headers).toContain('ports:')
     expect(headers).toContain('env:')
@@ -188,7 +181,7 @@ describe('computeFolds — YAML sequence-aware regions', () => {
     const sidecar = lines.findIndex((l) => l.text === '  - name: sidecar')
     const region = folds.find((r) => r.header === firstItem)
     expect(region).toBeDefined()
-    expect(region!.end).toBeLessThan(sidecar) // first container's fold ends before the second
+    expect(region!.end).toBeLessThan(sidecar)
   })
   it('folds a block scalar body, including an interior blank line', () => {
     const headers = headerTexts(YAML_BLOCK, 'yaml')
@@ -197,7 +190,6 @@ describe('computeFolds — YAML sequence-aware regions', () => {
     const folds = computeFolds(lines.map((l) => l.text))
     const header = lines.findIndex((l) => l.text === '  nginx.conf: |')
     const region = folds.find((r) => r.header === header)!
-    // the body runs to "    }" (the last block line), spanning the blank line inside it
     expect(lines[region.end].text).toBe('    }')
   })
 })
@@ -208,7 +200,7 @@ describe('computeFolds — JSON object/array regions', () => {
     expect(headers).toContain('"metadata": {')
     expect(headers).toContain('"labels": {')
     expect(headers).toContain('"spec": {')
-    expect(headers).not.toContain('"strategy": {}') // empty {} has no body to fold
+    expect(headers).not.toContain('"strategy": {}')
   })
 })
 
@@ -220,8 +212,7 @@ describe('mergeMatchRuns (syntax + search composition)', () => {
     expect(merged.filter((r) => r.match).length).toBe(runs.filter((r) => r.match).length)
   })
   it('keeps the syntax type of text under a match, splitting tokens at run boundaries', () => {
-    // "app: api-b" spans a key token, ": ", and a value token; a search for the cross-token substring
-    // "app: api" must still produce a single match run whose nested spans keep their syntax types.
+    // The match covers three tokens.
     const runs = splitByMatch('app: api-b', 'app: api')
     const merged = mergeMatchRuns(tokenizeManifest('app: api-b', 'yaml'), runs)
     const matchRun = merged.find((r) => r.match)
