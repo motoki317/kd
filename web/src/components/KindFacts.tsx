@@ -261,7 +261,7 @@ export default function KindFacts(props: { node: KNode }) {
             <MetaChip label="dest" value={props.node.appDest!} title="Namespace this Application deploys into" />
           </Show>
           <Show when={props.node.appRevision}>
-            <MetaChip label="rev" value={props.node.appRevision!} title="Last synced revision" copy />
+            <MetaChip label="rev" value={props.node.appRevision!} title="Revision that Argo CD compares the cluster with" copy />
           </Show>
         </div>
       </Show>
