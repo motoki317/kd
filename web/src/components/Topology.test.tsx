@@ -1,5 +1,7 @@
 import { cleanup, fireEvent, render } from '@solidjs/testing-library'
+import dagre from '@dagrejs/dagre'
 import { createSignal } from 'solid-js'
+import { createStore } from 'solid-js/store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Topology from './Topology'
 import { layoutGraphWithOrphans, NODE_HEIGHT, NODE_WIDTH } from '../layout'
@@ -2695,5 +2697,37 @@ describe('Topology', () => {
       const banded = [...container.querySelectorAll('.kind-group-label')].map((e) => e.textContent?.replace(/\d+$/, '').trim())
       expect(banded).toEqual(['CronJob'])
     })
+  })
+})
+
+describe('status-only updates in the relationship view', () => {
+  const mount = (healthFilter: 'Degraded' | null) => {
+    const [live, setLive] = createStore<KNode[]>([
+      { id: 'rs', kind: 'ReplicaSet', name: 'web', health: 'Healthy' },
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `p${i}`, kind: 'Pod', name: `web-${i}`, health: 'Healthy' as const })),
+    ])
+    const owns: KEdge[] = live.slice(1).map((p) => ({ from: 'rs', to: p.id, type: 'ownerReference' }))
+    const { container } = render(() => <Topology {...base} nodes={live} edges={owns} search="" healthFilter={healthFilter} />)
+    const degrade = (id: string) => setLive((n) => n.id === id, { health: 'Degraded', status: 'CrashLoopBackOff' })
+    return { container, degrade }
+  }
+
+  it('repaints cards and folds without laying the graph out again', () => {
+    const { container, degrade } = mount(null)
+    const layout = vi.spyOn(dagre, 'layout')
+
+    degrade('p0') // a visible card
+    expect(container.querySelector('g.node.h-degraded .node-status')!.textContent).toBe('CrashLoopBackOff')
+    expect(container.querySelector('.collapse-pill-trouble')).toBeNull()
+    degrade('p2') // folded behind the pill
+    expect(container.querySelector('.collapse-pill-trouble')).not.toBeNull()
+    expect(layout).not.toHaveBeenCalled()
+  })
+
+  it('surfaces a folded resource that starts to match the health filter', () => {
+    const { container, degrade } = mount('Degraded')
+    expect(container.querySelectorAll('g.node.h-degraded')).toHaveLength(0)
+    degrade('p2')
+    expect(container.querySelectorAll('g.node.h-degraded')).toHaveLength(1)
   })
 })

@@ -1,4 +1,4 @@
-export { byName, COLLAPSE_KIND, NODE_HEIGHT, NODE_WIDTH } from './core'
+export { byName, COLLAPSE_KIND, NODE_HEIGHT, NODE_WIDTH, withLiveNodes } from './core'
 export type { CollapseMeta, Layout, Point, PositionedNode } from './core'
 export { COLLAPSE_VISIBLE, connGroups } from './collapse'
 export { kindGroups, layoutGraphByKind } from './kind'
