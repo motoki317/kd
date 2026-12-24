@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render } from '@solidjs/testing-library'
-import { createSignal } from 'solid-js'
+import { cleanup, fireEvent, render } from '../testing'
+import { createSignal, flush } from 'solid-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LogViewer from './LogViewer'
 import { LOG_BUFFER_CAPACITY } from '../logResume'
@@ -23,6 +23,7 @@ class NoopEventSource {
   deliver(name: string, payload?: unknown) {
     const ev = new MessageEvent(name, { data: JSON.stringify(payload) })
     for (const fn of this.listeners[name] ?? []) fn(ev)
+    flush()
   }
   emit(name: string, payload?: unknown) {
     this.deliver(name, payload)
@@ -32,7 +33,10 @@ class NoopEventSource {
 }
 // The viewer commits lines on a timer. emit() runs it, so a test can read the DOM right away;
 // deliver() leaves the lines waiting.
-const commit = () => vi.advanceTimersByTime(100)
+const commit = () => {
+  vi.advanceTimersByTime(100)
+  flush()
+}
 beforeEach(() => {
   eventSources = []
   vi.stubGlobal('EventSource', NoopEventSource)
@@ -174,6 +178,7 @@ describe('LogViewer', () => {
     const connections = eventSources.length
     expect(new URL(stream.url, window.location.origin).searchParams.get('container')).toBe('worker')
     setEphemeral(['debugger'])
+    flush()
     expect([...select.querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['App containers', 'Ephemeral containers'])
     expect([...select.querySelectorAll('option')].map((o) => o.value)).toEqual(['__all__', 'app', 'worker', 'debugger'])
     expect(select.value).toBe('worker')
@@ -191,6 +196,7 @@ describe('LogViewer', () => {
     ))
     expect(container.querySelector('.logs-container')).toBeNull()
     setEphemeral(['debugger'])
+    flush()
     const select = container.querySelector('.logs-container') as HTMLSelectElement
     expect([...select.querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['App containers', 'Ephemeral containers'])
     expect([...select.querySelectorAll('option')].map((o) => o.value)).toEqual(['__all__', 'app', 'debugger'])
@@ -206,6 +212,7 @@ describe('LogViewer', () => {
     const select = () => container.querySelector('.logs-container') as HTMLSelectElement
     fireEvent.change(select(), { target: { value: 'metrics' } })
     setNs('team-a')
+    flush()
     const url = new URL(eventSources.at(-1)!.url, window.location.origin)
     expect(url.pathname).toContain('/namespaces/team-a/')
     expect(url.searchParams.get('container')).toBe('__all__')
@@ -221,9 +228,11 @@ describe('LogViewer', () => {
     es.emit('log', { pod: 'web-1', container: 'app', time: '2021-05-21T12:00:00.799799345Z', line: 'hello' })
     expect(container.querySelector('.log-time')).toBeNull()
     ;(container.querySelector('.logs-ts') as HTMLButtonElement).click()
+    flush()
     expect(container.querySelector('.log-time')?.getAttribute('title')).toBe('2021-05-21T12:00:00.799799345Z')
     expect(eventSources).toHaveLength(1)
     ;(container.querySelector('.logs-ts') as HTMLButtonElement).click()
+    flush()
     expect(container.querySelector('.log-time')).toBeNull()
     expect(container.querySelectorAll('.log-line')).toHaveLength(1)
   })
@@ -252,6 +261,7 @@ describe('LogViewer', () => {
     const { container } = render(() => <LogViewer ctx="test-ctx" namespace="shop" kind="Pod" name={name()} aggregated={false} containers={['app']} restarts={0} />)
     eventSources.at(-1)!.deliver('log', { pod: 'web-1', line: 'from web-1' })
     setName('web-2')
+    flush()
     eventSources.at(-1)!.deliver('log', { pod: 'web-2', line: 'from web-2' })
     commit()
     expect([...container.querySelectorAll('.log-line')].map((l) => l.textContent)).toEqual(['from web-2'])
@@ -276,7 +286,7 @@ describe('LogViewer', () => {
     { mode: 'previous logs', containers: ['app'], aggregated: false, previous: true },
   ])('drops replay and keeps gap lines in $mode', ({ containers, aggregated, previous }) => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={aggregated} containers={containers} restarts={1} status="Running" />)
-    if (previous) (container.querySelector('.logs-prev') as HTMLButtonElement).click()
+    if (previous) fireEvent.click(container.querySelector('.logs-prev')!)
     const es = eventSources.at(-1)!
     const params = new URL(es.url, window.location.origin).searchParams
     expect(params.get('timestamps')).toBe('true')
@@ -292,6 +302,7 @@ describe('LogViewer', () => {
     ]
     tail.forEach(log => es.emit('log', log))
     es.onerror?.()
+    flush()
     expect(container.querySelector('.logs-error')?.textContent).toBe('stream interrupted')
     es.emit('open')
     expect(container.querySelector('.logs-error')).toBeNull()
@@ -305,6 +316,7 @@ describe('LogViewer', () => {
       .toEqual(['earlier', 'burst', 'burst', 'burst', 'gap at boundary', 'burst'])
     if (containers.length === 1) expect(container.querySelector('.log-time')).toBeNull()
     es.onerror?.()
+    flush()
     es.emit('open')
     es.emit('log', { ...tail[2], line: 'gap at boundary' })
     es.emit('log', { ...tail[2], time: newer })
@@ -323,8 +335,9 @@ describe('LogViewer', () => {
     es.emit('log', log)
     expect(container.querySelectorAll('.log-line')).toHaveLength(1)
     if (field === 'container') fireEvent.change(container.querySelector('.logs-container')!, { target: { value: 'wait' } })
-    else if (field === 'previous') (container.querySelector('.logs-prev') as HTMLButtonElement).click()
+    else if (field === 'previous') fireEvent.click(container.querySelector('.logs-prev')!)
     else setTarget(value => ({ ...value, [field]: `${value[field as keyof typeof value]}-other` }))
+    flush()
     expect(es.closed).toBe(true)
     expect(container.querySelectorAll('.log-line')).toHaveLength(0)
     const fresh = eventSources.at(-1)!
@@ -356,6 +369,7 @@ describe('LogViewer', () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     expect(toggle.classList.contains('active')).toBe(true)
     toggle.click()
+    flush()
     expect(body.classList.contains('no-wrap')).toBe(true)
     expect(toggle.getAttribute('aria-pressed')).toBe('false') // off → not wrapping
     expect(localStorage.getItem('kd:logsWrap')).toBe('0')
@@ -384,6 +398,7 @@ describe('LogViewer', () => {
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Pending" />
     ))
     eventSources[0].onerror?.()
+    flush()
     await findByText('no logs yet')
   })
 
@@ -406,6 +421,7 @@ describe('LogViewer', () => {
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
     eventSources[0].onerror?.()
+    flush()
     await findByText('stream interrupted')
   })
 
@@ -447,7 +463,7 @@ describe('LogViewer', () => {
     // Toggle off every level chip → all lines hidden by the LEVEL filter (no text filter active).
     const levelBtns = [...container.querySelectorAll('.logs-levels button')] as HTMLButtonElement[]
     levelBtns.forEach((b) => {
-      if (b.getAttribute('aria-pressed') === 'true') b.click()
+      if (b.getAttribute('aria-pressed') === 'true') fireEvent.click(b)
     })
     // The empty state must NOT read "waiting" (implying silence) — it names the count so the operator
     // knows lines exist and are merely hidden (a persisted level filter is the common cause).
@@ -456,6 +472,7 @@ describe('LogViewer', () => {
     const reset = container.querySelector('.logs-clear-filters') as HTMLButtonElement
     expect(reset).toBeTruthy()
     reset.click()
+    flush()
     expect(container.querySelectorAll('.log-line').length).toBe(2)
     expect(container.querySelector('.logs-waiting')).toBeNull()
   })
@@ -523,6 +540,7 @@ describe('LogViewer', () => {
 
     const streams = eventSources.length
     setEphemeral(['debugger'])
+    flush()
     expect(eventSources).toHaveLength(streams)
     expect([...container.querySelectorAll<HTMLOptionElement>('optgroup[label="Ephemeral containers"] option')].map(o => o.value)).toEqual(['debugger'])
     const debug = { container: 'debugger', time: '2021-05-21T12:00:00.000000005Z', line: 'debug inspection' }
@@ -565,6 +583,7 @@ describe('LogViewer', () => {
     const toggle = container.querySelector('.logs-ts') as HTMLButtonElement
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     toggle.click()
+    flush()
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
     expect(container.querySelector('.log-time')).toBeNull()
   })
@@ -583,6 +602,7 @@ describe('LogViewer', () => {
     // sees 1 of 2 lines remain (previously the readout was gated on the text filter alone).
     const infoChip = [...container.querySelectorAll('.logs-levels button')].find((b) => b.textContent === 'INF') as HTMLButtonElement
     infoChip.click()
+    flush()
     expect(container.querySelector('.logs-count')?.textContent).toBe('1/2')
   })
 
@@ -640,10 +660,12 @@ describe('LogViewer', () => {
     height += 20
     es.emit('log', { line: 'second' })
     pre.dispatchEvent(new Event('scroll'))
+    flush()
     expect(top).toBe(790)
     expect(container.querySelector('.logs-jump')?.textContent).toContain('Latest')
     top = height - 200 // back at the tail: follow again
     pre.dispatchEvent(new Event('scroll'))
+    flush()
     height += 20
     es.emit('log', { line: 'third' })
     expect(top).toBe(height - 200)
@@ -665,8 +687,10 @@ describe('LogViewer', () => {
     Object.defineProperty(pre, 'scrollTop', { value: 800, configurable: true, writable: true })
     Object.defineProperty(pre, 'clientHeight', { value: 200, configurable: true })
     pre.dispatchEvent(new Event('scroll'))
+    flush()
     pre.scrollTop = 100
     pre.dispatchEvent(new Event('scroll'))
+    flush()
     // Three lines arrive while scrolled up → Latest button shows the count.
     es.emit('log', { line: 'a' })
     es.emit('log', { line: 'b' })
@@ -689,6 +713,7 @@ describe('LogViewer', () => {
     expect(chips.length).toBe(2)
     const aaa = chips.find((c) => c.textContent?.includes('web-aaa'))!
     aaa.click()
+    flush()
     const body = container.querySelector('pre.logs-body')!
     expect(body.textContent).not.toContain('from aaa')
     expect(body.textContent).toContain('from bbb')
@@ -723,6 +748,7 @@ describe('LogViewer', () => {
     expect(btn.textContent).toContain('2') // two error lines
     const lineWith = (t: string) => [...container.querySelectorAll('.log-line')].find((l) => l.textContent?.includes(t))!
     btn.click()
+    flush()
     // First click lands on the first error and flashes that line. (In jsdom the class lingers since
     // animationend never fires; in the browser it clears after the 1.2s animation — so assert the
     // specific target carries the flash rather than counting flashed lines.)
@@ -758,6 +784,7 @@ describe('LogViewer', () => {
     const filter = (await findByPlaceholderText(/filter…/)) as HTMLInputElement
     filter.value = 'connect'
     filter.dispatchEvent(new Event('input', { bubbles: true }))
+    flush()
     // Both "connect" and "ConneCT" hit the case-insensitive query.
     expect(container.querySelectorAll('.log-match').length).toBe(2)
     const texts = [...container.querySelectorAll('.log-match')].map((e) => e.textContent)

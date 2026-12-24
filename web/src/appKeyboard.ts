@@ -1,7 +1,7 @@
 // The global keyboard shortcut map, extracted from App.tsx so the whole key surface — including
 // the load-bearing Escape back-out ladder — reads as one unit instead of being buried mid-App.
-// A factory, not a module-level listener: App calls it inside its component body so onMount /
-// onCleanup attach and detach the window listener with the app root. It owns the search input ref
+// A factory, not a module-level listener: App calls it inside its component body so onSettled
+// attaches and detaches the window listener with the app root. It owns the search input ref
 // the shortcuts focus and returns its ref-setter for App's JSX to wire in.
 //
 // Deliberately MINIMAL — four bindings, nothing else. Every other action has a visible, clickable
@@ -10,7 +10,7 @@
 // surface that needs a reference card to hold. Shortcuts removed here (Cmd+K/Cmd+B/Alt+T/Alt+←/
 // 1-3/j/k/y/f/=/-/0/[/]/Cmd+F/Shift+E) should NOT come back without removing a binding in trade.
 
-import { onCleanup, onMount, type Accessor, type Setter } from 'solid-js'
+import { onSettled, type Accessor, type Setter } from 'solid-js'
 import { navCandidates, nextSelection } from './nav'
 import type { Health, KNode } from './types'
 
@@ -45,7 +45,7 @@ export function createAppKeyboard(deps: {
   } = deps
 
   let searchEl: HTMLInputElement | undefined
-  onMount(() => {
+  onSettled(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null
       const typing = el?.tagName === 'INPUT' || el?.tagName === 'TEXTAREA'
@@ -77,7 +77,7 @@ export function createAppKeyboard(deps: {
       }
     }
     window.addEventListener('keydown', onKey)
-    onCleanup(() => window.removeEventListener('keydown', onKey))
+    return () => window.removeEventListener('keydown', onKey)
   })
 
   return {

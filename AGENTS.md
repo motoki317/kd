@@ -65,7 +65,7 @@ just dev         # Go API on :9123 and Vite on :5173
 
 - Use Conventional Commits in English with one change per commit. `feat`, `fix`, and `perf` subjects become release notes.
 - In comments, write why, not what. Put design decisions in an ADR.
-- The client uses Solid, not React.
+- The client uses Solid 2, not React. Most Solid examples on the web are for Solid 1. See `docs/client-gotchas.md`.
 - Use the `release` skill to release. App tags use `vX.Y.Z`. Chart tags use `chart-vX.Y.Z`.
 - Use the `improvement-cycle` skill for self-directed improvement.
 - Keep session notes in `docs/plans/` (ignored by Git). Put persistent information in a tracked file.

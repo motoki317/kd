@@ -1,4 +1,5 @@
-import { Show, type JSX } from 'solid-js'
+import { Show } from 'solid-js'
+import type { JSX } from '@solidjs/web'
 import { K8S_ICONS, type K8sIconPaint } from './k8sIconPaths'
 
 // The glyphs are the official Kubernetes resource pictograms as curated by Argo CD — glyph-only,

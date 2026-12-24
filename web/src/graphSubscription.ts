@@ -5,8 +5,7 @@
 // the SSE listener and silently killed it (server invariant: internal/kube/graph/build.go).
 // A factory: App calls it inside its component body so the effect runs under its root.
 
-import { createEffect, createSignal, onCleanup, untrack, type Accessor, type Setter } from 'solid-js'
-import { reconcile, type SetStoreFunction } from 'solid-js/store'
+import { createEffect, createSignal, reconcile, snapshot, untrack, type Accessor, type Setter, type StoreSetter } from 'solid-js'
 import { streamGraph, type NamespaceSummary } from './api'
 import type { ConnState } from './clusterSession'
 import { applyPatch, emptyState, fromSnapshot, type GraphState } from './graphState'
@@ -22,8 +21,7 @@ export function createGraphSubscription(deps: {
   setHealthFilter: Setter<Health | null>
   setKindFilter: Setter<Set<string>>
   setSelectionHistory: Setter<string[]>
-  graph: GraphState
-  setGraph: SetStoreFunction<GraphState>
+  setGraph: StoreSetter<GraphState>
   // Records a stream's per-namespace summary into the live-health cache, keyed by the context and
   // namespace this stream was opened FOR (captured below) so a late event can't mis-key — see liveHealth.ts.
   recordSummary: (ctx: string, ns: string, s: NamespaceSummary) => void
@@ -50,7 +48,6 @@ export function createGraphSubscription(deps: {
     setHealthFilter,
     setKindFilter,
     setSelectionHistory,
-    graph,
     setGraph,
     recordSummary,
     capacity,
@@ -76,10 +73,8 @@ export function createGraphSubscription(deps: {
   // Only an actual scope change resets the view: the first run keeps URL-seeded filters (?kinds=), and a
   // manual reconnect keeps the operator's graph, selection and filters until the new snapshot lands.
   let lastScope: { ctx: string; ns: string } | null = null
-  createEffect(() => {
-    const c = ctx()
-    const ns = namespace()
-    reconnectTick() // tracked: a manual reconnect re-fires the effect
+  // reconnectTick is tracked: a manual reconnect re-fires the effect.
+  createEffect(() => [ctx(), namespace(), reconnectTick()] as const, ([c, ns]) => {
     if (!c || !ns) return
     // A CONTEXT change clears it immediately instead of waiting for the new snapshot to resolve
     // it away: if the new cluster never answers (dead credentials), the stale selection ghosted
@@ -102,11 +97,10 @@ export function createGraphSubscription(deps: {
     // context + poll generation (liveHealth.ts), so a just-left namespace keeps its last real-time
     // value (no revert-to-stale flap) until the next poll supersedes it.
     setConnState('connecting')
-    const close = streamGraph(c, ns, {
+    return streamGraph(c, ns, {
       snapshot: (g) => {
-        // Decide the selection from the snapshot's own nodes BEFORE mutating the store, so this set
-        // is authoritative over the reactive deep-link restore below (which would otherwise race and
-        // get clobbered): keep the current selection if still present, else adopt a URL deep-link.
+        // Decide the selection from the snapshot's own nodes, so this set is authoritative over the
+        // reactive deep-link restore in App: keep the current selection if still present, else adopt a URL deep-link.
         // Read the selection for every snapshot, not only when the outer subscription opened: the
         // watchdog can replace its EventSource and deliver another snapshot through this same closure.
         // Capacity nodes participate because the Nodes view can select a pod outside this namespace.
@@ -119,7 +113,7 @@ export function createGraphSubscription(deps: {
         onLiveData?.()
       },
       patch: (p) => {
-        setGraph(reconcile(applyPatch(graph, p)))
+        setGraph((draft) => reconcile(applyPatch(snapshot(draft), p))(draft))
         onLiveData?.()
       },
       summary: (s) => recordSummary(c, ns, s),
@@ -129,11 +123,10 @@ export function createGraphSubscription(deps: {
         // the stream also populated the context's status/error server-side (it was "pending" at
         // the initial fetch), and the empty-state diagnosis reads from it. Transition-gated so
         // EventSource's auto-retry storm doesn't hammer /contexts.
-        if (connState() !== 'offline') void refetchContexts()
+        if (connState() !== 'offline') refetchContexts()
         setConnState('offline')
       },
     })
-    onCleanup(close)
   })
 
   return { setReconnectTick }

@@ -1,7 +1,6 @@
-import { cleanup, fireEvent, render } from '@solidjs/testing-library'
+import { cleanup, fireEvent, render } from '../testing'
 import dagre from '@dagrejs/dagre'
-import { createSignal } from 'solid-js'
-import { createStore } from 'solid-js/store'
+import { createSignal, createStore, flush } from 'solid-js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Topology from './Topology'
 import { layoutGraphWithOrphans, NODE_HEIGHT, NODE_WIDTH } from '../layout'
@@ -88,6 +87,7 @@ const stubAnimationFrames = () => {
       frames.delete(entry[0])
       now += elapsed
       entry[1](now)
+      flush()
     },
     drain(elapsed = 60, afterStep?: () => void, maxFrames = 20) {
       let count = 0
@@ -104,6 +104,7 @@ const stubAnimationFrames = () => {
 // default). Tests that assert on them open the fold first, the way an operator would.
 const openFilters = (c: Element) => {
   ;(c.querySelector('.toolbar-filters-btn') as HTMLButtonElement | null)?.click()
+  flush()
 }
 
 describe('Topology', () => {
@@ -353,6 +354,7 @@ describe('Topology', () => {
     animation.frames.clear()
 
     setHealthFilter('Degraded')
+    flush()
     expect(animation.frames.size).toBe(1)
     animation.step()
     expect(animation.frames.size).toBe(1)
@@ -409,6 +411,7 @@ describe('Topology', () => {
     animation.frames.clear()
 
     setHealthFilter('Degraded')
+    flush()
     animation.step()
     animation.drain()
 
@@ -463,6 +466,7 @@ describe('Topology', () => {
     animation.frames.clear()
 
     setSelectedId('edge-6')
+    flush()
     animation.step()
     animation.drain()
 
@@ -486,6 +490,20 @@ describe('Topology', () => {
     expect((selected.x + selected.width / 2) * s + actual.tx).toBeLessThanOrEqual(view.width)
     expect((selected.y - selected.height / 2) * s + actual.ty).toBeGreaterThanOrEqual(view.topInset)
     expect((selected.y + selected.height / 2) * s + actual.ty).toBeLessThanOrEqual(view.height)
+  })
+
+  it('frames the Kind view when a shared link opens it with a selection', () => {
+    stubViewport(1000, 500)
+    const world = (linked: string | null) => {
+      const [graph, setGraph] = createSignal<{ nodes: KNode[]; selectedId: string | null }>({ nodes: [], selectedId: null })
+      const { container } = render(() => (
+        <Topology nodes={graph().nodes} edges={[]} search="" {...base} groupBy="kind" selectedId={graph().selectedId} />
+      ))
+      setGraph({ nodes, selectedId: linked })
+      flush()
+      return container.querySelector('.topology-svg > g')!.getAttribute('transform')
+    }
+    expect(world(nodes[0].id)).toBe(world(null))
   })
 
   it('lets the first selection fit finish across separate drawer and toolbar resize batches', () => {
@@ -564,6 +582,7 @@ describe('Topology', () => {
     animation.frames.clear()
 
     setSelectedId('first-resize-6')
+    flush()
     animation.step() // deferred fit sees the full-width canvas and waits for the drawer
     expect(animation.frames.size).toBe(0)
 
@@ -603,6 +622,61 @@ describe('Topology', () => {
     expect(num(actual, /translate\([-\d.]+,([-\d.]+)/)).toBeCloseTo(expected.ty, 5)
   })
 
+  it('frames a selection that was folded behind a pill', () => {
+    stubViewport(1000, 500)
+    const animation = stubAnimationFrames()
+    const owner: KNode = { id: 'rs', kind: 'ReplicaSet', name: 'web', health: 'Healthy' }
+    const pods: KNode[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `pod-${i}`, kind: 'Pod', name: `web-${String(i).padStart(2, '0')}`, health: 'Healthy',
+    }))
+    const edges: KEdge[] = pods.map((p) => ({ from: 'rs', to: p.id, type: 'ownerReference' }))
+    const [selectedId, setSelectedId] = createSignal<string | null>(null)
+    const { container } = render(() => (
+      <Topology nodes={[owner, ...pods]} edges={edges} search="" {...base} selectedId={selectedId()} />
+    ))
+    const world = () => container.querySelector('.topology-svg > g')!.getAttribute('transform')
+    const select = (id: string | null) => {
+      setSelectedId(id)
+      flush()
+      animation.drain()
+      return world()
+    }
+    const cards = container.querySelectorAll('g.node').length
+    const whenFolded = select('pod-5')
+    expect(container.querySelectorAll('g.node').length).toBeGreaterThan(cards)
+    select(null)
+    select('rs')
+    expect(select('pod-5')).toBe(whenFolded)
+  })
+
+  it.each([
+    ['a namespace switch', { scope: 'ctx/a' }, { scope: 'ctx/b' }],
+    ['a reset to the default grouping', { groupBy: 'kind' as const }, { groupBy: 'relationship' as const }],
+  ])('fits the whole graph after %s that also clears the selection', (_, before, after) => {
+    stubViewport(1000, 500)
+    const animation = stubAnimationFrames()
+    type View = { nodes: KNode[]; selectedId: string | null; scope?: string; groupBy?: 'kind' | 'relationship' }
+    const open = (first: View) => {
+      const [view, setView] = createSignal<View>({ ...first, nodes: [] })
+      const { container } = render(() => <Topology edges={edges} search="" {...base} {...view()} />)
+      return (next: View) => {
+        setView(next)
+        flush()
+        animation.drain()
+        return container.querySelector('.topology-svg > g')!.getAttribute('transform')
+      }
+    }
+    const show = open({ nodes, selectedId: null, ...before })
+    show({ nodes, selectedId: null, ...before })
+    const selected = show({ nodes, selectedId: nodes[1].id, ...before })
+    // As in App: a new namespace empties the graph first, and the snapshot then clears the selection.
+    if ('scope' in after) show({ nodes: [], selectedId: nodes[1].id, ...after })
+    const cleared = show({ nodes, selectedId: null, ...after })
+
+    expect(cleared).not.toBe(selected)
+    expect(cleared).toBe(open({ nodes, selectedId: null, ...after })({ nodes, selectedId: null, ...after }))
+  })
+
   it('leaves a legal camera unchanged on layout shrink and re-clamps an illegal one', () => {
     const view = { width: 800, height: 500, topInset: 64 }
     stubViewport(view.width, view.height)
@@ -634,9 +708,11 @@ describe('Topology', () => {
     fireEvent.wheel(svg, { deltaMode: 0, deltaX: -99_999, deltaY: -99_999 })
     const legal = world()
     setCount(2)
+    flush()
     expect(world()).toBe(legal)
 
     setCount(7)
+    flush()
     fireEvent.wheel(svg, { deltaMode: 0, deltaX: 99_999, deltaY: 99_999 })
     const beforeShrink = world()
     const scaleBeforeShrink = num(beforeShrink, /scale\(([-\d.]+)\)/)
@@ -649,6 +725,7 @@ describe('Topology', () => {
     )
 
     setCount(2)
+    flush()
     const afterShrink = world()
     expect(num(afterShrink, /scale\(([-\d.]+)\)/)).toBe(scaleBeforeShrink)
     expect(num(afterShrink, /translate\(([-\d.]+)/)).toBeCloseTo(expected.tx, 5)
@@ -1384,6 +1461,7 @@ describe('Topology', () => {
       fireEvent.click(card)
       expect(onDeselect).not.toHaveBeenCalled() // still pending
       vi.advanceTimersByTime(250)
+      flush()
       expect(onDeselect).toHaveBeenCalled()
       expect(onSelect).not.toHaveBeenCalled()
     } finally {
@@ -1404,6 +1482,7 @@ describe('Topology', () => {
       fireEvent.click(card)
       fireEvent.dblClick(card)
       vi.advanceTimersByTime(250)
+      flush()
       // The pending deselect was cancelled; the card is (re)selected instead.
       expect(onDeselect).not.toHaveBeenCalled()
       expect(onSelect).toHaveBeenCalledWith('2')
@@ -1462,8 +1541,10 @@ describe('Topology', () => {
     // Arrow keys move focus among the chips (jsdom supports focus()/activeElement).
     chips[0].focus()
     toolbar.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    flush()
     expect(document.activeElement).toBe(chips[1])
     toolbar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+    flush()
     expect(document.activeElement).toBe(chips[0])
   })
 
@@ -1780,6 +1861,7 @@ describe('Topology', () => {
       <Topology nodes={nodes} edges={edges} search="" {...base} groupBy={groupBy()} namespace="shop" capacity={capacity} />
     ))
     setGroupBy('relationship')
+    flush()
     expect(container.querySelectorAll('g.node.exiting')).toHaveLength(0)
     expect(container.querySelectorAll('g.node')).toHaveLength(3)
   })
@@ -1803,6 +1885,7 @@ describe('Topology', () => {
     expect(container.querySelectorAll('.cap-bullet').length).toBe(0)
     // Enter activates it → the node expands (per-pod cards render, state flips).
     row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    flush()
     expect((container.querySelector('.cap-row') as SVGGElement).getAttribute('aria-expanded')).toBe('true')
     expect(container.querySelectorAll('.cap-bullet').length).toBe(1)
   })
@@ -1900,6 +1983,7 @@ describe('Topology', () => {
 
     animation.frames.clear()
     setSelectedId('pod-7')
+    flush()
     animation.step()
     animation.drain()
     const pod7Frame = expectedPodFrame('pod-7')
@@ -1916,6 +2000,7 @@ describe('Topology', () => {
       .find((element) => element.textContent?.includes('pod-7'))!
     fireEvent.click(selectedBullet)
     setSelectedId('pod-0')
+    flush()
     animation.step()
     animation.drain()
     expectFrame(expectedPodFrame('pod-0'))
@@ -2317,10 +2402,12 @@ describe('Topology', () => {
     const collapsed = podCount()
     // Enter activates it like a native button → the cluster expands (more pods drawn, state flips).
     pill.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    flush()
     expect(podCount()).toBeGreaterThan(collapsed)
     expect(pillExpanded()).toBe('true')
     // Space is the other native-button activation key and runs the same toggle → folds back.
     ;(container.querySelector('.collapse-pill') as SVGGElement).dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
+    flush()
     expect(pillExpanded()).toBe('false')
   })
 
@@ -2750,7 +2837,12 @@ describe('status-only updates in the relationship view', () => {
     ])
     const owns: KEdge[] = live.slice(1).map((p) => ({ from: 'rs', to: p.id, type: 'ownerReference' }))
     const { container } = render(() => <Topology {...base} nodes={live} edges={owns} search="" healthFilter={healthFilter} />)
-    const degrade = (id: string) => setLive((n) => n.id === id, { health: 'Degraded', status: 'CrashLoopBackOff' })
+    const degrade = (id: string) => {
+      setLive((nodes) => {
+        Object.assign(nodes.find((n) => n.id === id)!, { health: 'Degraded', status: 'CrashLoopBackOff' })
+      })
+      flush()
+    }
     return { container, degrade }
   }
 

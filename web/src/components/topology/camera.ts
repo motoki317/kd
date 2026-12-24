@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount } from 'solid-js'
+import { createSignal, onCleanup, onSettled } from 'solid-js'
 import { NODE_HEIGHT, NODE_WIDTH } from '../../layout'
 import { boundingBox, clampPan, fitBox, fitBoxFloored, FIT_PADDING, zoomScaleBounds, type FitTransform } from '../../viewport'
 
@@ -9,7 +9,7 @@ export const MIN_FIT_SCALE = 0.55
 
 // The canvas camera: the pan/zoom transform and everything that moves it (gestures, momentum, animated
 // moves), kept inside the layout's bounds. The host decides WHEN to frame something; this decides how.
-// Must be called during component setup (it registers onMount + onCleanup on the calling owner).
+// Must be called during component setup (it registers onSettled + onCleanup on the calling owner).
 export function createCamera(src: {
   layout: () => { width: number; height: number }
   svg: () => SVGSVGElement | undefined
@@ -18,9 +18,14 @@ export function createCamera(src: {
   // A primary press released without panning.
   onClick: (target: EventTarget | null) => void
 }) {
-  const [scale, setScale] = createSignal(1)
-  const [tx, setTx] = createSignal(0)
-  const [ty, setTy] = createSignal(0)
+  // A signal read lags its write until the flush, and one update can move the camera twice (a fit,
+  // then a reclamp), so every move starts from this plain value and the signal only draws it.
+  let view: FitTransform = { scale: 1, tx: 0, ty: 0 }
+  const [drawn, setDrawn] = createSignal(view)
+  const moveTo = (next: FitTransform) => {
+    view = next
+    setDrawn(next)
+  }
   let pointerDown = false
   let dragging = false
   let startX = 0
@@ -53,7 +58,7 @@ export function createCamera(src: {
 
   function animateTo(target: { scale: number; tx: number; ty: number }, duration = 360) {
     cancelCameraAnimation()
-    const s0 = scale(), tx0 = tx(), ty0 = ty()
+    const { scale: s0, tx: tx0, ty: ty0 } = view
     const t0 = performance.now()
     const tick = (now: number) => {
       const t = Math.min(1, (now - t0) / duration)
@@ -64,9 +69,7 @@ export function createCamera(src: {
         ty0 + (target.ty - ty0) * e,
         nextScale,
       )
-      setScale(nextScale)
-      setTx(c.tx)
-      setTy(c.ty)
+      moveTo({ scale: nextScale, ...c })
       if (t < 1) animFrame = requestAnimationFrame(tick)
       else {
         animFrame = 0
@@ -78,12 +81,9 @@ export function createCamera(src: {
   }
   // Move there at once, for the first frame and for viewport changes the user did not ask to watch.
   function snapTo(target: FitTransform) {
-    const c = clampTranslate(target.tx, target.ty, target.scale)
-    setScale(target.scale)
-    setTx(c.tx)
-    setTy(c.ty)
+    moveTo({ scale: target.scale, ...clampTranslate(target.tx, target.ty, target.scale) })
   }
-  const reclamp = () => snapTo({ scale: scale(), tx: tx(), ty: ty() })
+  const reclamp = () => snapTo(view)
   onCleanup(cancelCameraAnimation)
 
   // computeFitFor: scale + translate that frames the given bounds into the SVG viewport with the
@@ -166,7 +166,7 @@ export function createCamera(src: {
 
   // clampTranslate keeps an overflowing layout covering the visible frame below the toolbar and a
   // fitting layout fully inside it. A prospective scale lets zoom and animated fits clamp before
-  // the scale signal changes.
+  // the camera moves.
   type CanvasView = { width: number; height: number; topInset: number }
   function currentView(viewport?: { width: number; height: number; topInset?: number }): CanvasView {
     const rect = viewport ?? src.svg()!.getBoundingClientRect()
@@ -180,13 +180,12 @@ export function createCamera(src: {
   function clampTranslate(
     txv: number,
     tyv: number,
-    scalev = scale(),
+    scalev = view.scale,
     viewport?: { width: number; height: number; topInset?: number },
   ): { tx: number; ty: number } {
     const l = src.layout()
     if (!src.svg() || l.width === 0) return { tx: txv, ty: tyv }
-    const view = currentView(viewport)
-    return clampPan(txv, tyv, { width: l.width * scalev, height: l.height * scalev }, view)
+    return clampPan(txv, tyv, { width: l.width * scalev, height: l.height * scalev }, currentView(viewport))
   }
 
   function scaleBounds(view: CanvasView): { min: number; max: number } {
@@ -203,19 +202,16 @@ export function createCamera(src: {
     const rect = src.svg()!.getBoundingClientRect()
     const mx = clientX - rect.left
     const my = clientY - rect.top
-    const oldScale = scale()
-    const view = currentView(rect)
-    const bounds = scaleBounds(view)
-    const s = Math.min(Math.max(oldScale * factor, bounds.min), bounds.max)
+    const canvas = currentView(rect)
+    const bounds = scaleBounds(canvas)
+    const s = Math.min(Math.max(view.scale * factor, bounds.min), bounds.max)
     const c = clampTranslate(
-      mx - ((mx - tx()) / oldScale) * s,
-      my - ((my - ty()) / oldScale) * s,
+      mx - ((mx - view.tx) / view.scale) * s,
+      my - ((my - view.ty) / view.scale) * s,
       s,
-      view,
+      canvas,
     )
-    setTx(c.tx)
-    setTy(c.ty)
-    setScale(s)
+    moveTo({ scale: s, ...c })
   }
 
   // Wheel handling distinguishes three gestures, matching the conventions Mac users expect (see
@@ -239,9 +235,7 @@ export function createCamera(src: {
     } else {
       // Trackpad 2-finger scroll: pan in both axes. Both deltas are in pixel units already.
       // Clamp live so a flick can't scroll the graph entirely off-canvas.
-      const c = clampTranslate(tx() - e.deltaX, ty() - e.deltaY)
-      setTx(c.tx)
-      setTy(c.ty)
+      moveTo({ scale: view.scale, ...clampTranslate(view.tx - e.deltaX, view.ty - e.deltaY) })
     }
   }
 
@@ -291,13 +285,11 @@ export function createCamera(src: {
       }
     }
     if (dragging) {
-      const previousTx = tx()
-      const previousTy = ty()
+      const { tx: previousTx, ty: previousTy } = view
       const proposedTx = previousTx + (e.clientX - lastX)
       const proposedTy = previousTy + (e.clientY - lastY)
       const c = clampTranslate(proposedTx, proposedTy)
-      setTx(c.tx)
-      setTy(c.ty)
+      moveTo({ scale: view.scale, ...c })
       // EMA-smooth the instantaneous velocity so one jittery sample doesn't dominate the flick.
       // A clipped axis has hit its hard edge: discard its outward velocity so release cannot queue
       // a no-op coast or pull a short inward reversal back toward the wall.
@@ -326,11 +318,10 @@ export function createCamera(src: {
       const decay = Math.exp(-dt * 0.008) // ~halve the speed every ~85ms → settles in well under a second
       vx *= decay
       vy *= decay
-      const nx = tx() + vx * dt
-      const ny = ty() + vy * dt
+      const nx = view.tx + vx * dt
+      const ny = view.ty + vy * dt
       const c = clampTranslate(nx, ny)
-      setTx(c.tx)
-      setTy(c.ty)
+      moveTo({ scale: view.scale, ...c })
       if ((nx > c.tx && vx > 0) || (nx < c.tx && vx < 0)) vx = 0
       if ((ny > c.ty && vy > 0) || (ny < c.ty && vy < 0)) vy = 0
       if (Math.hypot(vx, vy) > 0.015) {
@@ -384,24 +375,24 @@ export function createCamera(src: {
   // WebKit-only gesture events on the canvas so the page stops hijacking the pinch; the pointer
   // pinch handler then drives the canvas zoom on every platform. Scoped to the svg, NOT a
   // viewport `user-scalable=no` — the latter would also kill accessibility zoom for the drawer/
-  // sidebar text. Delegated Solid handlers can't do this (touch/gesture listeners on document are
+  // sidebar text. Delegated Solid handlers can't do this (touch/gesture listeners on the root are
   // passive, so preventDefault is a no-op); attach natively, cancelable, on the element itself.
-  onMount(() => {
+  onSettled(() => {
     const svg = src.svg()
     if (!svg) return
     const preventGesture = (e: Event) => e.preventDefault()
     svg.addEventListener('gesturestart', preventGesture)
     svg.addEventListener('gesturechange', preventGesture)
-    onCleanup(() => {
+    return () => {
       svg.removeEventListener('gesturestart', preventGesture)
       svg.removeEventListener('gesturechange', preventGesture)
-    })
+    }
   })
 
   return {
-    scale,
-    tx,
-    ty,
+    scale: () => drawn().scale,
+    tx: () => drawn().tx,
+    ty: () => drawn().ty,
     animating: () => cameraAnimating,
     animateTo,
     snapTo,

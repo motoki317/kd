@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, waitFor } from '@solidjs/testing-library'
+import { cleanup, fireEvent, render, waitFor } from './testing'
+import { flush } from 'solid-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GraphStreamHandlers, NamespacesStreamHandlers } from './api'
 import App from './App'
@@ -30,6 +31,7 @@ async function openLink(query: string) {
   const view = render(() => <App />)
   await waitFor(() => expect(streams.graph).not.toBeNull())
   streams.namespaces!.namespaces([{ name: 'shop', health: 'Healthy' }, { name: 'team-a', health: 'Healthy' }])
+  flush()
   return view
 }
 
@@ -49,28 +51,78 @@ describe('App selection link', () => {
   it('selects the linked resource when it appears', async () => {
     await openLink('ns=shop&sel=Pod/web&orphans=1')
     streams.graph!.snapshot({ nodes: [pod('shop', 'api')], edges: [] })
+    flush()
     expect(selection()).toBeNull()
 
     streams.graph!.patch({ upsertNodes: [pod('shop', 'web')] })
+    flush()
     expect(selection()).toBe('Pod/web')
   })
 
   it('forgets an unresolved link once the operator selects something else', async () => {
     const { container } = await openLink('ns=shop&sel=Pod/web&orphans=1')
     streams.graph!.snapshot({ nodes: [pod('shop', 'api')], edges: [] })
+    flush()
     fireEvent.click(container.querySelector('g.node')!)
     expect(selection()).toBe('Pod/api')
 
     streams.graph!.patch({ upsertNodes: [pod('shop', 'web')] })
+    flush()
     expect(selection()).toBe('Pod/api')
   })
 
   it('forgets an unresolved link when the operator switches namespace', async () => {
     const { getByText } = await openLink('ns=shop&sel=Pod/web&orphans=1')
     streams.graph!.snapshot({ nodes: [pod('shop', 'api')], edges: [] })
+    flush()
     fireEvent.click(getByText('team-a'))
     streams.graph!.snapshot({ nodes: [pod('team-a', 'web')], edges: [] })
+    flush()
 
     expect(selection()).toBeNull()
   })
+})
+
+it('stays usable and writes the last view when the browser limits URL changes', async () => {
+  const { container } = await openLink('ns=shop&orphans=1')
+  streams.graph!.snapshot({ nodes: [pod('shop', 'api')], edges: [] })
+  flush()
+  vi.useFakeTimers()
+  const limited = vi.spyOn(history, 'replaceState').mockImplementation(() => {
+    throw new DOMException('Too many calls', 'SecurityError')
+  })
+  try {
+    fireEvent.click(container.querySelector('g.node')!)
+    vi.advanceTimersByTime(300) // a single click selects only once it cannot become a double click
+    flush()
+    expect(container.querySelector('g.node.selected')).not.toBeNull()
+    expect(selection()).toBeNull()
+
+    limited.mockRestore()
+    vi.advanceTimersByTime(1000)
+    expect(selection()).toBe('Pod/api')
+  } finally {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  }
+})
+
+it('pings the live dot on the first data after a reconnect', async () => {
+  const { container } = await openLink('ns=shop')
+  let now = 5000
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const snapshot = async () => {
+    streams.graph!.snapshot({ nodes: [], edges: [] })
+    flush()
+    await Promise.resolve()
+  }
+  await snapshot()
+  streams.graph!.error!()
+  flush()
+  expect(container.querySelector('.conn-retry')).not.toBeNull()
+
+  now += 5000
+  await snapshot()
+  expect(container.querySelector('.conn')?.className).toContain('conn-ping')
+  clock.mockRestore()
 })

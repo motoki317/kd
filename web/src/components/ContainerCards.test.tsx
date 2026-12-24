@@ -1,4 +1,4 @@
-import { cleanup, render } from '@solidjs/testing-library'
+import { cleanup, render } from '../testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import ContainerCards from './ContainerCards'
 

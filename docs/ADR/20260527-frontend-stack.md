@@ -60,7 +60,7 @@ dig in without losing context.
 
 # Notes
 
-- Testing: Vitest + `@solidjs/testing-library` for components; the graph layout/store mapping
+- Testing: Vitest + `@testing-library/dom` through `web/src/testing.ts` for components; the graph layout/store mapping
   (pure functions) are unit-tested without a DOM.
 - Verify Solid/Vite/Dagre versions and SSE patterns against current docs (Context7) when
   scaffolding the client slice.

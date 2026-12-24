@@ -31,11 +31,11 @@ export function createUrlState() {
   const [groupBy, setGroupBy] = createSignal<GroupBy>(
     GROUP_IDS.includes(urlGroup) ? urlGroup : readPref('kd:groupBy', 'relationship', GROUP_IDS),
   )
-  createEffect(() => writePref('kd:groupBy', groupBy()))
+  createEffect(groupBy, (group) => writePref('kd:groupBy', group))
   const [relFilter, setRelFilter] = createSignal<Set<RelCategory>>(
     parseRels(params.get('rels')) ?? parseRels(readRawPref('kd:rels')) ?? DEFAULT_RELS(),
   )
-  createEffect(() => writePref('kd:rels', [...relFilter()].sort().join(',')))
+  createEffect(relFilter, (rels) => writePref('kd:rels', [...rels].sort().join(',')))
   // Capacity-view resource (cpu|memory) — owned here, not in Topology, so it round-trips through the
   // URL like group/rels (the share button must capture "I'm looking at MEMORY pressure", or a shared
   // capacity-view link silently reverts the recipient to CPU). Falls back to localStorage then 'cpu'.
@@ -43,16 +43,16 @@ export function createUrlState() {
   const [capResource, setCapResource] = createSignal<CapResource>(
     urlCapRes === 'cpu' || urlCapRes === 'memory' ? urlCapRes : readPref('kd:capRes', 'cpu', ['cpu', 'memory']),
   )
-  createEffect(() => writePref('kd:capRes', capResource()))
+  createEffect(capResource, (res) => writePref('kd:capRes', res))
   // Show-orphaned (relationship view): unconnected resources hide by default so the canvas reads as the
   // relationship tree. Owned here so it round-trips through the URL + localStorage like group/rels — a
   // shared "?orphans=1" link restores the choice. Default off; the URL flag wins, then localStorage.
   const [showOrphaned, setShowOrphaned] = createSignal(
     params.get('orphans') === '1' || (params.get('orphans') === null && readRawPref('kd:orphans') === '1'),
   )
-  createEffect(() => writePref('kd:orphans', showOrphaned() ? '1' : '0'))
+  createEffect(showOrphaned, (show) => writePref('kd:orphans', show ? '1' : '0'))
   // Relationship + kind chips share one toggle/solo semantics — see toggleInSet.
-  const toggleRel = (c: RelCategory, solo = false) => setRelFilter(toggleInSet(relFilter(), c, solo))
+  const toggleRel = (c: RelCategory, solo = false) => setRelFilter((cur) => toggleInSet(cur, c, solo))
   // Kind filter: a multi-select set of kinds to spotlight, composing with search +
   // healthFilter. Lives in App so it resets on namespace/view change alongside the others. Seed
   // from `?kinds=` so a shared URL restores the filtered view.
@@ -62,7 +62,7 @@ export function createUrlState() {
   )
   // Operators reach for solo when they want "show me ONLY Pods" without first clearing the prior
   // multi-select. Shared toggle/solo semantics — see toggleInSet.
-  const toggleKind = (k: string, solo = false) => setKindFilter(toggleInSet(kindFilter(), k, solo))
+  const toggleKind = (k: string, solo = false) => setKindFilter((cur) => toggleInSet(cur, k, solo))
   // The "?sel=" deep-link, returned raw: App owns the restore flow (it must coordinate with the
   // SSE snapshot resolution), so this module only reports what the URL asked for.
   const initialSel = params.get('sel')
@@ -125,6 +125,18 @@ export function createUrlSync(deps: {
     const n = selectedNode()
     if (n) p.set('sel', n.namespace && n.namespace !== namespace() ? `${resourceKind(n)}/${n.namespace}/${n.name}` : `${resourceKind(n)}/${n.name}`)
     if (kindFilter().size > 0) p.set('kinds', [...kindFilter()].sort().join(','))
-    history.replaceState(null, '', `${location.pathname}?${p}`)
+    return p.toString()
+  }, (query) => {
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const write = () => {
+      try {
+        history.replaceState(null, '', `${location.pathname}?${query}`)
+      } catch {
+        // Browsers limit how often a page may change its URL. A held arrow key reaches that limit.
+        retry = setTimeout(write, 1000)
+      }
+    }
+    write()
+    return () => clearTimeout(retry)
   })
 }

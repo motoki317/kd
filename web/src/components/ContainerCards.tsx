@@ -1,5 +1,5 @@
 import { For, Show } from 'solid-js'
-import { Dynamic } from 'solid-js/web'
+import { dynamic } from '@solidjs/web'
 import { formatQuantity } from '../capacityLayout'
 import { useNow } from '../clock'
 import { healthColor, healthTextColor } from '../health'
@@ -89,118 +89,116 @@ export default function ContainerCards(props: {
   return (
     <div class="drawer-containers">
       <For each={containerGroups(props.statuses)}>
-        {(group) => (
-          <Show when={group.items.length > 0}>
-            {/* A finished init section folds into a <details>; every other group is a plain <div>
-                that's always shown. The card list stays in the DOM either way (CSS hides it when
-                the <details> is closed) so the operator can expand to inspect a completed step. */}
-            <Dynamic
-              component={initSectionCollapsed(group) ? 'details' : 'div'}
-              class={initSectionCollapsed(group) ? 'container-group container-group-init' : 'container-group'}
-            >
-              <Dynamic component={initSectionCollapsed(group) ? 'summary' : 'div'} class="container-group-head">
-                {group.label}
-                <span class="container-group-count">{group.items.length}</span>
-                {/* Names WHY the section is folded — its steps all finished (explicit over implicit). */}
-                <Show when={initSectionCollapsed(group)}>
-                  <span class="container-group-note">done</span>
-                </Show>
-              </Dynamic>
-              <For each={group.items}>
-                {(cs) => {
-                  const dot = containerDot(cs)
-                  // A Running container that isn't ready is failing its readiness probe — say so
-                  // in words (explicit over implicit): the blue dot alone doesn't explain why the
-                  // pod shows 0/1 and the Service routes nothing to it.
-                  // Ephemeral containers have no probes, so readiness does not apply to them.
-                  const notReady = cs.state === 'Running' && !cs.ready && isAppContainer(cs)
-                  // The one per-container emergency worth words: memory over 90% of its own limit
-                  // means an OOM kill is imminent — explicit text on top of the bar's near-full read.
-                  // Returns the reading itself so the message quotes the SAME value it was judged on
-                  // (no second usageFor call hiding behind a non-null assertion).
-                  const nearMemLimit = () => {
-                    const cu = usageFor(cs)
-                    return cu && cs.memLimitBytes && (cu.memBytes ?? 0) / cs.memLimitBytes >= 0.9 ? cu : undefined
-                  }
-                  return (
-                    <div
-                      class="container-card"
-                      classList={{
-                        'not-ready': !cs.ready && isAppContainer(cs) && !isDone(cs),
-                        [dot.cls]: true,
-                      }}
-                    >
-                      <div class="container-card-head">
-                        <span class="dot" style={{ background: dot.color }} />
-                        <span class="container-name">{cs.name}</span>
-                        <span
-                          class="container-state"
-                          style={{ color: dot.text }}
-                          title={notReady ? 'Running, but not passing its readiness probe — Services send it no traffic' : undefined}
-                        >
-                          {cs.state}
-                          {notReady ? ' · not ready' : ''}
-                        </span>
-                        {/* The age qualifies the count: "↻ 47" reads identically for an ancient
-                            flaky week and an active crashloop until you know the last restart was
-                            2 hours — or 60 days — ago. */}
-                        <Show when={(cs.restarts ?? 0) > 0}>
+        {(group) => {
+          const collapsed = () => initSectionCollapsed(group)
+          const Section = dynamic(() => (collapsed() ? 'details' : 'div'))
+          const Heading = dynamic(() => (collapsed() ? 'summary' : 'div'))
+          return (
+            <Show when={group.items.length > 0}>
+              {/* A finished init section folds into a <details>; every other group is a plain <div>
+                  that's always shown. The card list stays in the DOM either way (CSS hides it when
+                  the <details> is closed) so the operator can expand to inspect a completed step. */}
+              <Section class={['container-group', { 'container-group-init': collapsed() }]}>
+                <Heading class="container-group-head">
+                  {group.label}
+                  <span class="container-group-count">{group.items.length}</span>
+                  {/* Names WHY the section is folded — its steps all finished (explicit over implicit). */}
+                  <Show when={collapsed()}>
+                    <span class="container-group-note">done</span>
+                  </Show>
+                </Heading>
+                <For each={group.items}>
+                  {(cs) => {
+                    const dot = () => containerDot(cs)
+                    // A Running container that isn't ready is failing its readiness probe — say so
+                    // in words (explicit over implicit): the blue dot alone doesn't explain why the
+                    // pod shows 0/1 and the Service routes nothing to it.
+                    // Ephemeral containers have no probes, so readiness does not apply to them.
+                    const notReady = () => cs.state === 'Running' && !cs.ready && isAppContainer(cs)
+                    // The one per-container emergency worth words: memory over 90% of its own limit
+                    // means an OOM kill is imminent — explicit text on top of the bar's near-full read.
+                    // Returns the reading itself so the message quotes the SAME value it was judged on
+                    // (no second usageFor call hiding behind a non-null assertion).
+                    const nearMemLimit = () => {
+                      const cu = usageFor(cs)
+                      return cu && cs.memLimitBytes && (cu.memBytes ?? 0) / cs.memLimitBytes >= 0.9 ? cu : undefined
+                    }
+                    return (
+                      <div
+                        class={['container-card', dot().cls, { 'not-ready': !cs.ready && isAppContainer(cs) && !isDone(cs) }]}
+                      >
+                        <div class="container-card-head">
+                          <span class="dot" style={{ background: dot().color }} />
+                          <span class="container-name">{cs.name}</span>
                           <span
-                            class="container-restarts"
-                            title={
-                              cs.lastRestartAt
-                                ? `${cs.restarts} restarts — the last one ${relativeAge(cs.lastRestartAt, useNow())} ago`
-                                : `${cs.restarts} restarts`
+                            class="container-state"
+                            style={{ color: dot().text }}
+                            title={notReady() ? 'Running, but not passing its readiness probe — Services send it no traffic' : undefined}
+                          >
+                            {cs.state}
+                            {notReady() ? ' · not ready' : ''}
+                          </span>
+                          {/* The age qualifies the count: "↻ 47" reads identically for an ancient
+                              flaky week and an active crashloop until you know the last restart was
+                              2 hours — or 60 days — ago. */}
+                          <Show when={(cs.restarts ?? 0) > 0}>
+                            <span
+                              class="container-restarts"
+                              title={
+                                cs.lastRestartAt
+                                  ? `${cs.restarts} restarts — the last one ${relativeAge(cs.lastRestartAt, useNow())} ago`
+                                  : `${cs.restarts} restarts`
+                              }
+                            >
+                              ↻ {cs.restarts}
+                              {cs.lastRestartAt ? ` · ${relativeAge(cs.lastRestartAt, useNow())} ago` : ''}
+                            </span>
+                          </Show>
+                        </div>
+                        <Show when={nearMemLimit()}>
+                          {(cu) => (
+                            <div
+                              class="container-near-limit"
+                              title="Live usage from metrics-server, gauged against this container's own memory limit"
+                            >
+                              mem {formatQuantity(cu().memBytes ?? 0, 'memory')} — over 90% of its limit, at
+                              risk of OOM kill
+                            </div>
+                          )}
+                        </Show>
+                        <Show when={cs.lastTerminated}>
+                          {/* Why it previously exited — surfaced inline next to the restart count so an
+                              operator sees "OOMKilled" without digging into the manifest's lastState.
+                              The CrashLoopBackOff + clean-exit pairing reads as a contradiction
+                              ("it succeeded, why is it red?"), so that one case gets its explanation
+                              spelled out: the process finishing IS the failure for a Deployment. */}
+                          <Show
+                            when={cs.lastTerminated === 'Completed' && cs.state.includes('CrashLoopBackOff')}
+                            fallback={
+                              <div class="container-last-terminated" title="Why the container last restarted">
+                                last exit: {cs.lastTerminated}
+                              </div>
                             }
                           >
-                            ↻ {cs.restarts}
-                            {cs.lastRestartAt ? ` · ${relativeAge(cs.lastRestartAt, useNow())} ago` : ''}
-                          </span>
+                            <div
+                              class="container-last-terminated"
+                              title="The container exits successfully, so Kubernetes restarts it and backs off — a Deployment expects a process that keeps running. One-shot work belongs in a Job or CronJob."
+                            >
+                              last exit: Completed — it keeps finishing and restarting; run one-shot work as a Job
+                            </div>
+                          </Show>
+                        </Show>
+                        <Show when={cs.image}>
+                          <ImageRef image={cs.image!} wrapClass="container-image" />
                         </Show>
                       </div>
-                      <Show when={nearMemLimit()}>
-                        {(cu) => (
-                          <div
-                            class="container-near-limit"
-                            title="Live usage from metrics-server, gauged against this container's own memory limit"
-                          >
-                            mem {formatQuantity(cu().memBytes ?? 0, 'memory')} — over 90% of its limit, at
-                            risk of OOM kill
-                          </div>
-                        )}
-                      </Show>
-                      <Show when={cs.lastTerminated}>
-                        {/* Why it previously exited — surfaced inline next to the restart count so an
-                            operator sees "OOMKilled" without digging into the manifest's lastState.
-                            The CrashLoopBackOff + clean-exit pairing reads as a contradiction
-                            ("it succeeded, why is it red?"), so that one case gets its explanation
-                            spelled out: the process finishing IS the failure for a Deployment. */}
-                        <Show
-                          when={cs.lastTerminated === 'Completed' && cs.state.includes('CrashLoopBackOff')}
-                          fallback={
-                            <div class="container-last-terminated" title="Why the container last restarted">
-                              last exit: {cs.lastTerminated}
-                            </div>
-                          }
-                        >
-                          <div
-                            class="container-last-terminated"
-                            title="The container exits successfully, so Kubernetes restarts it and backs off — a Deployment expects a process that keeps running. One-shot work belongs in a Job or CronJob."
-                          >
-                            last exit: Completed — it keeps finishing and restarting; run one-shot work as a Job
-                          </div>
-                        </Show>
-                      </Show>
-                      <Show when={cs.image}>
-                        <ImageRef image={cs.image!} wrapClass="container-image" />
-                      </Show>
-                    </div>
-                  )
-                }}
-              </For>
-            </Dynamic>
-          </Show>
-        )}
+                    )
+                  }}
+                </For>
+              </Section>
+            </Show>
+          )
+        }}
       </For>
     </div>
   )

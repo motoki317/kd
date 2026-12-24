@@ -197,8 +197,7 @@ export default function Toolbar(props: Props) {
               no-op) when nothing matches. */}
           <button
             type="button"
-            class="topology-matches"
-            classList={{ none: matches()!.size === 0 }}
+            class={['topology-matches', { none: matches()!.size === 0 }]}
             disabled={matches()!.size === 0}
             onClick={frameMatches}
             // When the current selection is itself a match, prefix the count with its 1-based
@@ -257,9 +256,9 @@ export default function Toolbar(props: Props) {
                   <button
                     ref={(el) => (groupSegRefs[g.id] = el)}
                     role="radio"
-                    aria-checked={(props.groupBy ?? 'relationship') === g.id}
+                    aria-checked={`${(props.groupBy ?? 'relationship') === g.id}`}
                     tabindex={(props.groupBy ?? 'relationship') === g.id ? 0 : -1}
-                    classList={{ active: (props.groupBy ?? 'relationship') === g.id }}
+                    class={{ active: (props.groupBy ?? 'relationship') === g.id }}
                     onClick={() => props.onGroupBy?.(g.id)}
                     title={g.hint}
                   >
@@ -294,9 +293,9 @@ export default function Toolbar(props: Props) {
                   <button
                     ref={(el) => (capResRefs[r.id] = el)}
                     role="radio"
-                    aria-checked={capResource() === r.id}
+                    aria-checked={`${capResource() === r.id}`}
                     tabindex={capResource() === r.id ? 0 : -1}
-                    classList={{ active: capResource() === r.id }}
+                    class={{ active: capResource() === r.id }}
                     onClick={() => setCapResource(r.id)}
                     title={`Size the bars by ${r.label}`}
                   >
@@ -319,10 +318,9 @@ export default function Toolbar(props: Props) {
               <For each={shownHealth()}>
                 {(h, i) => (
                   <button
-                    class="legend-item"
                     tabindex={i() === 0 ? 0 : -1}
-                    aria-pressed={props.healthFilter === h}
-                    classList={{ active: props.healthFilter === h }}
+                    aria-pressed={`${props.healthFilter === h}`}
+                    class={['legend-item', { active: props.healthFilter === h }]}
                     // Active pill borrows the health hue for its border + tint, so the link to
                     // "spotlighting THIS color" stays explicit (matches the kind chips' accent).
                     style={
@@ -352,7 +350,7 @@ export default function Toolbar(props: Props) {
         <Show when={hasFoldableFacets()}>
           <button
             class="toolbar-filters-btn"
-            aria-expanded={filtersOpen()}
+            aria-expanded={`${filtersOpen()}`}
             onClick={toggleFilters}
             title={filtersOpen() ? 'Hide the relationship and kind filters' : 'Filter by relationship or kind'}
           >
@@ -381,10 +379,9 @@ export default function Toolbar(props: Props) {
                 <For each={visibleRelChips()}>
                   {(c, i) => (
                     <button
-                      class="rel-chip"
                       tabindex={i() === 0 ? 0 : -1}
-                      classList={{ active: props.relFilter?.has(c.id) ?? false }}
-                      aria-pressed={props.relFilter?.has(c.id) ?? false}
+                      class={['rel-chip', { active: props.relFilter?.has(c.id) ?? false }]}
+                      aria-pressed={`${props.relFilter?.has(c.id) ?? false}`}
                       onClick={(e) => props.onRelFilter?.(c.id, e.shiftKey)}
                       title={`${c.hint} · Shift+click to show only this`}
                     >
@@ -399,7 +396,7 @@ export default function Toolbar(props: Props) {
                   <button
                     class="rel-chip rel-more"
                     tabindex={-1}
-                    aria-expanded={relsExpanded()}
+                    aria-expanded={`${relsExpanded()}`}
                     onClick={toggleRelsExpanded}
                     title={relsExpanded() ? 'Show fewer relationship types' : 'Show RBAC, Disruption, Monitoring'}
                   >
@@ -442,8 +439,7 @@ export default function Toolbar(props: Props) {
           <div class="toolbar-facet toolbar-facet-grow">
             <span class="toolbar-label">Kinds</span>
             <div
-              class="topology-kinds"
-              classList={{ 'scroll-l': kindsEdges().l, 'scroll-r': kindsEdges().r }}
+              class={['topology-kinds', { 'scroll-l': kindsEdges().l, 'scroll-r': kindsEdges().r }]}
               ref={props.kindsRowRef}
               onScroll={updateKindsEdges}
               role="toolbar"
@@ -453,9 +449,8 @@ export default function Toolbar(props: Props) {
               <For each={kindChips()}>
                 {(c, i) => (
                   <button
-                    class="kind-chip"
                     tabindex={i() === 0 ? 0 : -1}
-                    classList={{ active: activeKinds()?.has(c.kind) ?? false, 'kind-pod': c.kind === 'Pod', troubled: c.worst != null }}
+                    class={['kind-chip', { active: activeKinds()?.has(c.kind) ?? false, 'kind-pod': c.kind === 'Pod', troubled: c.worst != null }]}
                     onClick={(e) => props.onKindFilter?.(c.kind, e.shiftKey)}
                     title={
                       c.worst
@@ -467,7 +462,7 @@ export default function Toolbar(props: Props) {
                     // count + any trouble) so AT reads "ServiceAccount, 42" — the title stays as the
                     // interaction-hint description, and aria-pressed conveys the toggle state.
                     aria-label={`${c.kind}, ${c.count}${c.worst ? `, some ${c.worst}` : ''}`}
-                    aria-pressed={activeKinds()?.has(c.kind) ?? false}
+                    aria-pressed={`${activeKinds()?.has(c.kind) ?? false}`}
                   >
                     <svg class="kind-chip-icon" viewBox="0 0 14 14" width="11" height="11" aria-hidden="true">
                       {kindIcon(c.kind)}

@@ -26,18 +26,18 @@ export function autoExpandSelection(src: {
   layoutNodes: () => PositionedNode[]
   setExpandedClusters: Setter<ReadonlySet<string>>
 }) {
-  createEffect(() => {
-    const id = src.selectedId()
-    if (!id) return
-    const nodes = src.layoutNodes()
-    if (nodes.some((n) => n.id === id && !n.collapse)) return // already on canvas
-    for (const n of nodes) {
-      const meta = n.collapse
-      if (!meta) continue
-      if (meta.hidden.some((h) => h.id === id) || meta.hiddenDescendants?.some((h) => h.id === id)) {
-        src.setExpandedClusters((s) => (s.has(meta.key) ? s : new Set(s).add(meta.key)))
-        break
-      }
-    }
-  })
+  createEffect(
+    () => {
+      const id = src.selectedId()
+      const nodes = src.layoutNodes()
+      if (!id || nodes.some((n) => n.id === id && !n.collapse)) return // nothing selected, or already on canvas
+      return nodes.find(
+        ({ collapse }) =>
+          collapse?.hidden.some((h) => h.id === id) || collapse?.hiddenDescendants?.some((h) => h.id === id),
+      )?.collapse?.key
+    },
+    (key) => {
+      if (key) src.setExpandedClusters((s) => (s.has(key) ? s : new Set(s).add(key)))
+    },
+  )
 }

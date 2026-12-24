@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
 import { CLUSTER_SCOPE, type NamespaceInfo } from '../api'
 import { healthColor, healthHint, healthSeverity, healthTextColor } from '../health'
 
@@ -67,36 +67,28 @@ export default function Sidebar(props: Props) {
   // when the item is already in view.
   let listRef: HTMLUListElement | undefined
   createEffect(
-    on(
-      () => props.selected,
-      (sel) => {
-        if (!sel || !listRef) return
-        const el = listRef.querySelector('.active') as HTMLElement | null
-        el?.scrollIntoView({ block: 'nearest' })
-      },
-    ),
+    () => props.selected,
+    (sel) => {
+      if (!sel || !listRef) return
+      const el = listRef.querySelector('.active') as HTMLElement | null
+      el?.scrollIntoView({ block: 'nearest' })
+    },
   )
   // Flash the selected row on a programmatic jump. 'nearest' scrolling above stays
   // silent when the row is already visible, so without this a trouble-badge jump can land with no visible
-  // change. Deferred to a microtask so the .active class for the new selection has been committed
-  // before we look it up; remove/reflow/add restarts the CSS animation when the same row re-flashes.
+  // change. remove/reflow/add restarts the CSS animation when the same row re-flashes.
   createEffect(
-    on(
-      () => props.flash,
-      () => {
-        if (!listRef) return
-        queueMicrotask(() => {
-          const el = listRef?.querySelector('.active') as HTMLElement | null
-          if (!el) return
-          el.scrollIntoView({ block: 'nearest' })
-          el.classList.remove('ns-flash')
-          void el.offsetWidth
-          el.classList.add('ns-flash')
-          el.addEventListener('animationend', () => el.classList.remove('ns-flash'), { once: true })
-        })
-      },
-      { defer: true },
-    ),
+    () => props.flash,
+    () => {
+      const el = listRef?.querySelector('.active') as HTMLElement | null
+      if (!el) return
+      el.scrollIntoView({ block: 'nearest' })
+      el.classList.remove('ns-flash')
+      void el.offsetWidth
+      el.classList.add('ns-flash')
+      el.addEventListener('animationend', () => el.classList.remove('ns-flash'), { once: true })
+    },
+    { defer: true },
   )
 
   return (
@@ -219,8 +211,7 @@ export default function Sidebar(props: Props) {
               {(c) => (
                 <li>
                   <button
-                    class="ns-cluster"
-                    classList={{ active: c().name === props.selected }}
+                    class={['ns-cluster', { active: c().name === props.selected }]}
                     aria-current={c().name === props.selected ? 'page' : undefined}
                     onClick={() => props.onSelect(c().name)}
                     // Unlike namespace rows, "[cluster]" is jargon a beginner can't decode from the
@@ -254,7 +245,7 @@ export default function Sidebar(props: Props) {
               {(ns) => (
                 <li>
                   <button
-                    classList={{ active: ns.name === props.selected }}
+                    class={{ active: ns.name === props.selected }}
                     aria-current={ns.name === props.selected ? 'page' : undefined}
                     onClick={() => props.onSelect(ns.name)}
                     title={rowTitle(ns)}

@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite'
-import solid from 'vite-plugin-solid'
+import solid from '@solidjs/vite-plugin'
 
 // The production build is emitted into the Go server package so it can be embedded
 // via go:embed (see docs/ADR/20260527-architecture-overview.md). In dev, /api is

@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render } from '@solidjs/testing-library'
+import { cleanup, fireEvent, render } from '../testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSignal } from 'solid-js'
+import { createSignal, flush } from 'solid-js'
 import Sidebar from './Sidebar'
 import { CLUSTER_SCOPE, type NamespaceInfo } from '../api'
 
@@ -46,6 +46,7 @@ describe('Sidebar', () => {
     expect(listBefore).toBeTruthy()
     // A refetch begins.
     setLoading(true)
+    flush()
     expect(container.querySelector('.sidebar-loading')).toBeNull() // no flash to the loading fallback
     expect(container.querySelector('.ns-list')).toBe(listBefore) // same element — rows not rebuilt
     // The genuine first load (loading with no rows yet) still shows the loading state.
@@ -307,7 +308,7 @@ describe('Sidebar', () => {
     expect(active()?.textContent).toContain('zzz-broken') // sanity: the right row is active
     expect(active()?.classList.contains('ns-flash')).toBe(false)
     setFlash(1)
-    await Promise.resolve() // flush the queueMicrotask the flash effect schedules
+    flush()
     expect(active()?.classList.contains('ns-flash')).toBe(true)
   })
 })

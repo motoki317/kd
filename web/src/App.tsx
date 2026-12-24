@@ -1,5 +1,4 @@
-import { createEffect, createMemo, createSignal, lazy, Match, onCleanup, onMount, Show, Suspense, Switch } from 'solid-js'
-import { createStore } from 'solid-js/store'
+import { createEffect, createMemo, createSignal, createStore, Errored, lazy, Loading, Match, onCleanup, onFlush, onSettled, Show, Switch, untrack } from 'solid-js'
 import { CLUSTER_SCOPE } from './api'
 import { showCommitChip } from './buildInfo'
 import { emptyState, type GraphState } from './graphState'
@@ -49,7 +48,7 @@ export default function App() {
 
   // Contexts/namespaces/kinds bootstrap + the connecting/live/offline ladder — see clusterSession.ts.
   const {
-    contextsRes,
+    contextsError,
     refetchContexts,
     contextsInfo,
     authFailed,
@@ -101,7 +100,7 @@ export default function App() {
   const [sidebarHidden, setSidebarHidden] = createSignal(
     (readRawPref('kd:sidebarHidden') ?? (isNarrowScreen() ? '1' : '0')) === '1',
   )
-  createEffect(() => writePref('kd:sidebarHidden', sidebarHidden() ? '1' : '0'))
+  createEffect(sidebarHidden, (hidden) => writePref('kd:sidebarHidden', hidden ? '1' : '0'))
   // Tunable sidebar width: operators with long namespace names want a wider column; those who want
   // canvas drag it narrow. Persisted (a layout habit, like sidebar-hidden), clamped so a stray drag
   // can't strand the panel off-screen or starve the canvas. Drives the --sidebar-w token on .body
@@ -110,7 +109,7 @@ export default function App() {
   const SIDEBAR_MAX = 480
   const clampSidebar = (w: number) => Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(w)))
   const [sidebarWidth, setSidebarWidth] = createSignal(clampSidebar(Number(readRawPref('kd:sidebarWidth')) || 230))
-  createEffect(() => writePref('kd:sidebarWidth', String(sidebarWidth())))
+  createEffect(sidebarWidth, (width) => writePref('kd:sidebarWidth', String(width)))
   // Shared pointer-drag scaffolding for both edge resizers. Pointer events (not mouse) so it works under
   // touch/pen; window-level listeners so a fast drag that outruns the 6px handle keeps tracking; the body
   // class suppresses text selection + sets the col-resize cursor for the whole drag. onDelta receives the
@@ -153,7 +152,7 @@ export default function App() {
   const DRAWER_DEFAULT_PCT = 45
   const clampDrawer = (p: number) => Math.max(DRAWER_MIN_PCT, Math.min(DRAWER_MAX_PCT, p))
   const [drawerPct, setDrawerPct] = createSignal(clampDrawer(Number(readRawPref('kd:drawerPct')) || DRAWER_DEFAULT_PCT))
-  createEffect(() => writePref('kd:drawerPct', String(drawerPct())))
+  createEffect(drawerPct, (pct) => writePref('kd:drawerPct', String(pct)))
   // The drawer sits at the right, so it grows LEFTWARD: dragging its left-edge handle left widens it
   // (opposite sign from the sidebar). The pointer's pixel delta is converted to vw (via innerWidth, the
   // unit --drawer-w resolves against) so the drag stays 1:1 with the cursor.
@@ -177,15 +176,14 @@ export default function App() {
   // When the choice is 'system', track OS scheme changes live so the canvas follows a mid-session
   // OS flip — the explicit pins ignore the OS, so we tear the listener down when not on 'system'.
   const [themePref, setThemePref] = createSignal<ThemePref>(loadThemePref())
-  createEffect(() => {
-    const pref = themePref()
+  createEffect(themePref, (pref) => {
     saveThemePref(pref)
     applyTheme(pref)
     if (pref !== 'system' || typeof matchMedia !== 'function') return
     const mq = matchMedia('(prefers-color-scheme: dark)')
     const onChange = () => applyTheme('system')
     mq.addEventListener('change', onChange)
-    onCleanup(() => mq.removeEventListener('change', onChange))
+    return () => mq.removeEventListener('change', onChange)
   })
   const [graph, setGraph] = createStore<GraphState>(emptyState())
   // The cluster-wide capacity feed (all Nodes + Pods across every namespace, with live usage) the
@@ -215,7 +213,7 @@ export default function App() {
   // its slide-out animation depends on the node lingering through unmount, which a bare
   // `Show when={selected}` would cut short. Idle-prefetch means it's ready before the first click.
   const [drawerMounted, setDrawerMounted] = createSignal(false)
-  onMount(() => {
+  onSettled(() => {
     const ric = (globalThis as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback
     if (ric) ric(() => setDrawerMounted(true))
     else setTimeout(() => setDrawerMounted(true), 200)
@@ -224,8 +222,8 @@ export default function App() {
   // A URL-seeded "Kind/name" selection to restore once its node appears in the graph (UIDs aren't
   // stable across reloads, so we key the link on the stable identity).
   let pendingSel = initialSel
-  const linkedCtx = ctx()
-  const linkedNamespace = namespace()
+  const linkedCtx = untrack(ctx)
+  const linkedNamespace = untrack(namespace)
 
   // Mirror the view state back into the URL (replace, not push) — see urlState.ts.
   createUrlSync({ ctx, contextsInfo, namespace, groupBy, relFilter, capResource, showOrphaned, kindFilter, selectedNode })
@@ -238,27 +236,28 @@ export default function App() {
     if (namespace()) parts.push(namespaceLabel(namespace()!))
     if (ctx() && contextsInfo()?.enabled) parts.push(ctx()!)
     parts.push('kd')
-    document.title = parts.join(' · ')
+    return parts.join(' · ')
+  }, (title) => {
+    document.title = title
   })
 
   // Restore a URL-seeded selection once its node arrives (then stop tracking). Search the namespace
   // graph first, then the cluster-wide capacity feed — a Nodes-view deep-link can name a pod that lives
   // only in capById (the cluster-scope Nodes case), which the graph snapshot never holds.
-  createEffect(() => {
-    if (!pendingSel) return
-    // Once the operator selects something or leaves the linked place, a late match would steal the selection.
-    const left = (linkedCtx && ctx() !== linkedCtx) || (linkedNamespace && namespace() !== linkedNamespace)
-    if (selectedId() || left) {
+  createEffect(
+    () => {
+      if (!pendingSel) return null
+      // Once the operator selects something or leaves the linked place, a late match would steal the selection.
+      const left = (linkedCtx && ctx() !== linkedCtx) || (linkedNamespace && namespace() !== linkedNamespace)
+      const match = uniqueSelection([...nodes(), ...capById().values()], pendingSel, namespace())
+      return { stale: !!selectedId() || !!left, id: match?.id }
+    },
+    (link) => {
+      if (!link || (!link.stale && !link.id)) return
+      if (!link.stale) setSelectedId(link.id!)
       pendingSel = null
-      return
-    }
-    const match =
-      uniqueSelection([...Object.values(graph.nodes), ...capById().values()], pendingSel, namespace())
-    if (match) {
-      setSelectedId(match.id)
-      pendingSel = null
-    }
-  })
+    },
+  )
 
   // The live connection dot pings once per SSE data event (snapshot/patch): a one-shot animation
   // re-armed by removing the class, forcing a reflow, then re-adding it — so rapid patches each
@@ -291,14 +290,14 @@ export default function App() {
     setHealthFilter,
     setKindFilter,
     setSelectionHistory,
-    graph,
     setGraph,
     recordSummary,
     capacity,
     setCapacity,
     connState,
     setConnState,
-    onLiveData: pingLive,
+    // After a reconnect, the dot exists only once the "live" state is in the DOM.
+    onLiveData: () => onFlush(pingLive),
     refetchContexts,
     pendingSel: () => pendingSel,
     clearPendingSel: () => {
@@ -336,7 +335,7 @@ export default function App() {
         <button
           class="sidebar-btn"
           type="button"
-          aria-expanded={!sidebarHidden()}
+          aria-expanded={`${!sidebarHidden()}`}
           aria-controls="ns-sidebar"
           title={sidebarHidden() ? 'Show the namespace sidebar' : 'Hide the namespace sidebar'}
           aria-label={sidebarHidden() ? 'Show the namespace sidebar' : 'Hide the namespace sidebar'}
@@ -390,7 +389,7 @@ export default function App() {
                 <circle cx="2.8" cy="8" r="0.5" fill="currentColor" />
               </svg>
             </Show>
-            <span class="crumb-ns" classList={{ 'crumb-ns-cluster': namespace() === CLUSTER_SCOPE }}>
+            <span class={['crumb-ns', { 'crumb-ns-cluster': namespace() === CLUSTER_SCOPE }]}>
               {namespaceLabel(namespace()!)}
             </span>
           </span>
@@ -411,8 +410,7 @@ export default function App() {
           fallback={
             <span
               ref={connDotRef}
-              class="conn"
-              classList={{ live: connState() === 'live', connecting: connState() === 'connecting' }}
+              class={['conn', { live: connState() === 'live', connecting: connState() === 'connecting' }]}
               role="status"
               aria-live="polite"
               title={
@@ -434,8 +432,8 @@ export default function App() {
               // With no namespace (the list itself failed) the subscribe effect has nothing to
               // re-run against — retry the failed bootstrap fetches too, so one button serves
               // every failure class.
-              if (contextsRes.error) void refetchContexts()
-              if (namespacesError()) void refetchNamespaces()
+              if (contextsError()) refetchContexts()
+              if (namespacesError()) refetchNamespaces()
               setReconnectTick((n) => n + 1)
             }}
           >
@@ -502,7 +500,7 @@ export default function App() {
         </div>
       </Show>
 
-      <div class="body" classList={{ 'sidebar-collapsed': sidebarHidden() }} style={{ '--sidebar-w': `${sidebarWidth()}px`, '--drawer-w': `clamp(${DRAWER_MIN_PX}px, ${drawerPct()}vw, ${DRAWER_MAX_PCT}vw)` }}>
+      <div class={['body', { 'sidebar-collapsed': sidebarHidden() }]} style={{ '--sidebar-w': `${sidebarWidth()}px`, '--drawer-w': `clamp(${DRAWER_MIN_PX}px, ${drawerPct()}vw, ${DRAWER_MAX_PCT}vw)` }}>
         <Sidebar
           namespaces={sidebarNs}
           selected={namespace()}
@@ -589,7 +587,9 @@ export default function App() {
             onDeselect={() => setSelectedId(null)}
           />
           <Show when={drawerMounted() || drawerNode()}>
-          <Suspense>
+          {/* A tab that outlives a redeploy cannot load the chunk. It loses the drawer, not the page. */}
+          <Errored fallback={(err) => void console.error('drawer:', err())}>
+          <Loading>
           <DetailDrawer
             ctx={ctx() ?? ''}
             node={drawerNode()}
@@ -623,7 +623,8 @@ export default function App() {
             onResizeTo={(p) => setDrawerPct(clampDrawer(p))}
             onResizeReset={() => setDrawerPct(DRAWER_DEFAULT_PCT)}
           />
-          </Suspense>
+          </Loading>
+          </Errored>
           </Show>
         </main>
       </div>

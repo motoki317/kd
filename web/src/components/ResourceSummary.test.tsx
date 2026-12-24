@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render } from '@solidjs/testing-library'
+import { cleanup, fireEvent, render } from '../testing'
+import { flush } from 'solid-js'
 import { afterEach, describe, expect, it } from 'vitest'
 import ResourceSummary from './ResourceSummary'
 import { isFloatingImageTag, parseImageRef } from './ImageRef'
@@ -161,12 +162,16 @@ describe('ResourceSummary container status dots', () => {
     expect([...container.querySelectorAll('.metric-legend-item')].map(e => e.textContent?.trim())).toEqual(['app', 'proxy', 'debugger'])
     expect(container.querySelector('.metric-fill-stack')?.getAttribute('aria-label')).toContain('debugger 2m')
     legend('debugger').click()
+    flush()
     expect(readings()).toEqual(['38m / 140m', '38m / 70m', '70Mi / 192Mi', '70Mi / 96Mi'])
     legend('debugger').click()
+    flush()
     expect(readings()).toEqual(full)
     legend('proxy').click()
+    flush()
     expect(readings()).toEqual(['32m / 100m', '32m / 50m', '53Mi / 128Mi', '53Mi / 64Mi'])
     legend('proxy').click()
+    flush()
     expect(readings()).toEqual(full)
   })
   it('keeps a metered regular init segment without subtracting its excluded bound or an unmetered app bound', () => {
@@ -187,6 +192,7 @@ describe('ResourceSummary container status dots', () => {
     expect(reading()).toBe('15m / 70m')
     const init = [...container.querySelectorAll('.metric-legend-item')].find(e => e.textContent?.trim() === 'init-migrate') as HTMLElement
     init.click()
+    flush()
     expect(reading()).toBe('5m / 70m')
   })
   // The legend is also a filter: clicking a container drops it from the gauge, and the fill AND the
@@ -219,6 +225,7 @@ describe('ResourceSummary container status dots', () => {
     const sidecar = [...container.querySelectorAll('.metric-legend-item')].find((e) => e.textContent?.trim() === 'sidecar') as HTMLElement
     expect(sidecar.tagName).toBe('BUTTON') // a filterable legend item is a button
     sidecar.click()
+    flush()
     expect(sidecar.classList.contains('legend-off')).toBe(true)
     expect(sidecar.getAttribute('aria-pressed')).toBe('false')
     // sidecar's 100m limit and 50m usage lifted out: app alone, 250m of 500m.
@@ -260,6 +267,7 @@ describe('ResourceSummary container status dots', () => {
     ))
     const item = (n: string) => [...container.querySelectorAll('.metric-legend-item')].find((e) => e.textContent?.trim() === n) as HTMLElement
     item('sidecar').click()
+    flush()
     expect(item('sidecar').classList.contains('legend-off')).toBe(true)
     item('app').click() // hiding the last shown one would empty the gauge → refused
     expect(item('app').classList.contains('legend-off')).toBe(false)
@@ -568,13 +576,13 @@ describe('ResourceSummary pod usage gauges', () => {
         ?.querySelector('.metric-val')
         ?.textContent?.replace(/\s+/g, ' ')
         .trim()
-    const click = (name: string) => ([...container.querySelectorAll('.metric-legend-item')].find((e) => e.textContent?.trim() === name) as HTMLElement).click()
+    const click = (name: string) => fireEvent.click([...container.querySelectorAll('.metric-legend-item')].find((e) => e.textContent?.trim() === name)!)
     // By pod: both replicas summed; hiding …-bbbbb lifts its 100m usage + 200m limit out.
     expect(limVal()).toBe('300m / 600m')
     click('…-bbbbb')
     expect(limVal()).toBe('200m / 400m')
     // Flip to by container — a different split, so the replica filter no longer applies (full gauge).
-    ;([...container.querySelectorAll('.gauge-group-btn')].find((b) => /container/i.test(b.textContent ?? '')) as HTMLElement).click()
+    fireEvent.click([...container.querySelectorAll('.gauge-group-btn')].find((b) => /container/i.test(b.textContent ?? ''))!)
     expect(limVal()).toBe('300m / 600m')
     // By container: hiding the sidecar lifts its summed 100m limit (and 50m usage).
     click('sidecar')
@@ -597,6 +605,7 @@ describe('ResourceSummary pod usage gauges', () => {
     const items = [...container.querySelectorAll('.metric-legend-item')] as HTMLElement[]
     expect(items.map((e) => e.textContent)).toEqual(['…-0', '…-0'])
     items[0].click()
+    flush()
     expect(items.map((e) => e.classList.contains('legend-off'))).toEqual([true, false])
     expect(items[1].title).toContain('db-replica-0')
     expect(container.querySelector('.metric-val')?.textContent).toBe('100m / 200m')

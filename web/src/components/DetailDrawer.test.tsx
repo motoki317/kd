@@ -1,7 +1,6 @@
-import { cleanup, render } from '@solidjs/testing-library'
+import { fireEvent, cleanup, render } from '../testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSignal, Suspense } from 'solid-js'
-import { createStore, reconcile } from 'solid-js/store'
+import { createSignal, createStore, flush, Loading, reconcile } from 'solid-js'
 import DetailDrawer from './DetailDrawer'
 import type { KNode } from '../types'
 
@@ -23,6 +22,7 @@ class FakeEventSource {
   emit(name: string, payload: unknown) {
     const ev = new MessageEvent(name, { data: JSON.stringify(payload) })
     for (const fn of this.listeners[name] ?? []) fn(ev)
+    flush()
   }
   close() {}
 }
@@ -73,15 +73,15 @@ describe('DetailDrawer', () => {
     expect(live.container.querySelector('.drawer-deleted')).toBeNull()
   })
 
-  it('renders immediately while the events stream has not delivered yet (no Suspense on the events feed)', async () => {
+  it('renders immediately while the events stream has not delivered yet (no suspending read of the events feed)', async () => {
     // The events feed is an SSE signal, not a suspending resource, so a not-yet-delivered stream can't
-    // hold App's OUTER <Suspense> (the cause of the old "drawer re-opens every few seconds" flicker,
+    // hold App's OUTER <Loading> (the cause of the old "drawer re-opens every few seconds" flicker,
     // when a suspending events() read above the panel re-suspended the boundary on every 8s poll). The
     // drawer shows immediately with the events panel on its own "loading…" state; never emit here.
     const { container } = render(() => (
-      <Suspense fallback={<div class="outer-fallback" />}>
+      <Loading fallback={<div class="outer-fallback" />}>
         <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />
-      </Suspense>
+      </Loading>
     ))
     await vi.waitFor(() => expect(container.querySelector('aside.drawer')).toBeTruthy())
     expect(container.querySelector('.outer-fallback')).toBeNull()
@@ -93,7 +93,7 @@ describe('DetailDrawer', () => {
   it('does not refetch when the node object identity churns but the resource is unchanged (flap fix)', async () => {
     // A background poll (the cluster-wide capacity feed) rebuilds the graph nodes every few seconds,
     // handing the drawer a NEW object for the SAME logical resource. The resource key must stay
-    // reference-stable across those churns, or createResource refetches → the outer Suspense
+    // reference-stable across those churns, or the manifest refetches → the outer boundary
     // re-suspends → the drawer DOM re-inserts and replays its slide-in ("the sidebar re-opens every
     // few seconds"). A genuine navigation (different kind/name) must still refetch.
     const manifestFetches: string[] = []
@@ -108,11 +108,13 @@ describe('DetailDrawer', () => {
     const streams = eventSources.length // the events stream must not be re-opened on a churn either
     // Same resource, fresh object identity (what a poll does) → key stays stable, no refetch/resubscribe.
     setNode({ ...configMap })
+    flush()
     await new Promise((r) => setTimeout(r, 0))
     expect(manifestFetches.length).toBe(initial)
     expect(eventSources.length).toBe(streams)
     // Sanity: a real navigation to a different resource DOES re-key, refetch, and re-open the stream.
     setNode({ ...configMap, id: 'cm2', name: 'other' })
+    flush()
     await vi.waitFor(() => expect(manifestFetches.length).toBe(initial + 1))
     expect(eventSources.length).toBe(streams + 1)
   })
@@ -169,12 +171,16 @@ describe('DetailDrawer', () => {
     const active = () => container.querySelector('.drawer-tabs button.active')?.textContent?.trim()
     expect(active()).toBe('Manifest') // tabs = [Events, Manifest], non-loggable defaults to Manifest
     list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    flush()
     expect(active()).toBe('Events') // wraps forward past the end
     list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    flush()
     expect(active()).toBe('Manifest') // wraps backward
     list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+    flush()
     expect(active()).toBe('Events') // first
     list.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    flush()
     expect(active()).toBe('Manifest') // last
   })
 
@@ -193,6 +199,7 @@ describe('DetailDrawer', () => {
     const btn = c2.querySelector('.drawer-back') as HTMLButtonElement
     expect(btn).toBeTruthy()
     btn.click()
+    flush()
     expect(onBack).toHaveBeenCalledOnce()
   })
 
@@ -206,6 +213,7 @@ describe('DetailDrawer', () => {
     expect(container.querySelector('.drawer-tabs')).toBeFalsy()
     // Open the Pod from a closed state → Logs, not Manifest.
     setNode(pod)
+    flush()
     await Promise.resolve()
     expect(container.querySelector('.drawer-tabs button.active')?.textContent?.trim()).toBe('Logs')
   })
@@ -223,8 +231,10 @@ describe('DetailDrawer', () => {
     // Operator switches to Manifest, then clicks an owner chip to a different resource.
     const manifestTab = [...container.querySelectorAll('.drawer-tabs button')].find((b) => b.textContent?.trim() === 'Manifest') as HTMLButtonElement
     manifestTab.click()
+    flush()
     expect(active()).toBe('Manifest')
     setNode(podB)
+    flush()
     await Promise.resolve()
     // Navigation (drawer stayed open) keeps the operator's chosen tab.
     expect(active()).toBe('Manifest')
@@ -261,15 +271,21 @@ describe('DetailDrawer', () => {
     // Handle is on the LEFT edge → ← widens, → narrows; Home/End jump to min/max (each computed from
     // the static 45 prop, since App — not the component — owns the width signal).
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    flush()
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    flush()
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+    flush()
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    flush()
     expect(calls.to).toEqual([46, 44, 15, 50])
     // Double-click resets to the default width.
     handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    flush()
     expect(calls.resets).toBe(1)
     // Expanding the panel hides the handle — it fills the canvas, so there's no edge to drag.
     ;(container.querySelector('.drawer-fullscreen') as HTMLButtonElement).click()
+    flush()
     expect(container.querySelector('.drawer-resizer')).toBeNull()
   })
 
@@ -349,11 +365,13 @@ describe('DetailDrawer', () => {
     expect(chips.length).toBe(2)
     // Plain click on the 'app' chip copies "app=shop".
     chips[0].click()
+    flush()
     await Promise.resolve()
     await Promise.resolve()
     expect(writes).toEqual(['app=shop'])
     // Shift+click on the 'version' chip copies just "v1.2.3".
     chips[1].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+    flush()
     await Promise.resolve()
     await Promise.resolve()
     expect(writes).toEqual(['app=shop', 'v1.2.3'])
@@ -370,6 +388,7 @@ describe('DetailDrawer', () => {
     ))
     const btn = getByTitle('Copy share link') as HTMLButtonElement
     btn.click()
+    flush()
     // Two microtask cycles: writeText resolves, then the .copied class is added in the await
     // continuation. A second await ensures both have flushed before the assertion runs.
     await Promise.resolve()
@@ -462,6 +481,7 @@ describe('DetailDrawer', () => {
     const stream = logStreams()[0]
     expect(new URL(stream.url, window.location.origin).searchParams.get('container')).toBe('app')
     setNode(reconcile({ ...node, ephemeralContainers: ['debugger'] }))
+    flush()
     const select = container.querySelector('.logs-container') as HTMLSelectElement
     expect([...select.querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['App containers', 'Ephemeral containers'])
     expect([...select.querySelectorAll('option')].map((o) => o.value)).toEqual(['__all__', 'app', 'debugger'])
@@ -474,6 +494,7 @@ describe('DetailDrawer', () => {
         { name: 'debugger', ready: false, state: 'Running', ephemeral: true, image: 'example/debug:v1' },
       ],
     }))
+    flush()
     expect([...container.querySelectorAll('.container-group-head')].map((g) => g.firstChild?.textContent)).toEqual([
       'App containers', 'Ephemeral containers',
     ])
@@ -521,6 +542,7 @@ describe('DetailDrawer', () => {
     ))
     // EventSource can't surface an HTTP status, so any stream drop reads as the one generic notice.
     eventStream().onerror?.()
+    flush()
     await findByText("Couldn't load events.")
     // The drawer itself still rendered (a thrown error would have torn it down).
     expect(container.querySelector('.drawer')).toBeTruthy()
@@ -606,6 +628,7 @@ describe('DetailDrawer', () => {
     const activeTab = () => container.querySelector('.drawer-tabs button.active')?.textContent?.trim()
 
     tabBtn('Events').click()
+    flush()
     expect(activeTab()).toBe('Events')
     setNode(podB) // another loggable resource that also has an Events tab
     expect(activeTab()).toBe('Events')
@@ -619,6 +642,7 @@ describe('DetailDrawer', () => {
     // Pod defaults to Logs; switching to a non-loggable ConfigMap (no Logs tab) must fall back.
     expect(activeTab()).toBe('Logs')
     setNode(configMap)
+    flush()
     expect(activeTab()).toBe('Manifest')
   })
 
@@ -634,14 +658,16 @@ describe('DetailDrawer', () => {
     const logsTab = [...container.querySelectorAll('.drawer-tabs button')].find((b) => b.textContent?.trim() === 'Logs') as HTMLButtonElement
     logsTab.focus()
     expect(document.activeElement).toBe(logsTab)
-    setNode('loggable', false)
+    setNode((n) => { n.loggable = false })
+    flush()
     expect(activeTab()).toBe('Manifest')
     const manifestTab = [...container.querySelectorAll('.drawer-tabs button')].find((b) => b.textContent?.trim() === 'Manifest') as HTMLButtonElement
     // Focus restoration runs after Solid reconciles the disappearing Logs tab/panel. Wait for that
     // observable contract instead of coupling the test to an implementation-specific microtask count.
     await vi.waitFor(() => expect(document.activeElement).toBe(manifestTab))
 
-    setNode('loggable', true)
+    setNode((n) => { n.loggable = true })
+    flush()
     await Promise.resolve()
     expect(activeTab()).toBe('Manifest')
   })
@@ -671,10 +697,12 @@ describe('DetailDrawer', () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
     expect(toggle.textContent).toContain('full screen')
     toggle.click()
+    flush()
     expect(drawer.classList.contains('expanded')).toBe(true)
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     expect(toggle.textContent).toContain('restore')
     toggle.click()
+    flush()
     expect(drawer.classList.contains('expanded')).toBe(false)
   })
 
@@ -687,6 +715,7 @@ describe('DetailDrawer', () => {
     const host = container.querySelector('button.drawer-host') as HTMLButtonElement | null
     expect(host).toBeTruthy()
     host!.click()
+    flush()
     expect(visited).toEqual(['worker-1'])
   })
 
@@ -713,6 +742,7 @@ describe('DetailDrawer', () => {
     const chip = container.querySelector('.events-filter-chip') as HTMLButtonElement
     expect(chip).toBeTruthy()
     chip.click()
+    flush()
     // After toggling, only the Warning event remains.
     expect(container.querySelectorAll('.event-item').length).toBe(1)
     expect(container.querySelector('.event-reason')?.textContent).toBe('BackOff')
@@ -731,8 +761,10 @@ describe('DetailDrawer', () => {
     expect(item.title).toContain('Alt-click')
     // A plain click must NOT copy (it would fight text selection); Alt-click copies.
     item.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    flush()
     expect(writeText).not.toHaveBeenCalled()
     item.dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true }))
+    flush()
     expect(writeText).toHaveBeenCalledWith('BackOff: crash-looping')
     await Promise.resolve() // let the .then flash apply
     expect(item.classList.contains('copied')).toBe(true)
@@ -773,6 +805,7 @@ describe('DetailDrawer', () => {
     const find = (await findByPlaceholderText(/find in manifest/)) as HTMLInputElement
     find.value = 'feature'
     find.dispatchEvent(new Event('input', { bubbles: true }))
+    flush()
     // Two case-insensitive hits in the body.
     expect(container.querySelectorAll('.manifest-match').length).toBe(2)
     // The count badge reads "<current>/<total>" once Enter cycling kicked in; fresh
@@ -805,6 +838,7 @@ describe('DetailDrawer', () => {
       expect(container.querySelector('.drawer')!.contains(document.activeElement)).toBe(true)
       // Closing (node → null) must move focus to the search, not let it fall to <body>.
       setNode(null)
+      flush()
       await Promise.resolve()
       expect(document.activeElement).toBe(searchInput)
     } finally {
@@ -826,6 +860,7 @@ describe('DetailDrawer', () => {
       render(() => <DetailDrawer ctx="test-ctx" node={node()} onClose={() => {}} />)
       elsewhere.focus()
       setNode(null)
+      flush()
       await Promise.resolve()
       // Focus was outside the drawer, so it must stay put — not be yanked into the search.
       expect(document.activeElement).toBe(elsewhere)
@@ -847,13 +882,40 @@ describe('DetailDrawer', () => {
     const find = container.querySelector('.manifest-find') as HTMLInputElement
     find.value = 'app'
     find.dispatchEvent(new Event('input', { bubbles: true }))
-    for (let i = 0; i < 2; i++) find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    flush()
+    for (let i = 0; i < 2; i++) {
+      find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      flush()
+    }
     const count = () => container.querySelector('.manifest-find-count')?.textContent
     expect(count()).toBe('3/3')
     ;[...container.querySelectorAll<HTMLButtonElement>('.manifest-format button')].find((b) => b.textContent === 'JSON')!.click()
     await vi.waitFor(() => expect(manifest()).toContain('{"app"'))
     expect(count()).toBe('1/1')
     expect(container.querySelectorAll('.manifest-match.current')).toHaveLength(1)
+  })
+
+  it('keeps the match count and disables Copy while the other format loads', async () => {
+    let answerJson = (_: Response) => {}
+    vi.stubGlobal('fetch', (url: string) =>
+      url.includes('format=json')
+        ? new Promise<Response>((resolve) => (answerJson = resolve))
+        : Promise.resolve(new Response('app: a\napp: b\n', { status: 200 })),
+    )
+    Element.prototype.scrollIntoView = vi.fn()
+    const { container, getByLabelText, getByText } = render(() => <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />)
+    await vi.waitFor(() => expect(container.querySelector('pre.manifest')?.textContent).toContain('app: b'))
+    fireEvent.input(getByLabelText('Find in manifest'), { target: { value: 'app' } })
+    const count = () => container.querySelector('.manifest-find-count')?.textContent
+    const copy = getByLabelText('Copy manifest') as HTMLButtonElement
+    expect([count(), copy.disabled]).toEqual(['1/2', false])
+
+    fireEvent.click(getByText('JSON'))
+    expect(container.querySelector('pre.manifest')).toBeNull()
+    expect([count(), copy.disabled]).toEqual(['1/2', true])
+
+    answerJson(new Response('{"app": "a"}', { status: 200 }))
+    await vi.waitFor(() => expect([count(), copy.disabled]).toEqual(['1/1', false]))
   })
 
   it('folding a manifest field hides its body and keeps the highlighted spans', async () => {
@@ -865,10 +927,12 @@ describe('DetailDrawer', () => {
     expect(before.length).toBeGreaterThan(0)
     const fold = rows()[1].querySelector('.mf-fold') as HTMLButtonElement // metadata:
     fold.click()
+    flush()
     expect(rows().map((r) => r.classList.contains('mf-hidden'))).toEqual([false, false, true, false])
     expect(container.querySelector('.mf-more')?.textContent).toBe('⋯ 1 lines')
     expect(spans().every((s, i) => s === before[i])).toBe(true)
     fold.click()
+    flush()
     expect(container.querySelector('.mf-hidden')).toBeNull()
     expect(container.querySelector('.mf-more')).toBeNull()
   })
@@ -888,6 +952,7 @@ describe('DetailDrawer', () => {
     expect(radios[1].tabIndex).toBe(-1)
     // ArrowRight selects JSON (APG single-select keyboard model); the checked/roving state follows.
     group.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    flush()
     expect(radios[1].getAttribute('aria-checked')).toBe('true')
     expect(radios[1].tabIndex).toBe(0)
     expect(radios[0].getAttribute('aria-checked')).toBe('false')
@@ -913,6 +978,7 @@ describe('DetailDrawer', () => {
     tabs.find((b) => b.textContent?.includes('Events'))!.click()
     const pill = (await findByTitle('Go to Pod/web-7d9f-2xkp')) as HTMLButtonElement
     pill.click()
+    flush()
     expect(refNavigated).toEqual(['Pod/web-7d9f-2xkp'])
   })
 })

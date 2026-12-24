@@ -12,6 +12,7 @@ export default function CopyButton(props: {
   title?: string
   altText?: () => string
   altTitle?: string
+  disabled?: boolean
 }) {
   const [copied, setCopied] = createSignal(false)
   const copy = async (e: MouseEvent) => {
@@ -35,7 +36,7 @@ export default function CopyButton(props: {
       {/* Stable aria-label (not the toggling "Copy"/"Copied" text) so the button reads consistently;
           success is announced via the polite live region below — the reliable way to confirm to a
           screen reader, since a focused button's own label change isn't auto-announced. */}
-      <button class="copy-btn" classList={{ copied: copied() }} onClick={copy} aria-label={title()} title={title()}>
+      <button class={['copy-btn', { copied: copied() }]} disabled={props.disabled} onClick={copy} aria-label={title()} title={title()}>
         {copied() ? (
           <>
             {/* Tiny check glyph + word — confirms the copy without the button changing width

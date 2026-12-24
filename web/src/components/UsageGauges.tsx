@@ -1,5 +1,4 @@
-import { For, Show, type JSX } from 'solid-js'
-import { Dynamic } from 'solid-js/web'
+import { For, Show, type Element } from 'solid-js'
 import { formatPair, formatQuantity } from '../capacityLayout'
 import type { ResGroupModel } from '../resourceBars'
 import type { SegBounds } from '../usageAggregate'
@@ -52,7 +51,7 @@ export default function UsageGauges(props: {
   segmentsLabel?: string
   // Extra gauge-scoped controls (the workload rollup's group-by toggle), rendered on the caption row
   // so the control sits next to the text describing what it regroups (Proximity).
-  controls?: JSX.Element
+  controls?: Element
   // The set of segment ids currently hidden by the operator (legend toggle). Hidden segments drop
   // out of the fill stack here; the parent recomputes `groups` so the ceiling drops in lockstep.
   hidden?: Set<string>
@@ -87,7 +86,7 @@ export default function UsageGauges(props: {
                     <div class="metric-row">
                       <span class="metric-sublabel">{b.label}</span>
                       {/* An unconstrained bar (no bound) shows a dashed empty track — never a fake-full bar. */}
-                      <div class="metric-bar" classList={{ unconstrained: b.unconstrained }} title={b.unconstrained ? `${pair.value} used · ungauged` : `${pair.value} used · ${ref}${b.over ? ` · ${ratio.toFixed(1)}× over` : ''}`}>
+                      <div class={['metric-bar', { unconstrained: b.unconstrained }]} title={b.unconstrained ? `${pair.value} used · ungauged` : `${pair.value} used · ${ref}${b.over ? ` · ${ratio.toFixed(1)}× over` : ''}`}>
                         <Show when={!b.unconstrained}>
                           {/* Track length = the bound: the bar's right edge IS its ceiling (or the usage
                               when it bursts past). The relative bound lengths read directly off the bars. */}
@@ -99,14 +98,13 @@ export default function UsageGauges(props: {
                           <Show when={b.usage != null}>
                             <Show
                               when={split() && segsFor(g.res).length > 0}
-                              fallback={<div class="metric-fill" classList={{ over: b.over }} style={{ width: pct(b.fillFrac) }} />}
+                              fallback={<div class={['metric-fill', { over: b.over }]} style={{ width: pct(b.fillFrac) }} />}
                             >
                               {/* role=img + aria-label: the shares are otherwise hover-only (segment
                                   titles on plain divs) — one label per stack keeps them readable
                                   to a screen reader without N virtual-cursor stops. */}
                               <div
-                                class="metric-fill metric-fill-stack"
-                                classList={{ over: b.over }}
+                                class={['metric-fill metric-fill-stack', { over: b.over }]}
                                 style={{ width: pct(b.fillFrac) }}
                                 role="img"
                                 aria-label={`${props.segmentsLabel ?? 'per container'}: ${segsFor(g.res)
@@ -157,18 +155,23 @@ export default function UsageGauges(props: {
                 // Toggleable only for real segments — the synthetic "not yet attributed" rest has no
                 // bound to drop, so hiding it would shrink the fill without moving the ceiling.
                 const toggle = () => !!props.onToggleSegment && !s.synthetic
-                return (
-                  <Dynamic
-                    component={toggle() ? 'button' : 'span'}
-                    class="metric-legend-item"
-                    classList={{ 'legend-toggle': toggle(), 'legend-off': off() }}
-                    onClick={toggle() ? () => props.onToggleSegment!(s.id) : undefined}
-                    aria-pressed={toggle() ? !off() : undefined}
-                    title={toggle() ? `${off() ? 'Show' : 'Hide'} ${s.id} — the gauge regauges against the rest` : undefined}
-                  >
+                const label = () => (
+                  <>
                     <span class="container-swatch" style={{ background: s.color }} />
                     {s.name}
-                  </Dynamic>
+                  </>
+                )
+                return (
+                  <Show when={toggle()} fallback={<span class="metric-legend-item">{label()}</span>}>
+                    <button
+                      class={['metric-legend-item legend-toggle', { 'legend-off': off() }]}
+                      onClick={() => props.onToggleSegment!(s.id)}
+                      aria-pressed={`${!off()}`}
+                      title={`${off() ? 'Show' : 'Hide'} ${s.id} — the gauge regauges against the rest`}
+                    >
+                      {label()}
+                    </button>
+                  </Show>
                 )
               }}
             </For>

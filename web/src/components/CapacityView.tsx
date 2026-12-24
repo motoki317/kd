@@ -93,8 +93,8 @@ export default function CapacityView(props: {
           // the node's TOTAL capacity, so the Use bar (cap = total) and Req bar (cap = the smaller
           // allocatable) never clash — e.g. "0.06 / 1" Use over "480m / 940m" Req. See formatPair.
           const unitRef = row.useCap ?? row.cap
-          const reqPair = formatPair(row.reqTotal, row.cap, props.resource, unitRef)
-          const usePair = formatPair(useShown, row.useCap, props.resource, unitRef)
+          const reqPair = () => formatPair(row.reqTotal, row.cap, props.resource, unitRef)
+          const usePair = () => formatPair(useShown, row.useCap, props.resource, unitRef)
           const segClasses = (s: CapSeg) => ({
             over: s.over,
             near: s.nearLimit,
@@ -111,8 +111,7 @@ export default function CapacityView(props: {
           const fh = row.height + 12
           return (
             <g
-              class="cap-row"
-              classList={{ faded: props.rowFaded(row.host) }}
+              class={['cap-row', { faded: props.rowFaded(row.host) }]}
               onClick={() => expandable && props.onToggleRow(row.host)}
               // Expand/collapse is a discrete action with no keyboard equivalent elsewhere, so
               // (when foldable) the row is a real button: keyboard-focusable, Enter/Space toggles,
@@ -122,7 +121,7 @@ export default function CapacityView(props: {
               role={expandable ? 'button' : undefined}
               tabindex={expandable ? 0 : undefined}
               aria-label={expandable ? `${row.label}, ${pods} pod${pods === 1 ? '' : 's'} — ${row.expanded ? 'collapse' : 'expand'} node` : undefined}
-              aria-expanded={expandable ? row.expanded : undefined}
+              aria-expanded={expandable ? `${row.expanded}` : undefined}
               onKeyDown={
                 expandable
                   ? (e) => {
@@ -138,20 +137,18 @@ export default function CapacityView(props: {
                   top-right chamfer + an opaque surface so the Node box reads as a drafted panel, not
                   a transparent frame letting the grid bleed through. */}
               <path
-                class="cap-node-frame"
-                classList={{ clickable: expandable, expanded: row.expanded, selected: !!row.node && row.node.id === props.selectedId }}
+                class={['cap-node-frame', { clickable: expandable, expanded: row.expanded, selected: !!row.node && row.node.id === props.selectedId }]}
                 d={`M${fx} ${fy} H${fx + fw - 10} L${fx + fw} ${fy + 10} V${fy + fh} H${fx} Z`}
               />
               {/* Node name packed into the card's top-left (no caret); CAP_HEADER_INSET=26 in
                   layout.ts reserves the matching left offset + card width so it never overflows. */}
-              <text class="cap-row-label" classList={{ clickable: expandable }} x={row.x - 26} y={row.y + 14}>
+              <text class={['cap-row-label', { clickable: expandable }]} x={row.x - 26} y={row.y + 14}>
                 {/* The node NAME selects the Node resource (opens its drawer) — clicking a name to
                     inspect that thing mirrors how a pod segment selects its pod; the rest of the
                     card still toggles expand/collapse. stopPropagation keeps the two apart. The
                     orphan "Unscheduled" bucket has no Node, so its name stays inert. */}
                 <tspan
-                  class="cap-row-host"
-                  classList={{ clickable: !!row.node, selected: !!row.node && row.node.id === props.selectedId }}
+                  class={['cap-row-host', { clickable: !!row.node, selected: !!row.node && row.node.id === props.selectedId }]}
                   onClick={row.node ? (e) => { e.stopPropagation(); props.onSelect(row.node!.id) } : undefined}
                 >
                   <Show when={row.node}>
@@ -162,7 +159,7 @@ export default function CapacityView(props: {
                 {/* Node-level totals (capacity, use, req) used to live here, crowding the name;
                     they now sit next to the Req/Use bars they describe (proximity). The header
                     keeps only the node's identity + pod count. */}
-                <tspan class="cap-row-meta" classList={{ 'near-cap': podPressure }}>
+                <tspan class={['cap-row-meta', { 'near-cap': podPressure }]}>
                   {row.otherCount === 0
                     ? showPodCap
                       ? ` · ${totalPods} / ${podCap} pods`
@@ -192,8 +189,7 @@ export default function CapacityView(props: {
               <For each={row.reqSegs}>
                 {(s) => (
                   <rect
-                    class="cap-seg req"
-                    classList={{ faded: props.segFaded(s.node), selected: s.node.id === props.selectedId, [`h-${s.node.health.toLowerCase()}`]: true }}
+                    class={['cap-seg req', { faded: props.segFaded(s.node), selected: s.node.id === props.selectedId, [`h-${s.node.health.toLowerCase()}`]: true }]}
                     x={s.x}
                     y={s.y}
                     width={segW(s.width)}
@@ -207,8 +203,7 @@ export default function CapacityView(props: {
               <Show when={row.smallReqSeg}>
                 {(o) => (
                   <rect
-                    class="cap-seg req small"
-                    classList={{ faded: props.aggFaded(`small:${row.host}`) }}
+                    class={['cap-seg req small', { faded: props.aggFaded(`small:${row.host}`) }]}
                     x={o().x}
                     y={o().y}
                     width={segW(o().width)}
@@ -221,8 +216,7 @@ export default function CapacityView(props: {
               <Show when={row.otherReqSeg}>
                 {(o) => (
                   <rect
-                    class="cap-seg req other"
-                    classList={{ faded: props.aggFaded(`other:${row.host}`) }}
+                    class={['cap-seg req other', { faded: props.aggFaded(`other:${row.host}`) }]}
                     x={o().x}
                     y={o().y}
                     width={segW(o().width)}
@@ -234,8 +228,8 @@ export default function CapacityView(props: {
               </Show>
               {/* Reserved (request) total, sat right after the request bar (proximity): "req / cap". */}
               <text class="cap-bar-value" x={row.x + Math.max(row.trackW, row.reqTotal * props.scale) + 8} y={row.reqBarY + 12}>
-                <tspan class="cap-bar-value-strong">{reqPair.value}</tspan>
-                {row.cap !== undefined ? ` / ${reqPair.cap}` : ''}
+                <tspan class="cap-bar-value-strong">{reqPair().value}</tspan>
+                {row.cap !== undefined ? ` / ${reqPair().cap}` : ''}
               </text>
 
               {/* Usage bar: this namespace's pods sized by actual usage, then the single folded
@@ -265,8 +259,7 @@ export default function CapacityView(props: {
                       onPointerLeave={() => props.onLeave()}
                     >
                       <rect
-                        class="cap-seg use"
-                        classList={segClasses(s)}
+                        class={['cap-seg use', segClasses(s)]}
                         x={s.x}
                         y={s.y}
                         width={segW(s.width)}
@@ -294,8 +287,7 @@ export default function CapacityView(props: {
               <Show when={row.smallUseSeg}>
                 {(o) => (
                   <rect
-                    class="cap-seg use small"
-                    classList={{ faded: props.aggFaded(`small:${row.host}`) }}
+                    class={['cap-seg use small', { faded: props.aggFaded(`small:${row.host}`) }]}
                     x={o().x}
                     y={o().y}
                     width={segW(o().width)}
@@ -308,8 +300,7 @@ export default function CapacityView(props: {
               <Show when={row.otherUseSeg}>
                 {(o) => (
                   <rect
-                    class="cap-seg use other"
-                    classList={{ faded: props.aggFaded(`other:${row.host}`) }}
+                    class={['cap-seg use other', { faded: props.aggFaded(`other:${row.host}`) }]}
                     x={o().x}
                     y={o().y}
                     width={segW(o().width)}
@@ -329,8 +320,8 @@ export default function CapacityView(props: {
                   The node's real usage (incl. overhead) gauged against TOTAL physical capacity,
                   not allocatable — usage can spill into the reserved region. */}
               <text class="cap-bar-value" x={row.x + Math.max(row.useTrackW, useShown * props.scale) + 8} y={row.trackY + 12}>
-                <tspan class="cap-bar-value-strong">{usePair.value}</tspan>
-                {row.useCap !== undefined ? ` / ${usePair.cap}` : ''}
+                <tspan class="cap-bar-value-strong">{usePair().value}</tspan>
+                {row.useCap !== undefined ? ` / ${usePair().cap}` : ''}
               </text>
 
               {/* Per-pod bullets (expanded): each pod is its own bordered CARD — name header, then
@@ -340,10 +331,9 @@ export default function CapacityView(props: {
                   viewport to it so the bars read clearly even when the global scale draws them small. */}
               <For each={row.bullets}>
                 {(b) => {
-                  const useStr = fmt(b.use)
                   const reqY = b.y + CAP_BULLET_BAR_H + CAP_BULLET_BAR_GAP
                   const hClass = `h-${b.node.health.toLowerCase()}`
-                  const selected = b.node.id === props.selectedId
+                  const selected = () => b.node.id === props.selectedId
                   const box = b.box!
                   // Zoom-to-read frames the BAR region (focusW), not the full card — the card spans
                   // the node's whole capacity width, so fitting it would zoom OUT on a low-usage pod
@@ -352,16 +342,15 @@ export default function CapacityView(props: {
                   const focusBox = { x: box.x, y: box.y, width: b.focusW ?? box.width, height: box.height }
                   return (
                     <g
-                      class="cap-bullet"
-                      classList={{ faded: props.segFaded(b.node) }}
+                      class={['cap-bullet', { faded: props.segFaded(b.node) }]}
                       onClick={(e) => { e.stopPropagation(); props.onSelectBullet(b.node.id, focusBox) }}
                       onPointerMove={(e) => props.onHover(b.node.id, tipFromSeg(b, 'use', props.resource), e)}
                       onPointerLeave={() => props.onLeave()}
                     >
-                      <rect class="cap-bullet-frame" classList={{ selected }} x={box.x} y={box.y} width={box.width} height={box.height} rx="6" />
+                      <rect class={['cap-bullet-frame', { selected: selected() }]} x={box.x} y={box.y} width={box.width} height={box.height} rx="6" />
                       <text class="cap-bullet-name" x={box.x + 8} y={box.y + CAP_BULLET_PAD + 10}>{b.node.name}</text>
-                      <CapBulletBar x={b.x} y={b.y} value={b.use} refVal={b.lim} scale={props.scale} axis="Use" barClass="use" valueStr={useStr} refStr={b.lim !== undefined ? fmt(b.lim) : undefined} hClass={hClass} selected={selected} />
-                      <CapBulletBar x={b.x} y={reqY} value={b.use} refVal={b.req} scale={props.scale} axis="Req" barClass="req" valueStr={useStr} refStr={b.req !== undefined ? fmt(b.req) : undefined} hClass={hClass} selected={selected} />
+                      <CapBulletBar x={b.x} y={b.y} value={b.use} refVal={b.lim} scale={props.scale} axis="Use" barClass="use" valueStr={fmt(b.use)} refStr={b.lim !== undefined ? fmt(b.lim) : undefined} hClass={hClass} selected={selected()} />
+                      <CapBulletBar x={b.x} y={reqY} value={b.use} refVal={b.req} scale={props.scale} axis="Req" barClass="req" valueStr={fmt(b.use)} refStr={b.req !== undefined ? fmt(b.req) : undefined} hClass={hClass} selected={selected()} />
                     </g>
                   )
                 }}
@@ -371,21 +360,20 @@ export default function CapacityView(props: {
                   Hoverable for its totals, not selectable. */}
               <Show when={row.otherBullet}>
                 {(o) => {
-                  const reqY = o().y + CAP_BULLET_BAR_H + CAP_BULLET_BAR_GAP
-                  const box = o().box!
+                  const reqY = () => o().y + CAP_BULLET_BAR_H + CAP_BULLET_BAR_GAP
+                  const box = () => o().box!
                   return (
                     <g
-                      class="cap-bullet other"
-                      classList={{ faded: props.aggFaded(`other:${row.host}`) }}
+                      class={['cap-bullet other', { faded: props.aggFaded(`other:${row.host}`) }]}
                       onPointerMove={(e) => props.onHover(`other:${row.host}`, aggTip(tipFromAgg(o(), 'use', props.resource)), e)}
                       onPointerLeave={() => props.onLeave()}
                     >
-                      <rect class="cap-bullet-frame" x={box.x} y={box.y} width={box.width} height={box.height} rx="6" />
-                      <text class="cap-bullet-name" x={box.x + 8} y={box.y + CAP_BULLET_PAD + 10}>
+                      <rect class="cap-bullet-frame" x={box().x} y={box().y} width={box().width} height={box().height} rx="6" />
+                      <text class="cap-bullet-name" x={box().x + 8} y={box().y + CAP_BULLET_PAD + 10}>
                         other namespaces · {o().count} pod{o().count === 1 ? '' : 's'}
                       </text>
                       <CapBulletBar x={o().x} y={o().y} value={o().use} scale={props.scale} axis="Use" barClass="use" valueStr={fmt(o().use)} other />
-                      <CapBulletBar x={o().x} y={reqY} value={o().req} scale={props.scale} axis="Req" barClass="req" valueStr={fmt(o().req)} other />
+                      <CapBulletBar x={o().x} y={reqY()} value={o().req} scale={props.scale} axis="Req" barClass="req" valueStr={fmt(o().req)} other />
                     </g>
                   )
                 }}
@@ -431,8 +419,7 @@ function CapBulletBar(props: {
       </text>
       <rect class={`cap-track ${props.barClass}`} x={props.x} y={props.y} width={extent()} height={CAP_BULLET_BAR_H} rx="2" />
       <rect
-        class={`cap-seg ${props.barClass}`}
-        classList={{ [props.hClass ?? 'h-healthy']: !props.other, other: !!props.other, selected: !!props.selected }}
+        class={[`cap-seg ${props.barClass}`, { [props.hClass ?? 'h-healthy']: !props.other, other: !!props.other, selected: !!props.selected }]}
         x={props.x}
         y={props.y}
         width={fill()}
