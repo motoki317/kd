@@ -50,6 +50,7 @@ function containerSegments(u: ResourceUsage | undefined, bounds?: (name: string)
   const breakdown = u?.containers
   if (!u || !breakdown || breakdown.length < 2) return []
   const segs: UsageSegment[] = breakdown.map((c, i) => ({
+    id: c.name,
     name: c.name,
     color: paletteColor(i),
     cpuMilli: c.cpuMilli ?? 0,
@@ -59,7 +60,7 @@ function containerSegments(u: ResourceUsage | undefined, bounds?: (name: string)
   const cpuRest = (u.cpuMilli ?? 0) - segs.reduce((s, x) => s + x.cpuMilli, 0)
   const memRest = (u.memBytes ?? 0) - segs.reduce((s, x) => s + x.memBytes, 0)
   if (cpuRest > (u.cpuMilli ?? 0) * 0.02 || memRest > (u.memBytes ?? 0) * 0.02) {
-    segs.push({ name: 'not yet attributed', color: 'var(--text-dim)', cpuMilli: Math.max(0, cpuRest), memBytes: Math.max(0, memRest), synthetic: true })
+    segs.push({ id: 'not yet attributed', name: 'not yet attributed', color: 'var(--text-dim)', cpuMilli: Math.max(0, cpuRest), memBytes: Math.max(0, memRest), synthetic: true })
   }
   return segs
 }
@@ -100,6 +101,7 @@ function minusBound(total: Resources | undefined, hidden: UsageSegment[], kind: 
 function workloadSegments(wu: WorkloadUsage, by: 'pod' | 'container', workload: string): UsageSegment[] {
   if (by === 'container') return containerSegments(wu.usage, (name) => wu.containerBounds?.[name])
   return wu.pods.map((p, i) => ({
+    id: p.name,
     name: podShareName(p.name, workload),
     color: paletteColor(i),
     cpuMilli: p.cpuMilli ?? 0,
@@ -121,14 +123,14 @@ export default function ResourceSummary(props: Props) {
   // the manifest. Sort by key for a stable, scannable order.
   const labels = createMemo(() => Object.entries(props.node.labels ?? {}).sort(([a], [b]) => a.localeCompare(b)))
 
-  // Legend filter: the segment names the operator has toggled OFF the gauge. Held at the component top
+  // Legend filter: the ids of the segments the operator has toggled OFF the gauge. Held at the component top
   // (NOT inside a gauge's render scope) so it survives the per-tick re-render of the node/usage props;
   // the recompute below reads it. Reset when the inspected resource changes — a different resource's
   // container/pod names are a different name space.
   const [hidden, setHidden] = createSignal<Set<string>>(new Set())
   // Which way a workload gauge splits its fill: per replica (default) or per container name. Lifted to
   // the component top (with `hidden`) so the reset below can clear the filter when the split flips — the
-  // two modes are different name spaces (pod suffixes vs container names). A display habit, so it
+  // two modes are different name spaces (pod names vs container names). A display habit, so it
   // persists like the other kd:* prefs.
   const [gaugeBy, setGaugeBy] = createSignal<'pod' | 'container'>(readRawPref('kd:workloadGaugeBy') === 'container' ? 'container' : 'pod')
   const setBy = (v: 'pod' | 'container') => {
@@ -154,7 +156,7 @@ export default function ResourceSummary(props: Props) {
   // and bound out of the pod totals before building the bars (a Node never segments, so hidden stays
   // empty there and the bars are byte-identical to the unfiltered build).
   const podGroups = createMemo(() => {
-    const hiddenSegs = podSegments().filter((s) => hidden().has(s.name))
+    const hiddenSegs = podSegments().filter((s) => hidden().has(s.id))
     return drawerResourceBars({
       isNode: props.node.kind === 'Node',
       usage: minusUsage(props.usage, hiddenSegs),
@@ -176,7 +178,7 @@ export default function ResourceSummary(props: Props) {
   const workloadGroups = createMemo(() => {
     const wu = props.workloadUsage
     if (!wu) return []
-    const hiddenSegs = workloadSegs().filter((s) => hidden().has(s.name))
+    const hiddenSegs = workloadSegs().filter((s) => hidden().has(s.id))
     return drawerResourceBars({
       isNode: false,
       usage: minusUsage(wu.usage, hiddenSegs),
@@ -187,15 +189,15 @@ export default function ResourceSummary(props: Props) {
 
   // Toggle a segment off/on. Refuses to hide the last shown real segment: an empty gauge (no fill, no
   // ceiling) is a dead end, and keeping one shown keeps the recompute well-defined.
-  const toggleSegment = (name: string, segs: UsageSegment[]) =>
+  const toggleSegment = (id: string, segs: UsageSegment[]) =>
     setHidden((prev) => {
       const next = new Set<string>(prev)
-      if (next.has(name)) {
-        next.delete(name)
+      if (next.has(id)) {
+        next.delete(id)
         return next
       }
-      if (segs.filter((s) => !s.synthetic && !next.has(s.name)).length <= 1) return prev
-      next.add(name)
+      if (segs.filter((s) => !s.synthetic && !next.has(s.id)).length <= 1) return prev
+      next.add(id)
       return next
     })
 
@@ -302,7 +304,7 @@ export default function ResourceSummary(props: Props) {
           groups={podGroups()}
           segments={props.node.kind === 'Pod' ? podSegments() : undefined}
           hidden={hidden()}
-          onToggleSegment={(name) => toggleSegment(name, podSegments())}
+          onToggleSegment={(id) => toggleSegment(id, podSegments())}
           legend
         />
       </Show>
@@ -321,7 +323,7 @@ export default function ResourceSummary(props: Props) {
               groups={workloadGroups()}
               segments={workloadSegs()}
               hidden={hidden()}
-              onToggleSegment={(name) => toggleSegment(name, workloadSegs())}
+              onToggleSegment={(id) => toggleSegment(id, workloadSegs())}
               segmentsLabel={`per ${gaugeBy()}`}
               legend
               caption={

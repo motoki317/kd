@@ -10,6 +10,8 @@ import type { SegBounds } from '../usageAggregate'
 // subtracts these from the gauge's TOTAL bound — never sums the shown, so an unmetered-but-bounded
 // container the breakdown can't see still counts. The bound is absent on the synthetic rest.
 export interface UsageSegment extends SegBounds {
+  // Identity for the filter; `name` is a display form that two pods can share ("…-0").
+  id: string
   name: string
   color: string
   cpuMilli: number
@@ -51,14 +53,14 @@ export default function UsageGauges(props: {
   // Extra gauge-scoped controls (the workload rollup's group-by toggle), rendered on the caption row
   // so the control sits next to the text describing what it regroups (Proximity).
   controls?: JSX.Element
-  // The set of segment names currently hidden by the operator (legend toggle). Hidden segments drop
+  // The set of segment ids currently hidden by the operator (legend toggle). Hidden segments drop
   // out of the fill stack here; the parent recomputes `groups` so the ceiling drops in lockstep.
   hidden?: Set<string>
   // When set, legend items become toggle buttons that hide/show their segment.
-  onToggleSegment?: (name: string) => void
+  onToggleSegment?: (id: string) => void
 }) {
   const split = () => (props.segments?.length ?? 0) > 1
-  const shown = () => (props.segments ?? []).filter((s) => !props.hidden?.has(s.name))
+  const shown = () => (props.segments ?? []).filter((s) => !props.hidden?.has(s.id))
   const segsFor = (res: 'cpu' | 'memory') =>
     shown()
       .map((s) => ({ name: s.name, color: s.color, value: res === 'cpu' ? s.cpuMilli : s.memBytes }))
@@ -151,7 +153,7 @@ export default function UsageGauges(props: {
           <div class="metric-legend">
             <For each={props.segments}>
               {(s) => {
-                const off = () => props.hidden?.has(s.name) ?? false
+                const off = () => props.hidden?.has(s.id) ?? false
                 // Toggleable only for real segments — the synthetic "not yet attributed" rest has no
                 // bound to drop, so hiding it would shrink the fill without moving the ceiling.
                 const toggle = () => !!props.onToggleSegment && !s.synthetic
@@ -160,9 +162,9 @@ export default function UsageGauges(props: {
                     component={toggle() ? 'button' : 'span'}
                     class="metric-legend-item"
                     classList={{ 'legend-toggle': toggle(), 'legend-off': off() }}
-                    onClick={toggle() ? () => props.onToggleSegment!(s.name) : undefined}
+                    onClick={toggle() ? () => props.onToggleSegment!(s.id) : undefined}
                     aria-pressed={toggle() ? !off() : undefined}
-                    title={toggle() ? `${off() ? 'Show' : 'Hide'} ${s.name} — the gauge regauges against the rest` : undefined}
+                    title={toggle() ? `${off() ? 'Show' : 'Hide'} ${s.id} — the gauge regauges against the rest` : undefined}
                   >
                     <span class="container-swatch" style={{ background: s.color }} />
                     {s.name}

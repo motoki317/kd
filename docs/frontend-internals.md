@@ -237,7 +237,8 @@ extends the track with a hatched overshoot (the Nodes-view bullet idiom). Key in
   The synthetic "not yet attributed" rest has no bound → not toggleable; the last shown segment
   can't be hidden. The `hidden` set + split toggle (`kd:workloadGaugeBy`) live at the
   `ResourceSummary` TOP so the filter survives per-tick prop churn; an effect resets on resource
-  change or split flip (different name spaces: replica suffixes vs container names).
+  change or split flip (different name spaces: pod names vs container names). Segments are keyed by
+  `id` (the full pod name), because two replicas can share a short display name.
 
 ## Canvas empty-state ladder
 
