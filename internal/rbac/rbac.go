@@ -10,6 +10,7 @@ package rbac
 
 import (
 	"context"
+	"crypto/sha256"
 	"strings"
 	"sync"
 
@@ -106,6 +107,7 @@ type Policy struct {
 	users        map[string][]string
 	groups       map[string][]string
 	deny         []rule
+	sum          [sha256.Size]byte // of the source document
 }
 
 // Enforcer evaluates requests against a Policy. It is safe for concurrent use and supports
@@ -135,6 +137,12 @@ func (e *Enforcer) Replace(p *Policy) {
 	e.policy = p
 }
 
+func (e *Enforcer) current() *Policy {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.policy
+}
+
 // Enforce reports whether the caller {user, groups} may perform action on resource in
 // namespace — a real namespace name, or kube.ClusterScope for cluster-scoped resources.
 func (e *Enforcer) Enforce(user string, groups []string, namespace, resource, action string) bool {
@@ -153,10 +161,7 @@ func (e *Enforcer) Enforce(user string, groups []string, namespace, resource, ac
 // OR its API group (argoproj.io/cert-manager.io/…) — operators write rules in whichever
 // dimension is more natural.
 func (e *Enforcer) EnforceAny(user string, groups []string, namespace string, resources []string, action string) bool {
-	e.mu.RLock()
-	p := e.policy
-	e.mu.RUnlock()
-	return p.decide(user, groups, namespace, resources, action)
+	return e.current().decide(user, groups, namespace, resources, action)
 }
 
 // VisibleNamespaces filters namespaces to those the caller may list pods in, preserving order.
