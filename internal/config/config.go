@@ -43,7 +43,7 @@ type Config struct {
 	PolicyReloadInterval time.Duration
 
 	// Kubernetes.
-	Kubeconfig string        // empty = in-cluster, then default kubeconfig
+	Kubeconfig string        // one file; empty = KUBECONFIG file list, then in-cluster, then default kubeconfig
 	Resync     time.Duration // informer resync period
 	// SkipKinds removes resource names from the eager-load set, on top of the built-in
 	// high-cardinality defaults (store.DefaultSkipKinds).
@@ -94,7 +94,7 @@ func Load(args []string) (Config, error) {
 	fs.StringVar(&c.DevUser, "dev-user", envOr("KD_DEV_USER", ""), "inject a fixed identity and skip header/proxy checks (local dev)")
 	fs.StringVar(&c.PolicyPath, "policy", envOr("KD_POLICY", ""), "path to the policy.yaml authorization file (empty = every authenticated user may read everything)")
 	durationVar(&c.PolicyReloadInterval, "policy-reload-interval", "KD_POLICY_RELOAD_INTERVAL", 10*time.Second, "how often to poll the policy file for changes")
-	fs.StringVar(&c.Kubeconfig, "kubeconfig", envOr("KUBECONFIG", ""), "path to kubeconfig (empty = in-cluster, then default)")
+	fs.StringVar(&c.Kubeconfig, "kubeconfig", "", "path to one kubeconfig (empty = KUBECONFIG file list, then in-cluster, then ~/.kube/config)")
 	durationVar(&c.Resync, "resync", "KD_RESYNC", 10*time.Minute, "informer resync period")
 	fs.StringVar(&skipKinds, "skip-kinds", envOr("KD_SKIP_KINDS", ""), "comma-separated extra resource names to skip from eager informer startup, on top of the built-in defaults ("+strings.Join(store.DefaultSkipKinds, ", ")+")")
 	fs.StringVar(&eagerKinds, "eager-kinds", envOr("KD_EAGER_KINDS", ""), "comma-separated resource names to force-include in eager startup, overriding both --skip-kinds and the built-in defaults")

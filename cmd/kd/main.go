@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/motoki317/kd/internal/api"
 	"github.com/motoki317/kd/internal/auth"
@@ -161,12 +162,12 @@ func run() error {
 }
 
 // newRegistry chooses between in-cluster mode (single hidden context) and kubeconfig mode
-// (UI-selectable contexts). In-cluster is preferred only when no explicit --kubeconfig was
-// given AND rest.InClusterConfig() succeeds — matching the prior single-client behavior. The
+// (UI-selectable contexts). In-cluster is preferred only when neither --kubeconfig nor
+// KUBECONFIG was given AND rest.InClusterConfig() succeeds — matching the prior single-client behavior. The
 // returned bool reports which branch was taken; callers use it to gate auto dev mode (off
 // in-cluster, candidate when local).
 func newRegistry(kubeconfigPath string, storeOpts store.Options) (*registry.Registry, bool, error) {
-	if kubeconfigPath == "" {
+	if kubeconfigPath == "" && os.Getenv(clientcmd.RecommendedConfigPathEnvVar) == "" {
 		if cfg, err := rest.InClusterConfig(); err == nil {
 			clients, err := registry.ClientsForConfig(cfg)
 			if err != nil {
