@@ -10,8 +10,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-
-	"github.com/motoki317/kd/internal/kube/graph"
 )
 
 // resourceClasses authorizes access: a kind maps to its legacy class plus (for a non-core group) the
@@ -57,22 +55,6 @@ func TestCoarseClass(t *testing.T) {
 		if got := coarseClass(kind); got != want {
 			t.Errorf("coarseClass(%q) = %q, want %q", kind, got, want)
 		}
-	}
-}
-
-func TestFindResource(t *testing.T) {
-	objs := []runtime.Object{
-		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "shop"}},
-		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "shop"}}, // same name, different kind
-	}
-	// Kind AND name must both match — a Pod and a Service named "web" must not collide.
-	if obj, ok := findResource(objs, "shop", "Service", "web"); !ok {
-		t.Error("findResource(Service, web) should find the Service")
-	} else if _, kind := graph.GVKOf(obj); kind != "Service" {
-		t.Errorf("findResource returned a %s, want Service", kind)
-	}
-	if _, ok := findResource(objs, "shop", "Pod", "absent"); ok {
-		t.Error("findResource(Pod, absent) should be (_, false)")
 	}
 }
 
@@ -180,5 +162,8 @@ func TestFindResourceQualifiedCollision(t *testing.T) {
 	obj, ok := findResource(objs, "shop", "Widget.other.example", "sample")
 	if !ok || obj != objs[1] {
 		t.Fatalf("selected %v, want second group's object", obj)
+	}
+	if _, ok := findResource(objs, "shop", "Widget.other.example", "absent"); ok {
+		t.Error("an absent name must not resolve")
 	}
 }

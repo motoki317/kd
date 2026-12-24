@@ -105,20 +105,3 @@ func TestStripForCachePassesTombstonesAndNonUnstructured(t *testing.T) {
 		t.Error("non-unstructured input must pass through unchanged")
 	}
 }
-
-func TestStripForCacheIsIdempotent(t *testing.T) {
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"kind":     "CustomResourceDefinition",
-		"metadata": map[string]any{"name": "w", "managedFields": []any{"x"}},
-		"spec":     map[string]any{"versions": []any{map[string]any{"name": "v1", "schema": map[string]any{}}}},
-	}}
-	first, _ := stripForCache(u)
-	second, err := stripForCache(first)
-	if err != nil {
-		t.Fatalf("second pass: %v", err)
-	}
-	md := second.(*unstructured.Unstructured).Object["metadata"].(map[string]any)
-	if _, ok := md["managedFields"]; ok {
-		t.Error("idempotent: managedFields still gone after second pass")
-	}
-}

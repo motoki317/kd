@@ -237,16 +237,12 @@ type namespaceEntry struct {
 }
 
 func (a *API) handleNamespaces(w http.ResponseWriter, r *http.Request) {
-	id, ok := a.requireIdentity(w, r)
-	if !ok {
-		return
-	}
 	store, ok := a.resolveStore(w, r, "list")
 	if !ok {
 		return
 	}
 	a.waitForNamespaceSync(r.Context(), store)
-	writeJSON(w, namespacesResponse{Namespaces: a.namespaceEntries(store, id)})
+	writeJSON(w, namespacesResponse{Namespaces: a.namespaceEntries(store)})
 }
 
 // A partial cache can make healthy namespaces look degraded. Bound both waits so a denied
@@ -264,7 +260,8 @@ func (a *API) waitForNamespaceSync(ctx context.Context, store Store) {
 // cluster pseudo-namespace pinned first (when the caller may open it), then every visible namespace
 // with its worst-resource health. Cheap enough to recompute per change, but see the SSE stream's
 // refresh throttle — it rolls up EVERY namespace, so it isn't recomputed on every store tick.
-func (a *API) namespaceEntries(store Store, id auth.Identity) []namespaceEntry {
+func (a *API) namespaceEntries(store *viewerStore) []namespaceEntry {
+	id := store.id
 	visible := a.enforcer.VisibleNamespaces(id.User, id.Groups, store.ListNamespaces())
 	out := make([]namespaceEntry, 0, len(visible)+1)
 	// The cluster pseudo-namespace is pinned first so the sidebar puts it above the real namespaces
