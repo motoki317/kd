@@ -2045,6 +2045,20 @@ describe('Topology', () => {
     expect(faded(container)).toBe(2)
   })
 
+  it('combines the search with the health filter, also in a fold', () => {
+    const pods: KNode[] = Array.from({ length: 8 }, (_, i) => ({ id: `p${i}`, kind: 'Pod', name: `web-${i}`, health: 'Healthy' }))
+    const mixed: KNode[] = [
+      { id: 'd', kind: 'Deployment', name: 'web', health: 'Degraded' },
+      { id: 'x', kind: 'Deployment', name: 'api', health: 'Degraded' },
+      ...pods,
+    ]
+    const owns: KEdge[] = [...pods.map((p): KEdge => ({ from: 'd', to: p.id, type: 'ownerReference' })), { from: 'x', to: 'd', type: 'ownerReference' }]
+    const { container } = render(() => <Topology nodes={mixed} edges={owns} search="web" healthFilter="Degraded" {...base} />)
+    expect([...container.querySelectorAll('.node:not(.faded) .node-name')].map((n) => n.textContent)).toEqual(['web'])
+    expect(container.querySelector('.topology-matches')?.textContent).toBe('1 match')
+    expect(container.querySelector('.collapse-pill-match')).toBeNull()
+  })
+
   it('shows the resource count, switching to "M of N" when filtered', () => {
     const noFilter = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
     expect(noFilter.container.querySelector('.topology-count')?.textContent).toBe('3 resources')
@@ -2195,28 +2209,6 @@ describe('Topology', () => {
       <Topology nodes={chainNodes} edges={chainEdges} search="" {...base} selectedId="3" />
     ))
     expect(faded(container)).toBe(2)
-  })
-
-  it('pod→node is never spotlit — not even with the Disruption relationship on (it lives in the Nodes view)', () => {
-    // No relationship category draws scheduledOn.
-    const ns: KNode[] = [
-      { id: '1', kind: 'Pod', name: 'web', health: 'Healthy' },
-      { id: '2', kind: 'Node', name: 'host-1', health: 'Healthy' },
-      { id: '3', kind: 'Pod', name: 'other', health: 'Healthy' },
-    ]
-    const es: KEdge[] = [{ from: '1', to: '2', type: 'scheduledOn' }]
-
-    const ownership = render(() => (
-      <Topology nodes={ns} edges={es} search="" {...base} relFilter={new Set<RelCategory>(['ownership'])} selectedId="1" />
-    )).container
-    expect(faded(ownership)).toBe(2)
-    cleanup()
-
-    // The id of the Disruption category is 'scheduling'.
-    const disruption = render(() => (
-      <Topology nodes={ns} edges={es} search="" {...base} relFilter={new Set<RelCategory>(['scheduling'])} selectedId="1" />
-    )).container
-    expect(faded(disruption)).toBe(2)
   })
 
   it('collapse pill: a bare selection shows no "N match" badge (empty search)', () => {

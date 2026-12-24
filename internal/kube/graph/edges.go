@@ -145,9 +145,6 @@ func buildEdges(nodes []Node, objs []runtime.Object, idx *index) ([]Edge, map[st
 }
 
 func (b *edgeBuilder) podEdges(id, ns string, p *corev1.Pod) {
-	if p.Spec.NodeName != "" {
-		b.link(id, EdgeScheduledOn, "Node", "", p.Spec.NodeName)
-	}
 	if sa := p.Spec.ServiceAccountName; sa != "" {
 		b.link(id, EdgeUsesServiceAccount, "ServiceAccount", ns, sa)
 	}
@@ -376,10 +373,8 @@ func (b *edgeBuilder) scrapeEdges(id, ns string, u *unstructured.Unstructured, n
 	if !scrapeSelectsNamespace(u, ns) {
 		return
 	}
-	raw, ok, _ := unstructured.NestedMap(u.Object, "spec", "selector")
-	if !ok {
-		return // no selector: link nothing, not every Service
-	}
+	// A VMServiceScrape can omit the selector, which then selects every Service, as an empty one does.
+	raw, _, _ := unstructured.NestedMap(u.Object, "spec", "selector")
 	var ls metav1.LabelSelector
 	if runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &ls) != nil {
 		return

@@ -126,3 +126,17 @@ it('pings the live dot on the first data after a reconnect', async () => {
   expect(container.querySelector('.conn')?.className).toContain('conn-ping')
   clock.mockRestore()
 })
+
+it('keeps the selection when the arrow keys move inside a toolbar', async () => {
+  const { container, getByRole } = await openLink('ns=shop&orphans=1')
+  streams.graph!.snapshot({ nodes: [pod('shop', 'api'), pod('shop', 'web')], edges: [] })
+  flush()
+  fireEvent.keyDown(getByRole('radio', { name: 'Relationship' }), { key: 'ArrowDown' })
+  flush()
+  expect(getByRole('radio', { name: 'Nodes' }).getAttribute('aria-checked')).toBe('true')
+  expect(selection()).toBeNull()
+
+  fireEvent.keyDown(container, { key: 'ArrowDown' })
+  flush()
+  expect(selection()).toBe('Pod/api')
+})

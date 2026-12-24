@@ -9,7 +9,7 @@ export interface RelCategoryDef {
   secondary?: boolean
 }
 
-// In display order. `scheduledOn` is missing on purpose, because the Nodes view shows Pods by node.
+// In display order. Pod→Node is missing on purpose, because the Nodes view shows Pods by node.
 // "Disruption" keeps the id `scheduling` for saved URLs and preferences.
 export const REL_CATEGORIES: RelCategoryDef[] = [
   { id: 'ownership', label: 'Ownership', hint: 'Parent→child workload tree (ownerReferences + CRD refs)', edges: ['ownerReference', 'refers'] },
