@@ -43,15 +43,10 @@ type Usage struct {
 type UIDResolver func(namespace, name string) (uid string, ok bool)
 
 // BuildUsage collects live Pod and Node usage from metrics-server and keys it by object UID via
-// the supplied resolvers. It returns (nil, nil) when mc is nil (metrics-server absent) so the
-// SSE handler can treat "no metrics" as a graceful no-op rather than an error.
+// the supplied resolvers.
 //
 // Capacity spans every namespace. Metrics without a matching graph node are skipped.
 func BuildUsage(ctx context.Context, mc metricsversioned.Interface, resolvePod, resolveNode UIDResolver) (*Usage, error) {
-	if mc == nil {
-		return nil, nil
-	}
-
 	podList, err := mc.MetricsV1beta1().PodMetricses(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err

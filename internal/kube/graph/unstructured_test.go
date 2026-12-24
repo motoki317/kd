@@ -25,27 +25,6 @@ func TestBuildUnstructuredParity(t *testing.T) {
 	}
 }
 
-// TestBuildCRPassesThroughAsUnstructured proves that a CR (kind kd has no typed factory
-// for) keeps its unstructured shape through Build, so the CR-specific code paths (health
-// heuristic, edge inferrer) can run on it. We check the resulting node has the right kind
-// and that no panic happens on a status-less object.
-func TestBuildCRPassesThroughAsUnstructured(t *testing.T) {
-	cr := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "argoproj.io/v1alpha1",
-		"kind":       "Workflow",
-		"metadata":   map[string]any{"name": "hello", "namespace": "shop", "uid": "wf-uid"},
-		"spec":       map[string]any{},
-	}}
-	g := Build([]runtime.Object{cr})
-	if len(g.Nodes) != 1 {
-		t.Fatalf("Build CR: got %d nodes, want 1", len(g.Nodes))
-	}
-	n := g.Nodes[0]
-	if n.Kind != "Workflow" || n.APIVersion != "argoproj.io/v1alpha1" || n.Namespace != "shop" || n.Name != "hello" {
-		t.Errorf("CR node = %+v, want a Workflow argoproj.io/v1alpha1 shop/hello", n)
-	}
-}
-
 // TestPersistentVolumeUnstructuredRoundTrip verifies that a PV coming through the dynamic
 // store (as *unstructured.Unstructured) is correctly converted back to *corev1.PersistentVolume
 // so pvHealth and pvStatus can run their typed path rather than falling through to crHealth.

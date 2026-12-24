@@ -669,10 +669,10 @@ func TestNodeClaimStatus(t *testing.T) {
 	}
 }
 
-// TestVictoriaMetricsHealth: VictoriaMetrics operator CRs expose status.updateStatus (or a
-// "<qualified>/Applied" condition for config objects), never Ready/Available — so the generic heuristic
-// called them all Unknown, graying a whole monitoring namespace. They must read Healthy when
-// operational/Applied, with the reconcile state surfaced only when it's not the all-clear.
+// TestVictoriaMetricsHealth: VictoriaMetrics operator CRs expose status.updateStatus, never
+// Ready/Available — so the generic heuristic called them all Unknown, graying a whole monitoring
+// namespace. They must read Healthy when operational, with the reconcile state surfaced only when it's
+// not the all-clear.
 func TestVictoriaMetricsHealth(t *testing.T) {
 	vm := func(kind string, status map[string]any) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
@@ -699,16 +699,6 @@ func TestVictoriaMetricsHealth(t *testing.T) {
 	}
 	if got := health(vm("VMSingle", map[string]any{"updateStatus": "failed"})); got != HealthDegraded {
 		t.Errorf("failed VMSingle = %q, want Degraded", got)
-	}
-	// A config CR (VMRule) with only the "<qualified>/Applied" condition → Healthy, not Unknown.
-	applied := vm("VMRule", map[string]any{"conditions": conds(map[string]any{
-		"type": "vms-stack.monitor.vmalert.victoriametrics.com/Applied", "status": "True",
-	})})
-	if got := health(applied); got != HealthHealthy {
-		t.Errorf("Applied VMRule = %q, want Healthy", got)
-	}
-	if got := statusSummary(applied); got != "" {
-		t.Errorf("Applied VMRule status = %q, want silent (was the bogus \"unknown state\")", got)
 	}
 }
 

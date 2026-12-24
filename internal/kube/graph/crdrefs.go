@@ -29,10 +29,9 @@ type crdRefRule struct {
 	// for v1 — operators with array-of-refs (Workflow templateRef inside steps) need a
 	// dedicated rule per shape, or fall back to the convention scanner.
 	jsonPath []string
-	toKind   string
-	// namespaced reports whether the referenced kind is namespaced; cross-namespace refs
-	// in v1 only resolve when the target lives in the same namespace as the referrer.
-	namespaced bool
+	// toKind must be a namespaced kind: the target resolves only in the referrer's namespace, and a
+	// namespace snapshot never includes a ClusterIssuer or ClusterSecretStore for a reference.
+	toKind string
 	// skipIfOwned drops this edge when the CR is controller-owned, because its owner already roots
 	// it in the tree and the owner carries the same reference. A CronWorkflow-created Workflow both
 	// is owned by the cron AND copies its workflowTemplateRef; without this it gets two parents
@@ -49,41 +48,34 @@ var crdRefRules = []crdRefRule{
 	// roots it under the cron instead — the cron carries the same template link (rule below).
 	{fromGroup: "argoproj.io", fromKind: "Workflow",
 		jsonPath: []string{"workflowTemplateRef", "name"},
-		toKind:   "WorkflowTemplate.argoproj.io", namespaced: true, skipIfOwned: true},
+		toKind:   "WorkflowTemplate.argoproj.io", skipIfOwned: true},
 	// A CronWorkflow references the template it instantiates (nested under spec.workflowSpec), so
 	// the template still anchors the tree (template → cronworkflow → workflows) even though each
 	// owned Workflow's own template edge is suppressed.
 	{fromGroup: "argoproj.io", fromKind: "CronWorkflow",
 		jsonPath: []string{"workflowSpec", "workflowTemplateRef", "name"},
-		toKind:   "WorkflowTemplate.argoproj.io", namespaced: true},
-	// cert-manager: a Certificate references its issuer through spec.issuerRef (kind is
-	// either Issuer or ClusterIssuer; we encode both as separate rules).
+		toKind:   "WorkflowTemplate.argoproj.io"},
+	// cert-manager: a Certificate references its issuer through spec.issuerRef.
 	{fromGroup: "cert-manager.io", fromKind: "Certificate",
 		jsonPath: []string{"issuerRef", "name"},
-		toKind:   "Issuer.cert-manager.io", namespaced: true},
-	{fromGroup: "cert-manager.io", fromKind: "Certificate",
-		jsonPath: []string{"issuerRef", "name"},
-		toKind:   "ClusterIssuer.cert-manager.io", namespaced: false},
+		toKind:   "Issuer.cert-manager.io"},
 	// cert-manager: a Certificate writes its rendered TLS material into a Secret it names.
 	{fromGroup: "cert-manager.io", fromKind: "Certificate",
 		jsonPath: []string{"secretName"},
-		toKind:   "Secret", namespaced: true},
-	// external-secrets.io: an ExternalSecret references a SecretStore (or ClusterSecretStore)
-	// for the backend, and writes into a target Secret.
+		toKind:   "Secret"},
+	// external-secrets.io: an ExternalSecret references a SecretStore for the backend, and
+	// writes into a target Secret.
 	{fromGroup: "external-secrets.io", fromKind: "ExternalSecret",
 		jsonPath: []string{"secretStoreRef", "name"},
-		toKind:   "SecretStore.external-secrets.io", namespaced: true},
-	{fromGroup: "external-secrets.io", fromKind: "ExternalSecret",
-		jsonPath: []string{"secretStoreRef", "name"},
-		toKind:   "ClusterSecretStore.external-secrets.io", namespaced: false},
+		toKind:   "SecretStore.external-secrets.io"},
 	{fromGroup: "external-secrets.io", fromKind: "ExternalSecret",
 		jsonPath: []string{"target", "name"},
-		toKind:   "Secret", namespaced: true},
+		toKind:   "Secret"},
 	// ArgoCD: an Application points at a destination namespace + project, and references a
 	// project (an AppProject CR in the same namespace, usually "argocd").
 	{fromGroup: "argoproj.io", fromKind: "Application",
 		jsonPath: []string{"project"},
-		toKind:   "AppProject.argoproj.io", namespaced: true},
+		toKind:   "AppProject.argoproj.io"},
 }
 
 // hasControllerOwner reports whether the object has a controller ownerReference — i.e. something
@@ -116,11 +108,7 @@ func (b *edgeBuilder) curatedRefEdges(fromID string, u *unstructured.Unstructure
 		if !found || name == "" {
 			continue
 		}
-		toNS := ""
-		if rule.namespaced {
-			toNS = u.GetNamespace()
-		}
-		b.link(fromID, EdgeRefers, rule.toKind, toNS, name)
+		b.link(fromID, EdgeRefers, rule.toKind, u.GetNamespace(), name)
 	}
 }
 

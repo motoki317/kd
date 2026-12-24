@@ -19,7 +19,7 @@ func TestCuratedRefEdges_CertManager(t *testing.T) {
 		"metadata":   map[string]any{"name": "tls", "namespace": "shop", "uid": "cert-uid"},
 		"spec": map[string]any{
 			"secretName": "tls-cert",
-			"issuerRef":  map[string]any{"name": "letsencrypt", "kind": "Issuer"},
+			"issuerRef":  map[string]any{"name": "letsencrypt"}, // kind-less, so only the curated rule links it
 		},
 	}}
 	issuer := &unstructured.Unstructured{Object: map[string]any{
@@ -34,10 +34,6 @@ func TestCuratedRefEdges_CertManager(t *testing.T) {
 	}}
 
 	g := Build([]runtime.Object{cert, issuer, secret})
-	want := []struct{ to string }{
-		{"letsencrypt"},
-		{"tls-cert"},
-	}
 	var got []string
 	for _, e := range g.Edges {
 		if e.Type != EdgeRefers {
@@ -54,7 +50,6 @@ func TestCuratedRefEdges_CertManager(t *testing.T) {
 	if want := []string{"letsencrypt", "tls-cert"}; !slices.Equal(got, want) {
 		t.Errorf("Certificate refers edges resolved to %v, want %v", got, want)
 	}
-	_ = want // keep both want-shapes for readability; the slice compare is the assertion
 }
 
 // TestConventionRefEdges_GenericRef proves the convention scanner finds a {name, kind}

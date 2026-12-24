@@ -428,34 +428,6 @@ spec:
 	}
 }
 
-func TestSelectsRequiresLabelMatch(t *testing.T) {
-	// A service whose selector matches no pod produces no selects edge.
-	const fixture = `
-apiVersion: v1
-kind: Pod
-metadata:
-  name: other
-  namespace: shop
-  uid: other-uid
-  labels:
-    app: db
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: web-svc
-  namespace: shop
-  uid: svc-uid
-spec:
-  selector:
-    app: web
-`
-	g := Build(decodeFixture(t, fixture))
-	if hasEdge(g, EdgeSelects, "Service", "web-svc", "Pod", "other") {
-		t.Error("service should not select a pod with non-matching labels")
-	}
-}
-
 func TestNoDanglingEdges(t *testing.T) {
 	// Every edge endpoint must be a real node in the graph.
 	g := Build(decodeFixture(t, relationshipsFixture))

@@ -68,8 +68,8 @@ func TestFindResource(t *testing.T) {
 	// Kind AND name must both match — a Pod and a Service named "web" must not collide.
 	if obj, ok := findResource(objs, "shop", "Service", "web"); !ok {
 		t.Error("findResource(Service, web) should find the Service")
-	} else if graph.KindOf(obj) != "Service" {
-		t.Errorf("findResource returned a %s, want Service", graph.KindOf(obj))
+	} else if _, kind := graph.GVKOf(obj); kind != "Service" {
+		t.Errorf("findResource returned a %s, want Service", kind)
 	}
 	if _, ok := findResource(objs, "shop", "Pod", "absent"); ok {
 		t.Error("findResource(Pod, absent) should be (_, false)")

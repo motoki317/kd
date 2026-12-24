@@ -88,8 +88,8 @@ func statusSummary(obj runtime.Object) string {
 		// Custom resources: a kind-specific status string (Workflow phase, Elasticsearch color,
 		// Gateway attach state) when kd has a rule, else "unknown state" for an uninterpretable
 		// CR and silence for a healthy-by-existence one. See crStatusSummary in health_cr.go.
-		if IsUnstructuredCR(obj) {
-			return crStatusSummary(obj.(*unstructured.Unstructured))
+		if u, ok := obj.(*unstructured.Unstructured); ok {
+			return crStatusSummary(u)
 		}
 		return ""
 	}

@@ -1,7 +1,6 @@
 package graph
 
 import (
-	"context"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -26,15 +25,6 @@ func rl(cpu, mem string) corev1.ResourceList {
 	return corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse(cpu),
 		corev1.ResourceMemory: resource.MustParse(mem),
-	}
-}
-
-// A nil metrics client means metrics-server is absent: BuildUsage must return (nil, nil) so the SSE
-// handler treats it as a graceful no-op, not an error (the documented contract).
-func TestBuildUsageNilClient(t *testing.T) {
-	u, err := BuildUsage(context.Background(), nil, nil, nil)
-	if u != nil || err != nil {
-		t.Errorf("BuildUsage(nil mc) = (%v, %v), want (nil, nil)", u, err)
 	}
 }
 

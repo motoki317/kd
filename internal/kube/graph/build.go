@@ -223,13 +223,6 @@ func isAutoInjectedNoise(obj runtime.Object) bool {
 	return ok && cm.Name == "kube-root-ca.crt"
 }
 
-// KindOf returns an object's Kubernetes kind, recovered from TypeMeta or the Go type. It lets
-// other packages classify cache objects (whose TypeMeta is empty) without duplicating the map.
-func KindOf(obj runtime.Object) string {
-	kind, _, _, _ := describe(obj)
-	return kind
-}
-
 // GVKOf returns an object's apiVersion and kind, recovered from the Go type when it came from an
 // informer lister (whose TypeMeta is empty). Lets a caller stamp the GVK back onto a manifest so the
 // served YAML/JSON carries apiVersion/kind and applies cleanly.
