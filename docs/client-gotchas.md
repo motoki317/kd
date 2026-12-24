@@ -5,9 +5,12 @@ These are browser and framework behaviors that break a change without a type err
 ## Solid
 
 - `createMemo` runs immediately when you create it. If it reads a `const` declared later, it throws. Declare the dependency first, or read the prop directly.
-- Signal setters commit synchronously. Apply each repeated key press immediately, because easing from a signal that lags merges fast presses.
-- `on(dep, fn, { defer: true })` skips the first run.
-- After an update, read a DOM class or size in `queueMicrotask`, not in the same effect.
+- A signal write becomes visible to reads and the DOM only after the next microtask. To step from the latest value, use `setN((n) => n + 1)`. To read the result of your own write, use `onFlush`. In tests, call `flush()`.
+- `createEffect(compute, apply)` tracks only `compute`. Return the cleanup from `apply`, and wrap a deliberate read there in `untrack`, or the dev build warns.
+- To follow or reset from another value, derive it with `createMemo` or `createSignal((prev) => …)`. An effect that writes the signal shows the old value for one flush.
+- An uncaught error, such as a `lazy()` chunk that fails to load, stops all later updates, so `ErrorPage` replaces the page. Put `<Errored>` around a part that can fail alone. An error in an event handler, a stream listener, or a timer is only logged.
+- A read of a pending async memo delays the writes that made it pending. If the screen must change immediately, as in a context switch, load in an effect and write plain signals.
+- `true` renders as an empty attribute. Write ARIA booleans as `` `${value}` ``.
 - `ref={name}` assigns the element to the variable. For a component prop with another meaning, use a different name.
 
 ## SVG and CSS

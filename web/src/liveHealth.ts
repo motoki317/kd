@@ -35,7 +35,7 @@ export function createLiveHealth(deps: {
   }
 
   // A single glitch-free memo folding the three sources (poll list + live cache + poll generation),
-  // so a downstream reconcile effect re-runs exactly when the merged value changes — the property the
+  // so the sidebar projection re-runs exactly when the merged value changes — the property the
   // sidebar relies on to avoid the cluster-switch stale-latch. The current context is read here so the
   // merge can drop entries belonging to a previous one.
   const mergedNamespaces = createMemo(() => mergeNamespaceHealth(namespaceList(), liveByNs, pollGen(), ctx()))

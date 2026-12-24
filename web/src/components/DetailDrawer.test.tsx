@@ -73,9 +73,9 @@ describe('DetailDrawer', () => {
     expect(live.container.querySelector('.drawer-deleted')).toBeNull()
   })
 
-  it('renders immediately while the events stream has not delivered yet (no Suspense on the events feed)', async () => {
+  it('renders immediately while the events stream has not delivered yet (no suspending read of the events feed)', async () => {
     // The events feed is an SSE signal, not a suspending resource, so a not-yet-delivered stream can't
-    // hold App's OUTER <Suspense> (the cause of the old "drawer re-opens every few seconds" flicker,
+    // hold App's OUTER <Loading> (the cause of the old "drawer re-opens every few seconds" flicker,
     // when a suspending events() read above the panel re-suspended the boundary on every 8s poll). The
     // drawer shows immediately with the events panel on its own "loading…" state; never emit here.
     const { container } = render(() => (
@@ -93,7 +93,7 @@ describe('DetailDrawer', () => {
   it('does not refetch when the node object identity churns but the resource is unchanged (flap fix)', async () => {
     // A background poll (the cluster-wide capacity feed) rebuilds the graph nodes every few seconds,
     // handing the drawer a NEW object for the SAME logical resource. The resource key must stay
-    // reference-stable across those churns, or createResource refetches → the outer Suspense
+    // reference-stable across those churns, or the manifest refetches → the outer boundary
     // re-suspends → the drawer DOM re-inserts and replays its slide-in ("the sidebar re-opens every
     // few seconds"). A genuine navigation (different kind/name) must still refetch.
     const manifestFetches: string[] = []

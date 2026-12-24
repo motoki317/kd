@@ -10,10 +10,9 @@ import { faviconDataUrl, worstHealth } from './favicon'
 
 export function createSidebarHealth(deps: {
   // The poll merged with the per-namespace live-summary cache (liveHealth.ts) — a single glitch-free
-  // memo, so the reconcile effect below depends on ONE input. Earlier this factory did the merge from
+  // memo, so the projection below depends on ONE input. Earlier this factory did the merge from
   // four raw sources and an effect reading them directly intermittently latched a stale list across a
-  // cluster switch (it ran on a connState change a beat before the resource value committed, then never
-  // re-fired). Folding the merge into the upstream memo is what keeps the effect glitch-free.
+  // cluster switch. Folding the merge into the upstream memo is what keeps it glitch-free.
   mergedNamespaces: Accessor<NamespaceInfo[]>
 }) {
   const { mergedNamespaces } = deps

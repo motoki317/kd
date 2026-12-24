@@ -309,7 +309,6 @@ describe('Sidebar', () => {
     expect(active()?.classList.contains('ns-flash')).toBe(false)
     setFlash(1)
     flush()
-    await Promise.resolve() // flush the queueMicrotask the flash effect schedules
     expect(active()?.classList.contains('ns-flash')).toBe(true)
   })
 })
