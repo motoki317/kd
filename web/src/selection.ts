@@ -17,8 +17,10 @@ export function createSelectionDetails(deps: {
   graph: GraphState
   capacity: Accessor<Capacity | null>
   nodes: Accessor<KNode[]>
+  // Whether the graph currently reflects the cluster.
+  live: Accessor<boolean>
 }) {
-  const { selectedId, graph, capacity, nodes } = deps
+  const { selectedId, graph, capacity, nodes, live } = deps
   // The Nodes view can select a pod that lives only in the cluster-wide capacity feed (another
   // namespace's pod, or any pod while in cluster scope — the namespace graph holds neither). Fall
   // back to the capacity feed so the drawer still opens with the pod's details (its YAML/logs are
@@ -72,7 +74,8 @@ export function createSelectionDetails(deps: {
     const id = selectedId()
     return id && lastResolved && lastResolved.id === id ? lastResolved : null
   })
-  const selectionDeleted = createMemo(() => !!drawerNode() && !selectedNode())
+  // While a namespace switch loads, the graph is empty: a missing node proves nothing until it is live.
+  const selectionDeleted = createMemo(() => live() && !!drawerNode() && !selectedNode())
 
   return {
     capById,

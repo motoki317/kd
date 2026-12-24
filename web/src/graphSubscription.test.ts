@@ -5,6 +5,7 @@ import type { GraphStreamHandlers } from './api'
 import type { ConnState } from './clusterSession'
 import { emptyState } from './graphState'
 import { createGraphSubscription } from './graphSubscription'
+import { createSelectionDetails } from './selection'
 import type { Capacity, Health, KGraph } from './types'
 
 const graphStream = vi.hoisted(() => ({ handlers: null as GraphStreamHandlers | null }))
@@ -24,17 +25,24 @@ afterEach(() => {
 function mountSubscription() {
   return createRoot((dispose) => {
     const [ctx] = createSignal<string | null>('ctx')
-    const [namespace] = createSignal<string | null>('shop')
+    const [namespace, setNamespace] = createSignal<string | null>('shop')
     const [selectedId, setSelectedId] = createSignal<string | null>(null)
-    const [, setSearch] = createSignal('')
+    const [search, setSearch] = createSignal('')
     const [, setHealthFilter] = createSignal<Health | null>(null)
     const [, setKindFilter] = createSignal(new Set<string>())
-    const [, setSelectionHistory] = createSignal<string[]>([])
+    const [selectionHistory, setSelectionHistory] = createSignal<string[]>([])
     const [graph, setGraph] = createStore(emptyState())
     const [capacity, setCapacity] = createSignal<Capacity | null>(null)
     const [connState, setConnState] = createSignal<ConnState>('connecting')
 
-    createGraphSubscription({
+    const { selectionDeleted } = createSelectionDetails({
+      selectedId,
+      graph,
+      capacity,
+      nodes: () => Object.values(graph.nodes),
+      live: () => connState() === 'live',
+    })
+    const { setReconnectTick } = createGraphSubscription({
       ctx,
       namespace,
       selectedId,
@@ -55,7 +63,18 @@ function mountSubscription() {
       clearPendingSel: () => {},
     })
 
-    return { dispose, selectedId, setSelectedId }
+    return {
+      dispose,
+      setNamespace,
+      selectedId,
+      setSelectedId,
+      search,
+      setSearch,
+      selectionHistory,
+      setSelectionHistory,
+      selectionDeleted,
+      reconnect: () => setReconnectTick((n) => n + 1),
+    }
   })
 }
 
@@ -100,6 +119,56 @@ describe('createGraphSubscription', () => {
       mounted.setSelectedId(capacityNode.id)
       handlers!.snapshot(snapshot)
       expect(mounted.selectedId()).toBe(capacityNode.id)
+    } finally {
+      mounted.dispose()
+    }
+  })
+
+  const shop: KGraph = {
+    nodes: [{ id: 'pod-uid', kind: 'Pod', name: 'web-a', namespace: 'shop', health: 'Healthy' }],
+    edges: [],
+  }
+
+  it('keeps the selection, search and history through a manual reconnect', async () => {
+    const mounted = mountSubscription()
+
+    try {
+      await Promise.resolve()
+      graphStream.handlers!.snapshot(shop)
+      mounted.setSelectedId('pod-uid')
+      mounted.setSearch('web')
+      mounted.setSelectionHistory(['earlier-uid'])
+      graphStream.handlers!.error!()
+
+      mounted.reconnect()
+      expect(mounted.selectedId()).toBe('pod-uid')
+      expect(mounted.search()).toBe('web')
+      expect(mounted.selectionHistory()).toEqual(['earlier-uid'])
+      expect(mounted.selectionDeleted()).toBe(false)
+    } finally {
+      mounted.dispose()
+    }
+  })
+
+  it('reports a deletion only from a live graph, not while a namespace switch loads', async () => {
+    const mounted = mountSubscription()
+
+    try {
+      await Promise.resolve()
+      graphStream.handlers!.snapshot(shop)
+      mounted.setSelectedId('pod-uid')
+      expect(mounted.selectionDeleted()).toBe(false)
+
+      mounted.setSearch('web')
+      mounted.setNamespace('team-a')
+      expect(mounted.search()).toBe('')
+      expect(mounted.selectionDeleted()).toBe(false)
+
+      mounted.setNamespace('shop')
+      graphStream.handlers!.snapshot(shop)
+      mounted.setSelectedId('pod-uid')
+      graphStream.handlers!.patch({ removeNodeIds: ['pod-uid'] })
+      expect(mounted.selectionDeleted()).toBe(true)
     } finally {
       mounted.dispose()
     }
