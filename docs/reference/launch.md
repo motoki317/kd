@@ -24,7 +24,7 @@ With a development identity, kd listens on `127.0.0.1:9123` by default. To allow
 
 ## `--kubeconfig`
 
-`KUBECONFIG`, default unset. Select a kubeconfig file. With neither setting, kd tries in-cluster credentials, then the default kubeconfig. Restart kd after changing the file.
+Default unset. Select one kubeconfig file. Without it, kd merges the files listed in `KUBECONFIG`, as kubectl does. With neither setting, kd tries in-cluster credentials, then the default kubeconfig. Restart kd after changing a file.
 
 ## `--user-header`
 
