@@ -334,10 +334,12 @@ export default function App() {
               title={
                 connState() === 'live'
                   ? 'Live — the view updates as the cluster changes'
-                  : 'Connecting to the cluster'
+                  : connState() === 'stale'
+                    ? 'kd cannot reach the cluster API. The view shows the last known state and updates when the API answers.'
+                    : 'Connecting to the cluster'
               }
             >
-              {connState() === 'live' ? 'live' : 'connecting…'}
+              {connState() === 'live' ? 'live' : connState() === 'stale' ? 'cluster unreachable' : 'connecting…'}
             </span>
           }
         >

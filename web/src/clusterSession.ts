@@ -4,7 +4,7 @@ import { createLiveHealth } from './liveHealth'
 import { setServerShortNames } from './names'
 import { decideNamespacePick, namespaceLabel, nextTroubled } from './ns'
 
-export type ConnState = 'connecting' | 'live' | 'offline'
+export type ConnState = 'connecting' | 'live' | 'stale' | 'offline'
 
 // Results land in plain signals, not an async memo: a pending memo would hold the whole context
 // switch on screen until the fetch answers. Returns the effect cleanup that drops a superseded
@@ -105,7 +105,7 @@ export function createClusterSession(deps: {
   })
   // "connecting" is separate from "offline" so that a normal first load does not flash an alarm.
   const [connState, setConnState] = createSignal<ConnState>('connecting')
-  const connected = () => connState() === 'live'
+  const connected = () => connState() === 'live' || connState() === 'stale'
   // Without a namespace the graph stream never opens, so nothing else would leave 'connecting'.
   // Once the graph stream is live it owns connState, and a short drop of this stream must not show
   // "offline".

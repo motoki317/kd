@@ -31,6 +31,7 @@ type Store interface {
 	SnapshotNamespace(namespace string) []runtime.Object
 	SnapshotNodesAndPods() []runtime.Object
 	Subscribe() (<-chan struct{}, func())
+	APIDown() bool
 	Client() kubernetes.Interface
 	// MetricsClient may return nil.
 	MetricsClient() metricsversioned.Interface

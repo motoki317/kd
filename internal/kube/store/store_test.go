@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -16,8 +18,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 
@@ -306,6 +310,33 @@ func TestStoreSnapshotRideAlongClusterScopedRBACStaysOut(t *testing.T) {
 	}
 	if hasObject(objs, "ClusterRole", "unused") {
 		t.Error("an unreferenced ClusterRole must not ride along")
+	}
+}
+
+func TestAPIDownFollowsTheAPIServer(t *testing.T) {
+	var status atomic.Int32
+	status.Store(http.StatusOK)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(int(status.Load()))
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	c := New(kubernetes.NewForConfigOrDie(&rest.Config{Host: srv.URL}), dynamicfake.NewSimpleDynamicClient(scheme.Scheme), nil, Options{Discoverer: discovery.Static(nil)})
+	go c.probeAPI(50 * time.Millisecond)
+	defer c.stop()
+
+	for _, step := range []struct {
+		status int
+		down   bool
+	}{{http.StatusInternalServerError, true}, {http.StatusOK, false}, {http.StatusUnauthorized, true}, {http.StatusForbidden, false}} {
+		status.Store(int32(step.status))
+		deadline := time.Now().Add(5 * time.Second)
+		for c.APIDown() != step.down {
+			if time.Now().After(deadline) {
+				t.Fatalf("status %d: APIDown = %v, want %v", step.status, !step.down, step.down)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 }
 

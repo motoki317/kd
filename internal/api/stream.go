@@ -128,6 +128,10 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 	if !stream.send("summary", prevSummary) {
 		return
 	}
+	ping := func() bool { return stream.send("ping", graphPing{APIDown: store.APIDown()}) }
+	if !ping() {
+		return
+	}
 
 	// A metrics LIST covers the whole cluster and can hang, so it runs beside the loop. Each result
 	// triggers a capacity payload, and patches in between reuse the last one.
@@ -196,11 +200,15 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-heartbeat.C:
-			if !stream.send("ping", struct{}{}) {
+			if !ping() {
 				return
 			}
 		}
 	}
+}
+
+type graphPing struct {
+	APIDown bool `json:"apiDown"`
 }
 
 func authorizedLogSourcePods(objs []runtime.Object, canRead func(string) bool) []runtime.Object {
