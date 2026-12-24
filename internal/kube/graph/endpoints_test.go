@@ -82,7 +82,7 @@ kind: Pod
 metadata:
   name: web-evicted
   namespace: shop
-  uid: p5
+  uid: p7
   labels:
     app: web
 status:

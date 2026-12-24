@@ -405,3 +405,20 @@ func TestRefsToAnotherScopeOrGroupDoNotLinkByName(t *testing.T) {
 		}
 	}
 }
+
+func TestHPALinksToItsScaleTarget(t *testing.T) {
+	object := func(apiVersion, kind string, spec map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": apiVersion, "kind": kind, "spec": spec,
+			"metadata": map[string]any{"name": "api", "namespace": "shop", "uid": kind},
+		}}
+	}
+	g := Build([]runtime.Object{
+		object("apps/v1", "Deployment", map[string]any{}),
+		object("autoscaling/v2", "HorizontalPodAutoscaler", map[string]any{
+			"scaleTargetRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "api"}}),
+	})
+	if !hasEdge(g, EdgeRefers, "HorizontalPodAutoscaler", "api", "Deployment", "api") {
+		t.Errorf("edges = %+v, want HPA -> Deployment", g.Edges)
+	}
+}

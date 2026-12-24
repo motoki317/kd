@@ -112,7 +112,7 @@ func TestNetworkPolicySummary(t *testing.T) {
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
 		Egress:      []networkingv1.NetworkPolicyEgressRule{{}}, // present but not in policyTypes
 	}}
-	if got := networkPolicySummary(ingressOnly); slices.Contains(got, "Egress: 1 rule") {
+	if got, want := networkPolicySummary(ingressOnly), []string{"targets: all pods", "Ingress: deny all"}; !slices.Equal(got, want) {
 		t.Errorf("networkPolicySummary should omit an ungoverned Egress direction, got %v", got)
 	}
 	if got := networkPolicySummary(&corev1.Pod{}); got != nil {
