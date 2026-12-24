@@ -300,18 +300,18 @@ func nodeTotalCapacity(obj runtime.Object) *Resources {
 }
 
 func podRequests(obj runtime.Object) *Resources {
-	return podResources(obj, func(c corev1.Container) corev1.ResourceList { return c.Resources.Requests })
+	return podResources(obj, func(r corev1.ResourceRequirements) corev1.ResourceList { return r.Requests })
 }
 
 func podLimits(obj runtime.Object) *Resources {
-	return podResources(obj, func(c corev1.Container) corev1.ResourceList { return c.Resources.Limits })
+	return podResources(obj, func(r corev1.ResourceRequirements) corev1.ResourceList { return r.Limits })
 }
 
 func isSidecar(c corev1.Container) bool {
 	return c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways
 }
 
-func podResources(obj runtime.Object, which func(corev1.Container) corev1.ResourceList) *Resources {
+func podResources(obj runtime.Object, which func(corev1.ResourceRequirements) corev1.ResourceList) *Resources {
 	p, ok := obj.(*corev1.Pod)
 	if !ok {
 		return nil
@@ -326,15 +326,25 @@ func podResources(obj runtime.Object, which func(corev1.Container) corev1.Resour
 		}
 	}
 	cpuMilli, memBytes := sumContainerResource(containers, which)
+	// Kubernetes uses a bound set on the whole pod instead of the sum over its containers.
+	if p.Spec.Resources != nil {
+		list := which(*p.Spec.Resources)
+		if q, ok := list[corev1.ResourceCPU]; ok {
+			cpuMilli = new(q.MilliValue())
+		}
+		if q, ok := list[corev1.ResourceMemory]; ok {
+			memBytes = new(q.Value())
+		}
+	}
 	if cpuMilli == nil && memBytes == nil {
 		return nil
 	}
 	return &Resources{CPUMilli: cpuMilli, MemBytes: memBytes}
 }
 
-func sumContainerResource(containers []corev1.Container, which func(corev1.Container) corev1.ResourceList) (cpuMilli, memBytes *int64) {
+func sumContainerResource(containers []corev1.Container, which func(corev1.ResourceRequirements) corev1.ResourceList) (cpuMilli, memBytes *int64) {
 	for _, c := range containers {
-		list := which(c)
+		list := which(c.Resources)
 		if q, ok := list[corev1.ResourceCPU]; ok {
 			v := q.MilliValue()
 			cpuMilli = addInt64(cpuMilli, v)
