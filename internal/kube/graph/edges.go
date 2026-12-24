@@ -230,7 +230,7 @@ func (b *edgeBuilder) serviceEdges(id, ns string, svc *corev1.Service, nodes []N
 	}
 	// Endpoint readiness reuses this selector match (a Healthy pod is a Ready backend). A 0/0 result
 	// for a selector-based service is the meaningful "nothing is serving this" signal, so record it
-	// even when no pod matches.
+	// even when no unfinished pod matches.
 	// A NAMED targetPort only routes to pods whose containers declare that port name; a numeric (or
 	// defaulted) targetPort always routes. Without this check a typo'd port name read "1/1 ready"
 	// while Kubernetes created zero endpoints — the worst kind of wrong.
@@ -248,9 +248,13 @@ func (b *edgeBuilder) serviceEdges(id, ns string, svc *corev1.Service, nodes []N
 	for _, n := range nodes {
 		if QualifiedKind(n.APIVersion, n.Kind) == "Pod" && n.Namespace == ns && labelsMatch(svc.Spec.Selector, n.Labels) {
 			b.add(Edge{From: id, To: n.ID, Type: EdgeSelects})
+			pod := b.pods[ns+"/"+n.Name]
+			if pod != nil && (pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed) {
+				continue // Kubernetes never makes a finished pod an endpoint
+			}
 			ep.Total++
 			contributes := hasNumeric || len(namedPorts) == 0
-			if pod := b.pods[ns+"/"+n.Name]; pod != nil {
+			if pod != nil {
 				for _, c := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
 					for _, cp := range c.Ports {
 						if cp.Name != "" && slices.Contains(namedPorts, cp.Name) {

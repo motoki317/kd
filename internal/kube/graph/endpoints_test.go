@@ -78,6 +78,39 @@ status:
       status: "False"
 ---
 apiVersion: v1
+kind: Pod
+metadata:
+  name: web-evicted
+  namespace: shop
+  uid: p5
+  labels:
+    app: web
+status:
+  phase: Failed
+  reason: Evicted
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: finished
+  namespace: shop
+  uid: p6
+  labels:
+    app: finished
+status:
+  phase: Succeeded
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: finished-svc
+  namespace: shop
+  uid: svc6
+spec:
+  selector:
+    app: finished
+---
+apiVersion: v1
 kind: Service
 metadata:
   name: web-svc
@@ -152,6 +185,13 @@ spec:
 	}
 	if orphan.Health != HealthDegraded || orphan.Status != "no endpoints" {
 		t.Errorf("orphan-svc = %q/%q, want Degraded/\"no endpoints\"", orphan.Health, orphan.Status)
+	}
+
+	// A finished pod never becomes an endpoint: the evicted pod is absent from web-svc's 1/2 above, and
+	// a Service that selects only a Succeeded pod has nothing serving it.
+	finished := nodeByName(g, "Service", "finished-svc")
+	if finished.Health != HealthDegraded || finished.Status != "no endpoints" {
+		t.Errorf("finished-svc = %q/%q, want Degraded/\"no endpoints\"", finished.Health, finished.Status)
 	}
 
 	// A Service whose only backend is not ready has no serving endpoints: Degraded, status says 0/N.
