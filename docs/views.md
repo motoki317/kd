@@ -6,7 +6,7 @@ Choose a namespace in the sidebar, or choose `[cluster]` for resources with no n
 
 Follow the arrows from a Deployment to its ReplicaSets and Pods. Under **Filters**, turn on network, volume, RBAC, disruption, or monitoring links to see what else the workload depends on.
 
-![Relationship view with several link types enabled](images/kd_multi_relation.png)
+![Relationship view with ownership, network, and volume links on](images/kd_multi_relation.png)
 
 ## Nodes: compare capacity and usage
 
@@ -14,10 +14,10 @@ Each node has two bars: **Use** shows what its Pods use now, and **Req** shows w
 
 To show **Use**, the cluster must run [metrics-server](https://github.com/kubernetes-sigs/metrics-server).
 
-![Node and Pod capacity bars](images/kd_nodes.png)
+![Memory bars of two nodes and the Pods on one of them](images/kd_nodes.png)
 
 ## Kind: find a resource
 
 See all resources in the namespace grouped by kind, including custom resources.
 
-![Namespace resources grouped by kind](images/kd_kinds.png)
+![Resources of a namespace grouped by kind, with a Traefik Middleware](images/kd_kinds.png)

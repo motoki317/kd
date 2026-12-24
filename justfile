@@ -75,12 +75,13 @@ fmt:
 setup:
     cd web && npm install
 
-# --servers-memory lowers the reported node capacity, so that the usage bars in the Nodes view are visible.
+# The memory limits lower the reported node capacity, so that the usage bars in the Nodes view are visible.
 # Create a k3d demo cluster with healthy workloads (kubeconfig: /tmp/kd-demo.kubeconfig). See docs/live-debug.md.
 [script]
 demo-up:
-    k3d cluster create kd-demo --servers-memory 6GB --kubeconfig-update-default=false --wait
+    k3d cluster create kd-demo --servers-memory 4GB --agents 1 --agents-memory 2GB --kubeconfig-update-default=false --wait
     k3d kubeconfig get kd-demo > /tmp/kd-demo.kubeconfig
+    KUBECONFIG=/tmp/kd-demo.kubeconfig kubectl wait --for=create crd/middlewares.traefik.io --timeout=3m
     KUBECONFIG=/tmp/kd-demo.kubeconfig kubectl apply -f docs/demo/seed.yaml
     echo "run: KUBECONFIG=/tmp/kd-demo.kubeconfig ./kd -dev-user dev -addr :8099"
 
