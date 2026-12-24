@@ -826,7 +826,6 @@ export default function Topology(props: Props) {
                     [`h-${n.health.toLowerCase()}`]: true,
                     'kind-pod': n.kind === 'Pod',
                   }]}
-                  /* CSS can animate this transform, unlike the SVG attribute, so cards glide to a new place. */
                   style={{ transform: `translate(${n.x - n.width / 2}px, ${n.y - n.height / 2}px)` }}
                   /* The deselect waits, so that a double-click can cancel it. */
                   onClick={() => {

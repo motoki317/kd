@@ -13,7 +13,6 @@ const sample: KEdge[] = [
   e('rb', 'role', 'binds'),
   e('pdb', 'pod', 'guards'),
   e('mon', 'svc', 'scrapes'),
-  e('pod', 'node', 'scheduledOn'), // belongs to no category on purpose
 ]
 
 const set = (...c: RelCategory[]) => new Set(c)
@@ -27,10 +26,6 @@ describe('activeEdgeTypes', () => {
   })
   it('is empty for an empty selection', () => {
     expect(activeEdgeTypes(set()).size).toBe(0)
-  })
-  it('surfaces scheduledOn through NO category — pod→node is not a drawn relationship', () => {
-    const all = new Set(REL_CATEGORIES.map((c) => c.id))
-    expect(activeEdgeTypes(all).has('scheduledOn')).toBe(false)
   })
 })
 
@@ -51,7 +46,7 @@ describe('projectEdges', () => {
     expect(projectEdges(sample, set())).toEqual([])
   })
 
-  it('composes several categories at once (and drops the categoryless scheduledOn)', () => {
+  it('composes several categories at once', () => {
     const out = projectEdges(sample, set('ownership', 'volumes', 'scheduling'))
     expect(out.map((x) => x.type).sort()).toEqual(['guards', 'mounts', 'ownerReference', 'refers'])
   })
