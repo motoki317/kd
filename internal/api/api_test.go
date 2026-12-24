@@ -1029,3 +1029,34 @@ func TestClusterResourceEventsExcludeDeniedNamespaces(t *testing.T) {
 		t.Fatalf("events: %d %s", resp.StatusCode, body)
 	}
 }
+
+// Kubelets do not know the API server's UIDs for their own Node and static pods, so their events
+// carry the node name or the static pod's local UID instead.
+func TestResourceEventsMatchesKubeletUIDs(t *testing.T) {
+	mirror := meta("team-a", "proxy-host-a", "mirror-uid")
+	mirror.Annotations = map[string]string{corev1.MirrorPodAnnotationKey: "static-uid"}
+	event := func(name string, about corev1.ObjectReference) *corev1.Event {
+		return &corev1.Event{ObjectMeta: meta("team-a", name, name), InvolvedObject: about, Reason: name}
+	}
+	srv := newServer(t, "",
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+		&corev1.Node{ObjectMeta: meta("", "host-a", "host-uid")},
+		&corev1.Pod{ObjectMeta: mirror},
+		event("NodeHasDiskPressure", corev1.ObjectReference{Kind: "Node", Name: "host-a", UID: "host-a"}),
+		event("OtherNodeReady", corev1.ObjectReference{Kind: "Node", Name: "host-b", UID: "host-b"}),
+		event("BackOff", corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Name: "proxy-host-a", UID: "static-uid"}),
+	)
+	for _, tc := range []struct{ path, want string }{
+		{"/namespaces/" + api.ClusterScopeNamespace + "/resources/Node/host-a/events", "NodeHasDiskPressure"},
+		{"/namespaces/team-a/resources/Pod/proxy-host-a/events", "BackOff"},
+	} {
+		_, body := get(t, srv, ctxPath+tc.path, "alice")
+		var got struct{ Events []struct{ Reason string } }
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+		if len(got.Events) != 1 || got.Events[0].Reason != tc.want {
+			t.Errorf("%s: events = %+v, want only %s", tc.path, got.Events, tc.want)
+		}
+	}
+}
