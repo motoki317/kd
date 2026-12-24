@@ -224,21 +224,12 @@ export default function LogViewer(props: Props) {
   // user gesture that would unpin the tail. Cleared once the resulting scroll event has been
   // observed (or the next frame, whichever comes first).
   let autoScrolling = false
-  // Coalesce many incoming lines into one tail-snap per frame: rAF runs after Solid's DOM updates,
-  // so the scrollHeight we read reflects the final batch — no need for per-line microtasks that
-  // can race the renderer.
-  let scrollPending = false
-  function scheduleTail() {
-    if (!pinned() || scrollPending) return
-    scrollPending = true
+  function snapToTail() {
+    if (!pre) return
+    autoScrolling = true
+    toBottom()
     requestAnimationFrame(() => {
-      scrollPending = false
-      if (!pinned() || !pre) return
-      autoScrolling = true
-      toBottom()
-      requestAnimationFrame(() => {
-        autoScrolling = false
-      })
+      autoScrolling = false
     })
   }
   const onScroll = () => {
@@ -279,6 +270,20 @@ export default function LogViewer(props: Props) {
     setGone(false)
     setPinned(true)
     setUnseenLines(0)
+    // Every setLines reconciles and repaints the whole buffer, so a busy stream commits in batches. A
+    // timer, unlike an animation frame, still runs in a hidden tab.
+    let pending: LogEntry[] = []
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const flush = () => {
+      clearTimeout(timer)
+      const batch = pending
+      if (batch.length === 0) return
+      pending = []
+      setLines((prev) => [...prev, ...batch].slice(-LOG_BUFFER_CAPACITY))
+      if (pinned()) snapToTail()
+      // While scrolled up, count incoming lines so the Latest button can advertise the backlog.
+      else setUnseenLines((n) => Math.min(n + batch.length, 999))
+    }
     const close = streamLogs(
       ctx,
       ns,
@@ -290,14 +295,18 @@ export default function LogViewer(props: Props) {
           setError(false) // a line arriving means the stream recovered
           setGone(false) // a same-name re-create resumed streaming — the notice is stale
           if (!resume.accept(entry)) return
-          setLines((prev) => (prev.length >= LOG_BUFFER_CAPACITY ? [...prev.slice(-(LOG_BUFFER_CAPACITY - 1)), entry] : [...prev, entry]))
-          // While scrolled up, count incoming lines so the Latest button can advertise the backlog.
-          if (!pinned()) setUnseenLines((n) => Math.min(n + 1, 999))
-          scheduleTail()
+          if (pending.push(entry) === 1) timer = setTimeout(flush, COMMIT_INTERVAL_MS)
         },
         error: () => setError(true),
-        done: () => setCompleted(true),
-        gone: () => setGone(true),
+        // Flush first: both notices read differently when no line has arrived.
+        done: () => {
+          flush()
+          setCompleted(true)
+        },
+        gone: () => {
+          flush()
+          setGone(true)
+        },
         open: () => {
           resume.opened()
           // An open proves recovery even when the re-sent tail is empty.
@@ -305,7 +314,10 @@ export default function LogViewer(props: Props) {
         },
       },
     )
-    onCleanup(close)
+    onCleanup(() => {
+      close()
+      clearTimeout(timer)
+    })
   })
 
   // Coming back to the Logs tab after viewing Manifest/Events should land on the newest line —
@@ -317,15 +329,7 @@ export default function LogViewer(props: Props) {
       (visible) => {
         if (visible) {
           setPinned(true)
-          requestAnimationFrame(() => {
-            if (pre) {
-              autoScrolling = true
-              toBottom()
-              requestAnimationFrame(() => {
-                autoScrolling = false
-              })
-            }
-          })
+          requestAnimationFrame(snapToTail)
         }
       },
     ),
@@ -662,6 +666,8 @@ export default function LogViewer(props: Props) {
     </div>
   )
 }
+
+const COMMIT_INTERVAL_MS = 100
 
 // Compact, fixed-width labels for the per-line severity badge so the colored column stays aligned.
 const LEVEL_LABEL: Record<LogLevel, string> = { error: 'ERR', warn: 'WRN', info: 'INF', debug: 'DBG' }
