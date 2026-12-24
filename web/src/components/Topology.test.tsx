@@ -2207,6 +2207,28 @@ describe('Topology', () => {
     expect(onDeselect).toHaveBeenCalledOnce()
   })
 
+  it('pans with a middle-button drag', () => {
+    stubViewport(800, 600)
+    const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
+    const svg = container.querySelector('.topology-svg')!
+    const transform = () => svg.querySelector(':scope > g')!.getAttribute('transform')
+    const before = transform()
+    fireEvent.pointerDown(svg, { pointerId: 1, pointerType: 'mouse', button: 1, clientX: 300, clientY: 300 })
+    fireEvent.pointerMove(svg, { pointerId: 1, pointerType: 'mouse', clientX: 260, clientY: 270 })
+    expect(transform()).not.toBe(before)
+  })
+
+  it.each([1, 2])('ignores a background press with button %i', (button) => {
+    const onDeselect = vi.fn()
+    const { container } = render(() => (
+      <Topology nodes={nodes} edges={edges} search="" {...base} selectedId="1" onDeselect={onDeselect} />
+    ))
+    const svg = container.querySelector('.topology-svg')!
+    fireEvent.pointerDown(svg, { clientX: 10, clientY: 10, pointerId: 1, button })
+    fireEvent.pointerUp(svg, { clientX: 10, clientY: 10, pointerId: 1, button })
+    expect(onDeselect).not.toHaveBeenCalled()
+  })
+
   it('lights only the selected node\'s DIRECT neighbours, fading the rest', () => {
     // Chain: Deployment(1) → ReplicaSet(2) → Pod(3), plus an unrelated standalone Pod(4). Selecting
     // the Pod focuses on its DIRECT relations only: the Pod(3) and its owner ReplicaSet(2) stay lit;

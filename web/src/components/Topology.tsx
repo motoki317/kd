@@ -1132,8 +1132,8 @@ export default function Topology(props: Props) {
       return
     }
     // A click on the topology background (not on a card and not a pan) dismisses the
-    // open drawer.
-    if (!props.onDeselect || !props.selectedId) return
+    // open drawer. Any button may pan, but only the primary one clicks.
+    if (e.button !== 0 || !props.onDeselect || !props.selectedId) return
     if (isBackgroundClick(e.target)) props.onDeselect()
   }
 
