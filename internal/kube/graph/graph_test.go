@@ -2,6 +2,8 @@ package graph
 
 import (
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -324,21 +326,24 @@ func TestBuildDropsFinishedControllerPods(t *testing.T) {
 	}
 }
 
+// Diff compares whole nodes, so an unstable order or a nil-versus-empty slice between two builds of
+// the same objects would stream patches on an idle cluster.
 func TestBuildIsDeterministic(t *testing.T) {
-	objs := decodeFixture(t, ownershipFixture)
-	g1, g2 := Build(objs), Build(objs)
-	if len(g1.Nodes) != len(g2.Nodes) || len(g1.Edges) != len(g2.Edges) {
-		t.Fatal("graph sizes differ between builds")
-	}
-	for i := range g1.Nodes {
-		if g1.Nodes[i].ID != g2.Nodes[i].ID {
-			t.Errorf("node order differs at %d: %q vs %q", i, g1.Nodes[i].ID, g2.Nodes[i].ID)
-		}
-	}
-	for i := range g1.Edges {
-		if g1.Edges[i] != g2.Edges[i] {
-			t.Errorf("edge order differs at %d", i)
-		}
+	for name, fixture := range map[string]string{
+		"ownership": ownershipFixture, "superseded": supersededRSFixture, "relationships": relationshipsFixture,
+	} {
+		t.Run(name, func(t *testing.T) {
+			objs := toUnstructuredSlice(t, decodeFixture(t, fixture))
+			g1 := Build(objs)
+			slices.Reverse(objs)
+			g2 := Build(objs)
+			if !reflect.DeepEqual(g1, g2) {
+				t.Errorf("Build depends on input order\nforward:  %+v\nreversed: %+v", g1, g2)
+			}
+			if p := Diff(g1, g2); !p.Empty() {
+				t.Errorf("Diff of two builds of the same objects = %+v, want empty", p)
+			}
+		})
 	}
 }
 

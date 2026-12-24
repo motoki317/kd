@@ -41,6 +41,17 @@ status:
 apiVersion: v1
 kind: Pod
 metadata:
+  name: web-no-conditions
+  namespace: shop
+  uid: p5
+  labels:
+    app: web
+status:
+  phase: Running
+---
+apiVersion: v1
+kind: Pod
+metadata:
   name: other
   namespace: shop
   uid: p3
@@ -118,11 +129,11 @@ spec:
 `
 	g := Build(decodeFixture(t, fixture))
 
-	// web-svc has one ready backend out of two: still serving, so it stays Healthy (the partial
-	// ratio shows in the drawer, not as a topology alarm).
+	// web-svc has one ready backend out of three (a pod with no conditions yet is not ready): still
+	// serving, so it stays Healthy (the partial ratio shows in the drawer, not as a topology alarm).
 	web := nodeByName(g, "Service", "web-svc")
-	if web.Endpoints == nil || web.Endpoints.Ready != 1 || web.Endpoints.Total != 2 {
-		t.Errorf("web-svc endpoints = %+v, want 1/2", web.Endpoints)
+	if web.Endpoints == nil || web.Endpoints.Ready != 1 || web.Endpoints.Total != 3 {
+		t.Errorf("web-svc endpoints = %+v, want 1/3", web.Endpoints)
 	}
 	if web.Health != HealthHealthy {
 		t.Errorf("web-svc health = %q, want Healthy (still has a ready backend)", web.Health)

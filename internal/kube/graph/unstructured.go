@@ -29,6 +29,9 @@ import (
 // dynamic store yields *unstructured.Unstructured, so omitting a kind makes its live extractor
 // silently return empty even though typed-fixture tests pass. Each factory returns a fresh value;
 // the key is the stringified GVK already exposed by describe().
+//
+// Event is here for GVKOf: the live event list is typed without TypeMeta, and the API layer authorizes
+// each event by its kind.
 var typedFactories = map[string]func() runtime.Object{
 	"v1/Pod":                                   func() runtime.Object { return &corev1.Pod{} },
 	"v1/ReplicationController":                 func() runtime.Object { return &corev1.ReplicationController{} },
@@ -40,7 +43,6 @@ var typedFactories = map[string]func() runtime.Object{
 	"v1/PersistentVolumeClaim":                 func() runtime.Object { return &corev1.PersistentVolumeClaim{} },
 	"v1/PersistentVolume":                      func() runtime.Object { return &corev1.PersistentVolume{} },
 	"v1/ServiceAccount":                        func() runtime.Object { return &corev1.ServiceAccount{} },
-	"v1/Endpoints":                             func() runtime.Object { return &corev1.Endpoints{} },
 	"v1/Event":                                 func() runtime.Object { return &corev1.Event{} },
 	"v1/ResourceQuota":                         func() runtime.Object { return &corev1.ResourceQuota{} },
 	"apps/v1/Deployment":                       func() runtime.Object { return &appsv1.Deployment{} },
@@ -113,16 +115,4 @@ func toTyped(obj runtime.Object) runtime.Object {
 	// chooses), but describe() falls back to kindFromType so kind/apiVersion still come
 	// out right downstream.
 	return dst
-}
-
-// IsUnstructuredCR reports whether obj is an unstructured object kd has no dedicated typed
-// logic for — i.e. a custom resource. Used by build.go to dispatch to the CR-specific
-// health heuristic and edge inferrer.
-func IsUnstructuredCR(obj runtime.Object) bool {
-	u, ok := obj.(*unstructured.Unstructured)
-	if !ok {
-		return false
-	}
-	_, known := typedFactories[gvkKey(u.GroupVersionKind())]
-	return !known
 }

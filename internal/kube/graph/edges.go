@@ -247,7 +247,7 @@ func (b *edgeBuilder) serviceEdges(id, ns string, svc *corev1.Service, nodes []N
 	resolved := map[string]bool{}
 	for _, n := range nodes {
 		if QualifiedKind(n.APIVersion, n.Kind) == "Pod" && n.Namespace == ns && labelsMatch(svc.Spec.Selector, n.Labels) {
-			b.link(id, EdgeSelects, "Pod", ns, n.Name)
+			b.add(Edge{From: id, To: n.ID, Type: EdgeSelects})
 			ep.Total++
 			contributes := hasNumeric || len(namedPorts) == 0
 			if pod := b.pods[ns+"/"+n.Name]; pod != nil {
@@ -384,7 +384,7 @@ func (b *edgeBuilder) pdbEdges(id, ns string, pdb *policyv1.PodDisruptionBudget,
 	}
 	for _, n := range nodes {
 		if QualifiedKind(n.APIVersion, n.Kind) == "Pod" && n.Namespace == ns && sel.Matches(labels.Set(n.Labels)) {
-			b.link(id, EdgeGuards, "Pod", ns, n.Name)
+			b.add(Edge{From: id, To: n.ID, Type: EdgeGuards})
 		}
 	}
 }
@@ -401,7 +401,7 @@ func (b *edgeBuilder) networkPolicyEdges(id, ns string, np *networkingv1.Network
 	}
 	for _, n := range nodes {
 		if QualifiedKind(n.APIVersion, n.Kind) == "Pod" && n.Namespace == ns && sel.Matches(labels.Set(n.Labels)) {
-			b.link(id, EdgeGoverns, "Pod", ns, n.Name)
+			b.add(Edge{From: id, To: n.ID, Type: EdgeGoverns})
 		}
 	}
 }
@@ -430,7 +430,7 @@ func (b *edgeBuilder) scrapeEdges(id, ns string, u *unstructured.Unstructured, n
 	}
 	for _, n := range nodes {
 		if QualifiedKind(n.APIVersion, n.Kind) == "Service" && n.Namespace == ns && sel.Matches(labels.Set(n.Labels)) {
-			b.link(id, EdgeScrapes, "Service", ns, n.Name)
+			b.add(Edge{From: id, To: n.ID, Type: EdgeScrapes})
 		}
 	}
 }
