@@ -5,6 +5,7 @@ import { navCandidates, nextSelection } from './nav'
 import type { Health, KNode } from './types'
 
 // A select changes its value with the arrows, and a focused log or manifest body (<pre>) scrolls.
+// Tabs and toolbars handle the arrows themselves and prevent the default.
 const ownsArrows = (el: HTMLElement | null) => !!el?.closest?.('select, pre')
 
 export function createAppKeyboard(deps: {
@@ -46,7 +47,7 @@ export function createAppKeyboard(deps: {
         e.preventDefault()
         searchEl?.focus()
         searchEl?.select()
-      } else if (!typing && !ownsArrows(el) && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      } else if (!typing && !e.defaultPrevented && !ownsArrows(el) && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
         e.preventDefault()
         const cand = navCandidates(nodes(), search(), healthFilter(), kindFilter())
         setSelectedId((cur) => nextSelection(cand, cur, e.key === 'ArrowDown' ? 1 : -1) ?? cur)

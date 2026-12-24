@@ -26,7 +26,8 @@ an external LoadBalancer) get stable derived IDs.
 - `ownerReference` — **primary** parent-child, straight from `metadata.ownerReferences`
   (Deployment→ReplicaSet→Pod, StatefulSet→Pod, Job→Pod, CronJob→Job, etc.). This forms the
   ArgoCD-style ownership tree and is the default layout backbone.
-- `scheduledOn` — Pod→Node, from `pod.spec.nodeName` (enables the Node/Pod view).
+- `scheduledOn` — Pod→Node, from `pod.spec.nodeName`. Removed in v0.5.0, because no view drew it.
+  The Nodes view groups Pods by their `host` field.
 - `selects` — Service→Pod, by matching `service.spec.selector` against pod labels (via
   Endpoints/EndpointSlice when available for accuracy, falling back to selector match).
 - `routes` — Ingress→Service (and Gateway/HTTPRoute→Service if present), from backend refs.

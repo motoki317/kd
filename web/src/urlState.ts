@@ -4,11 +4,10 @@ import type { CapResource } from './resource'
 import { GROUP_OPTIONS } from './components/topology/Toolbar'
 import { toggleInSet } from './filterToggle'
 import { readPref, readRawPref, writePref } from './prefs'
-import { parseRels } from './relationships'
+import { DEFAULT_RELS, parseRels } from './relationships'
 import type { GroupBy, KNode, RelCategory } from './types'
 
 const GROUP_IDS = GROUP_OPTIONS.map((g) => g.id)
-export const DEFAULT_RELS = (): Set<RelCategory> => new Set<RelCategory>(['ownership'])
 
 export function createUrlState() {
   // The URL wins, then localStorage, then the default.

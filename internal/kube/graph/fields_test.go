@@ -239,6 +239,33 @@ func TestPodRequestsAndLimits(t *testing.T) {
 	}
 }
 
+func TestPodLevelResourcesReplaceContainerSum(t *testing.T) {
+	obj := decodeFixture(t, `
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web-1
+  namespace: shop
+spec:
+  resources:
+    requests: {cpu: "1"}
+    limits: {cpu: "2", memory: 1Gi}
+  containers:
+    - name: app
+      resources:
+        requests: {cpu: 100m, memory: 128Mi}
+    - name: helper
+`)[0]
+	requests, limits := podRequests(obj), podLimits(obj)
+	if requests == nil || limits == nil {
+		t.Fatalf("requests = %+v, limits = %+v, want both", requests, limits)
+	}
+	wantInt64(t, "request cpuMilli", requests.CPUMilli, 1000)
+	wantInt64(t, "request memBytes, set only on a container", requests.MemBytes, 128*1024*1024)
+	wantInt64(t, "limit cpuMilli", limits.CPUMilli, 2000)
+	wantInt64(t, "limit memBytes", limits.MemBytes, 1024*1024*1024)
+}
+
 func TestPodResourcesWithOnlySidecarBounds(t *testing.T) {
 	obj := decodeFixture(t, `
 apiVersion: v1
