@@ -83,7 +83,11 @@
   gap: 4px;
   transition: color 0.12s, border-color 0.12s, background-color 0.12s;
 }
-.copy-btn:hover {
+.copy-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.copy-btn:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
 }

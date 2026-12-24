@@ -26,7 +26,7 @@ function endpointHealth(ep: { ready: number; total: number }): Health {
 // facts (access modes, PDB policy) aren't pasted anywhere, so copy stays opt-in rather than universal.
 function MetaChip(props: { label: string; value: string | number; title: string; class?: string; copy?: boolean }) {
   return (
-    <span class="port-addr" classList={props.class ? { [props.class]: true } : undefined} title={props.title}>
+    <span class={['port-addr', props.class]} title={props.title}>
       <span class="addr-label">{props.label}</span>
       <code>{props.value}</code>
       <Show when={props.copy}>
@@ -96,8 +96,7 @@ export default function KindFacts(props: { node: KNode }) {
               unreachable Service needs to hear. */}
           <Show when={props.node.externalIP}>
             <span
-              class="port-addr port-ext"
-              classList={{ 'port-caution': props.node.externalIP === 'pending' }}
+              class={['port-addr port-ext', { 'port-caution': props.node.externalIP === 'pending' }]}
               title={
                 props.node.externalIP === 'pending'
                   ? 'No address yet — the LoadBalancer is provisioning. With no LoadBalancer controller it stays pending forever.'
@@ -329,7 +328,7 @@ export default function KindFacts(props: { node: KNode }) {
             {(r) => {
               const broad = ruleHasWildcardVerb(r)
               return (
-                <code class="route-row" classList={{ 'route-priv': broad }} title={broad ? 'This rule allows every action on its resources' : undefined}>
+                <code class={['route-row', { 'route-priv': broad }]} title={broad ? 'This rule allows every action on its resources' : undefined}>
                   <Show when={broad}>
                     <span class="route-priv-tag">wildcard</span>
                   </Show>

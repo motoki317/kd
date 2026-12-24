@@ -1,3 +1,4 @@
+import { flush } from 'solid-js'
 import { afterEach, describe, expect, it } from 'vitest'
 import { cardKindLabel, cardName, cardStatus, cardTitle, kindShortLabel, middleTruncate, pluralizeKind, prefixParentNames, relativeName, selectionLabel, setServerShortNames, shortNodeName } from './names'
 import type { KNode } from './types'
@@ -42,6 +43,7 @@ describe('kindShortLabel', () => {
   it("prefers the cluster's API short name, upper-cased", () => {
     // The user's examples: kubectl abbreviates these, the old hardcoded guesses didn't.
     setServerShortNames({ ConfigMap: 'cm', PodDisruptionBudget: 'pdb', Deployment: 'deploy' })
+    flush()
     expect(kindShortLabel('ConfigMap')).toBe('CM')
     expect(kindShortLabel('PodDisruptionBudget')).toBe('PDB')
     expect(kindShortLabel('Deployment')).toBe('DEPLOY')
@@ -49,6 +51,7 @@ describe('kindShortLabel', () => {
 
   it('keeps the fallback for kinds the API gives no short name (e.g. a CRD-less Secret)', () => {
     setServerShortNames({ ConfigMap: 'cm' })
+    flush()
     expect(kindShortLabel('Secret')).toBe('SECRT')
     expect(kindShortLabel('Workflow')).toBe('WORKFLOW')
   })
@@ -64,6 +67,7 @@ describe('cardKindLabel', () => {
 
   it('keeps the 6-char API/fallback shorts intact', () => {
     setServerShortNames({ NetworkPolicy: 'netpol', Deployment: 'deploy' })
+    flush()
     expect(cardKindLabel('NetworkPolicy')).toBe('NETPOL')
     expect(cardKindLabel('Deployment')).toBe('DEPLOY')
   })

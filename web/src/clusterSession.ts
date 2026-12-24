@@ -4,13 +4,26 @@
 // connState offline AND refresh the contexts list so the canvas can name the server's diagnosis.
 // A factory: App calls it inside its component body so the resources/effects run under its root.
 
-import { createEffect, createMemo, createResource, createSignal, onCleanup, untrack, type Accessor, type Setter } from 'solid-js'
+import { createEffect, createMemo, createSignal, untrack, type Accessor, type Setter } from 'solid-js'
 import { ApiError, fetchContexts, fetchKinds, streamNamespaces, type ContextsResponse, type NamespaceInfo } from './api'
 import { createLiveHealth } from './liveHealth'
 import { setServerShortNames } from './names'
 import { decideNamespacePick, namespaceLabel, nextTroubled } from './ns'
 
 export type ConnState = 'connecting' | 'live' | 'offline'
+
+// Results land in plain signals, not an async memo: a pending memo would hold the whole context switch
+// on screen until the fetch answers. Returns the effect cleanup that drops a superseded answer.
+function settle<T>(request: Promise<T>, done: (value: T) => void, failed: (err: unknown) => void) {
+  let current = true
+  request.then(
+    (value) => current && done(value),
+    (err) => current && failed(err),
+  )
+  return () => {
+    current = false
+  }
+}
 
 export function createClusterSession(deps: {
   ctx: Accessor<string | null>
@@ -24,27 +37,42 @@ export function createClusterSession(deps: {
   // never changes — but the per-context STATUS/error do change (a context is "pending" until first
   // touched; its cache-build failure lands after this initial fetch), so the stream-error path
   // refetches to pick up the diagnosis the offline empty-state shows.
-  const [contextsRes, { refetch: refetchContexts }] = createResource(fetchContexts)
-  // A failed refetch keeps the last answer: losing it would hide the switcher over a short outage.
-  const contextsInfo = createMemo<ContextsResponse | null>((prev) => (contextsRes.error ? prev : contextsRes() ?? prev), null)
+  const [contextsInfo, setContextsInfo] = createSignal<ContextsResponse | null>(null)
+  const [contextsError, setContextsError] = createSignal<unknown>()
+  const [contextsTick, setContextsTick] = createSignal(0)
+  const refetchContexts = () => setContextsTick((n) => n + 1)
+  createEffect(contextsTick, () =>
+    settle(
+      fetchContexts(),
+      (info) => {
+        setContextsInfo(info)
+        setContextsError(undefined)
+      },
+      // A failed refetch keeps the last answer: losing it would hide the switcher over a short outage.
+      (err) => setContextsError(() => err),
+    ),
+  )
   // The contexts list is kd's bootstrap: when IT fails, nothing downstream (ctx → namespaces →
   // subscribe) ever fires and the canvas would spin "connecting…" forever. A 401/403 is an
   // identity answer — kd's auth proxy sent no identity, or policy denies it — not an outage, so
   // it gets its own terminal state instead of the offline ("can't reach") misdiagnosis.
-  const authFailed = createMemo(
-    () =>
-      contextsRes.error instanceof ApiError &&
-      (contextsRes.error.status === 401 || contextsRes.error.status === 403),
-  )
+  const authFailed = createMemo(() => {
+    const err = contextsError()
+    return err instanceof ApiError && (err.status === 401 || err.status === 403)
+  })
 
   // Resolve ?ctx= once the contexts list arrives: keep a known URL-supplied context, otherwise fall
   // back to the server-reported default (kubeconfig current-context, or the in-cluster sentinel).
-  createEffect(() => {
-    const info = contextsInfo()
-    if (!info) return
-    const known = info.contexts.some((c) => c.name === ctx())
-    if (!known) setCtx(info.default)
-  })
+  createEffect(
+    () => {
+      const info = contextsInfo()
+      const known = !info || info.contexts.some((c) => c.name === ctx())
+      return known ? null : info.default
+    },
+    (fallback) => {
+      if (fallback !== null) setCtx(fallback)
+    },
+  )
 
   // Per-namespace health arrives over a long-lived SSE stream (was a 15s poll): the server rolls up
   // every visible namespace's worst health and pushes the list on connect and after cache changes. The
@@ -59,22 +87,21 @@ export function createClusterSession(deps: {
   const [nsErrored, setNsErrored] = createSignal(false)
   const [nsReconnect, setNsReconnect] = createSignal(0)
   const refetchNamespaces = () => setNsReconnect((n) => n + 1)
-  createEffect(() => {
-    const c = ctx()
-    nsReconnect() // tracked: a manual reconnect tears down the stream and opens a fresh one
+  // nsReconnect is tracked: a manual reconnect tears down the stream and opens a fresh one.
+  createEffect(() => [ctx(), nsReconnect()] as const, ([c]) => {
     if (!c) return // wait for ctx to resolve so the stream hits the right URL, not /contexts/null/
-    // Drop the list synchronously on a ctx change rather than keeping the PREVIOUS cluster's
+    // Drop the list on a ctx change rather than keeping the PREVIOUS cluster's
     // namespaces on screen during the switch: (1) showing another cluster's list is wrong on its face;
     // (2) it mirrors how the graph resets to empty on a ctx switch (the sidebar list previously kept
     // churning the old list and intermittently stuck on it — the "switching contexts loads nothing"
-    // bug). A synchronous reset-then-repopulate is the clean transition the graph already had.
+    // bug). A reset-then-repopulate is the clean transition the graph already had.
     // A manual reconnect to the SAME context keeps the list, which is stale at worst.
     if (untrack(nsData)?.forCtx !== c) {
       setNsData(null)
       setNsReceived(false)
     }
     setNsErrored(false)
-    const close = streamNamespaces(c, {
+    return streamNamespaces(c, {
       namespaces: (list) => {
         setNsData({ forCtx: c, list })
         setNsReceived(true)
@@ -82,7 +109,6 @@ export function createClusterSession(deps: {
       },
       error: () => setNsErrored(true),
     })
-    onCleanup(close)
   })
   // Guard reads through this memo: yields [] before the first push, and drops the list the instant ctx
   // changes (forCtx !== ctx()). A stream error keeps the last list on screen.
@@ -95,12 +121,11 @@ export function createClusterSession(deps: {
   // cache stamps each entry with the generation it arrived in; an entry overrides the stream value only
   // until the next generation supersedes it (see mergeNamespaceHealth).
   const [pollGen, setPollGen] = createSignal(0)
-  createEffect(() => {
-    const v = nsData()
+  createEffect(nsData, (v) => {
     if (v && v.forCtx === untrack(ctx)) setPollGen((g) => g + 1)
   })
   // Resource-shaped accessors the rest of the app reads (App.tsx): error state and a loading flag that
-  // mirrors the old createResource surface. namespacesLoading is true until the first push (or after a
+  // the sidebar shows while waiting. namespacesLoading is true until the first push (or after a
   // reconnect resets it), and false once errored so the sidebar shows the failure, not a spinner.
   const namespacesError = () => nsErrored()
   const namespacesLoading = () => !nsReceived() && !nsErrored()
@@ -114,8 +139,9 @@ export function createClusterSession(deps: {
   // on ctx because CRDs — hence short names — differ per cluster. Feeds names.ts via a setter
   // rather than props so every kindShortLabel() call site picks it up without threading the map
   // through the whole topology tree; an error leaves the hardcoded fallback in place.
-  const [kindShortNames] = createResource(ctx, (c) => fetchKinds(c))
-  createEffect(() => setServerShortNames(kindShortNames.error ? {} : kindShortNames() ?? {}))
+  createEffect(ctx, (c) => {
+    if (c) return settle(fetchKinds(c), setServerShortNames, () => setServerShortNames({}))
+  })
   // 'connecting' on initial subscribe, 'live' once a snapshot arrives, 'offline' on stream error.
   // Distinguishing connecting from offline avoids the alarming "offline" pill flashing on every
   // first load / namespace switch when nothing is wrong — the stream just hasn't yielded yet.
@@ -129,10 +155,9 @@ export function createClusterSession(deps: {
   // reason for THIS context. Gated on 'connecting' (bootstrap): once the graph stream is live, IT owns
   // connState, so a transient namespaces-stream blip (EventSource auto-retries) leaves the sidebar
   // briefly stale rather than flashing a false "offline".
-  createEffect(() => {
-    if (!nsErrored()) return
-    if (untrack(connState) !== 'connecting') return
-    void refetchContexts()
+  createEffect(nsErrored, (errored) => {
+    if (!errored || untrack(connState) !== 'connecting') return
+    refetchContexts()
     setConnState('offline')
   })
   // An empty namespace list that loaded FINE is its own terminal state, distinct from offline:
@@ -142,8 +167,8 @@ export function createClusterSession(deps: {
   const noNamespaces = createMemo(() => nsReceived() && !nsErrored() && namespaceList().length === 0)
   // A non-auth contexts failure (kd itself down/broken) reads offline, engaging the retry pill. Gated on
   // bootstrap like the effect above: patches never restore 'live', so a late failure would stick.
-  createEffect(() => {
-    if (contextsRes.error && !authFailed() && untrack(connState) === 'connecting') setConnState('offline')
+  createEffect(() => contextsError() && !authFailed(), (failed) => {
+    if (failed && untrack(connState) === 'connecting') setConnState('offline')
   })
 
   // Bumped on a programmatic jump to a namespace (first-load auto-pick, the trouble badge) so the sidebar can
@@ -189,11 +214,9 @@ export function createClusterSession(deps: {
   // across a context switch), else land on the most troubled namespace per decideNamespacePick — the
   // same place a first open picks, so a switch and a fresh load behave identically — with a notice
   // only for a stale/forbidden ?ns= (not a context switch). Never strands the operator on an empty graph.
-  createEffect(() => {
-    const list = namespaceList()
+  createEffect(() => [namespaceList(), namespace()] as const, ([list, wanted]) => {
     if (list.length === 0) return
     const c = untrack(ctx)
-    const wanted = namespace()
     const pick = decideNamespacePick(list, wanted, c, nsResolvedCtx)
     if (pick) {
       if (pick.notify && wanted) noteNsFallback(wanted) // null wanted = nothing was asked for; nothing to explain
@@ -204,7 +227,7 @@ export function createClusterSession(deps: {
   })
 
   return {
-    contextsRes,
+    contextsError,
     refetchContexts,
     contextsInfo,
     authFailed,

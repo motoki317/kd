@@ -1,5 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js'
-import { createStore, reconcile } from 'solid-js/store'
+import { createEffect, createMemo, createProjection, createSignal, onCleanup } from 'solid-js'
 import type { PositionedNode } from '../../layout'
 import type { GroupBy } from '../../types'
 
@@ -11,50 +10,49 @@ export function createExitAnimation(src: {
 }) {
   // Exit animation: when a node drops out of props.nodes, keep its last-known position
   // rendered with a fading-out class for 320ms so the operator sees it leave rather than vanish.
-  // We snapshot the prior layout each time createEffect runs and diff against the new one.
-  const [exiting, setExiting] = createSignal<PositionedNode[]>([])
+  // Derived, so a departing card moves from the layout to this list in one update and keeps its DOM.
   let prevPositioned: PositionedNode[] = []
-  let prevGroupBy = src.groupBy()
-  const exitTimers = new Map<string, number>()
-  createEffect(() => {
+  let prevGroupBy: GroupBy | undefined
+  const [exiting, setExiting] = createSignal<PositionedNode[]>((prev = []) => {
     // Another grouping lays out other nodes at other places, so a node missing from it has not left.
     if (src.groupBy() !== prevGroupBy) {
       prevGroupBy = src.groupBy()
       prevPositioned = []
     }
     const cur = src.layoutNodes()
-    const curIds = new Set(cur.map((n) => n.id))
+    const known = new Set([...cur, ...prev].map((n) => n.id))
     // Collapse pills are synthetic — never play an exit animation when one folds away on expand.
-    const removed = prevPositioned.filter((n) => !curIds.has(n.id) && !exitTimers.has(n.id) && !n.collapse)
-    if (removed.length > 0) {
-      setExiting((prev) => [...prev, ...removed])
-      for (const n of removed) {
-        const t = window.setTimeout(() => {
-          setExiting((prev) => prev.filter((p) => p.id !== n.id))
-          exitTimers.delete(n.id)
-        }, 320)
-        exitTimers.set(n.id, t)
-      }
-    }
+    const removed = prevPositioned.filter((n) => !known.has(n.id) && !n.collapse)
     prevPositioned = cur
+    return removed.length > 0 ? [...prev, ...removed] : prev
+  })
+  const exitTimers = new Map<string, number>()
+  createEffect(exiting, (nodes) => {
+    for (const { id } of nodes) {
+      if (exitTimers.has(id)) continue
+      const t = window.setTimeout(() => {
+        setExiting((prev) => prev.filter((p) => p.id !== id))
+        exitTimers.delete(id)
+      }, 320)
+      exitTimers.set(id, t)
+    }
   })
   onCleanup(() => {
     for (const t of exitTimers.values()) clearTimeout(t)
   })
   const exitingIds = createMemo(() => new Set(exiting().map((n) => n.id)))
 
-  // Render the cards from a RECONCILED store keyed by id, NOT straight off layout(). layout() is a pure
+  // Render the cards from a projection keyed by id, NOT straight off layout(). layout() is a pure
   // recompute that rebuilds every PositionedNode object each run, so a <For each={layout().nodes}> keyed
   // by object reference tore down and recreated EVERY card on any structural (add/remove) patch — the
-  // canvas "flicker" the operator saw (measured: a single pod scaling rebuilt all 45 cards). reconcile
-  // with key:'id' preserves each surviving card's object identity across recomputes, so <For> keeps its
+  // canvas "flicker" the operator saw (measured: a single pod scaling rebuilt all 45 cards). The
+  // projection preserves each surviving card's object identity across recomputes, so <For> keeps its
   // DOM and Solid surgically patches only the changed fields (x/y/health/…) on the cards that actually
   // moved. Empty in the Nodes group-by — its own bar renderer draws there, not these cards.
-  const [renderNodes, setRenderNodes] = createStore<PositionedNode[]>([])
-  createEffect(() => {
-    const next = src.groupBy() === 'nodes' ? [] : [...src.layoutNodes(), ...exiting()]
-    setRenderNodes(reconcile(next, { key: 'id' }))
-  })
+  const renderNodes = createProjection<PositionedNode[]>(
+    () => (src.groupBy() === 'nodes' ? [] : [...src.layoutNodes(), ...exiting()]),
+    [],
+  )
 
   return { exitingIds, renderNodes }
 }

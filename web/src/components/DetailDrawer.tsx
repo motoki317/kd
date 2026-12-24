@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import { CLUSTER_SCOPE, resourceKind, streamEvents, type EventEntry } from '../api'
 import { ExpandGlyph, kindFromRef, kindIcon } from '../icons'
 import { nextRovingIndex } from '../rovingFocus'
@@ -66,61 +66,46 @@ const TAB_LABELS: Record<Tab, string> = { logs: 'Logs', events: 'Events', manife
 export default function DetailDrawer(props: Props) {
   // displayNode lingers for the exit-animation duration after props.node clears, so the slide-out
   // has a body to show. A re-selection during the exit cancels the exit and adopts the new node.
-  const [displayNode, setDisplayNode] = createSignal<KNode | null>(props.node)
-  const [exiting, setExiting] = createSignal(false)
+  const [displayNode, setDisplayNode] = createSignal<KNode | null>((prev) => props.node ?? prev ?? null)
+  const nodeId = createMemo(() => displayNode()?.id)
+  const open = createMemo(() => !!props.node)
   // Expanded mode: the drawer grows to fill the whole canvas area so logs/manifests get
   // the full width an operator needs to actually read them. Sticky across owner-chip navigation (you
   // stay in "big" mode while walking the tree) but resets when the drawer closes, so a fresh
   // selection opens in the compact side panel again.
   const [expanded, setExpanded] = createSignal(false)
   const EXIT_MS = 220
-  let exitTimer: ReturnType<typeof setTimeout> | undefined
   // Set when the drawer opens from a closed state (not when navigating between resources while
   // open), so the tab-default effect below can reset to the kind's default tab on a fresh open —
   // a loggable resource lands on Logs (the most-accessed view) even if the last session ended on
   // Manifest — while still preserving the tab as the operator walks owner chips.
   let openedFresh = false
-  createEffect(
-    on(
-      () => props.node,
-      (n, prev) => {
-        if (exitTimer) {
-          clearTimeout(exitTimer)
-          exitTimer = undefined
-        }
-        if (n) {
-          if (!prev) openedFresh = true // was closed → this is a fresh open, not a navigation
-          setDisplayNode(n)
-          setExiting(false)
-        } else if (displayNode()) {
-          // Focus restoration on close: if keyboard focus is inside the drawer when it closes (the
-          // operator pressed the close button, or Escape while a drawer control was focused), the
-          // panel will unmount and focus would fall to <body> — stranding a keyboard user at the
-          // document top (WCAG 2.4.3). Move focus back to the resource search, the keyboard home
-          // base. Gated on focus actually being inside the drawer, so a mouse user who clicked the
-          // canvas to deselect doesn't get focus yanked into the search. Degrades to a no-op if the
-          // search isn't present (cluster-scope/empty states), which is no worse than today.
-          // Phone width: focusing the search input would pop the on-screen keyboard the moment the
-          // drawer closes — land on the topbar's sidebar toggle instead (visible, no keyboard).
-          if (asideEl && asideEl.contains(document.activeElement)) {
-            const target = isNarrowScreen()
-              ? (document.querySelector('.sidebar-btn') as HTMLElement | null)
-              : (document.querySelector('.topology-search input') as HTMLElement | null)
-            target?.focus()
-          }
-          setExiting(true)
-          exitTimer = setTimeout(() => {
-            setDisplayNode(null)
-            setExiting(false)
-            setExpanded(false)
-            exitTimer = undefined
-          }, EXIT_MS)
-        }
-      },
-    ),
-  )
-  onCleanup(() => {
-    if (exitTimer) clearTimeout(exitTimer)
+  createEffect(open, (isOpen, wasOpen) => {
+    if (isOpen) {
+      openedFresh = true
+      return
+    }
+    if (!wasOpen) return
+    // Focus restoration on close: if keyboard focus is inside the drawer when it closes (the
+    // operator pressed the close button, or Escape while a drawer control was focused), the
+    // panel will unmount and focus would fall to <body> — stranding a keyboard user at the
+    // document top (WCAG 2.4.3). Move focus back to the resource search, the keyboard home
+    // base. Gated on focus actually being inside the drawer, so a mouse user who clicked the
+    // canvas to deselect doesn't get focus yanked into the search. Degrades to a no-op if the
+    // search isn't present (cluster-scope/empty states), which is no worse than today.
+    // Phone width: focusing the search input would pop the on-screen keyboard the moment the
+    // drawer closes — land on the topbar's sidebar toggle instead (visible, no keyboard).
+    if (asideEl && asideEl.contains(document.activeElement)) {
+      const target = isNarrowScreen()
+        ? (document.querySelector('.sidebar-btn') as HTMLElement | null)
+        : (document.querySelector('.topology-search input') as HTMLElement | null)
+      target?.focus()
+    }
+    const exitTimer = setTimeout(() => {
+      setDisplayNode(null)
+      setExpanded(false)
+    }, EXIT_MS)
+    return () => clearTimeout(exitTimer)
   })
 
   const isPod = createMemo(() => displayNode()?.kind === 'Pod')
@@ -166,26 +151,23 @@ export default function DetailDrawer(props: Props) {
   // The manifest's matching reset lives in ManifestPanel.
   let eventsPanelEl: HTMLDivElement | undefined
   createEffect(
-    on(
-      [() => displayNode()?.id, loggable],
-      ([id], previous) => {
-        // Nothing shown — don't default the tab, or the effect (which also runs on creation while
-        // the drawer is empty) would latch a loggable resource onto Manifest before it even opens.
-        if (!id) return
-        const restoreTabFocus = !loggable() && tab() === 'logs' && focusWasInLogs
-        // Fresh open → the kind's default (Logs for loggable, else Manifest). Navigating between
-        // resources keeps the current tab when the new resource supports it, falling back to the
-        // default only when it doesn't (e.g. Logs → a ConfigMap that has no Logs tab).
-        if (openedFresh) {
-          setTab(loggable() ? 'logs' : 'manifest')
-          openedFresh = false
-        } else {
-          setTab((cur) => (tabs().includes(cur) ? cur : loggable() ? 'logs' : 'manifest'))
-        }
-        if (restoreTabFocus) queueMicrotask(() => tabRefs.manifest?.focus())
-        if (eventsPanelEl && id !== previous?.[0]) eventsPanelEl.scrollTop = 0
-      },
-    ),
+    () => [nodeId(), loggable()] as const,
+    ([id, canLog], previous) => {
+      // Nothing shown — don't default the tab, or the effect (which also runs on creation while
+      // the drawer is empty) would latch a loggable resource onto Manifest before it even opens.
+      if (!id) return
+      if (!canLog && untrack(tab) === 'logs' && focusWasInLogs) tabRefs.manifest?.focus()
+      // Fresh open → the kind's default (Logs for loggable, else Manifest). Navigating between
+      // resources keeps the current tab when the new resource supports it, falling back to the
+      // default only when it doesn't (e.g. Logs → a ConfigMap that has no Logs tab).
+      const fresh = openedFresh
+      openedFresh = false
+      setTab((cur) => {
+        if (fresh) return canLog ? 'logs' : 'manifest'
+        return cur === 'logs' && !canLog ? 'manifest' : cur
+      })
+      if (eventsPanelEl && id !== previous?.[0]) eventsPanelEl.scrollTop = 0
+    },
   )
 
   // A cluster-scoped resource (Node, PriorityClass, ClusterRole…) carries no namespace, but the
@@ -197,9 +179,7 @@ export default function DetailDrawer(props: Props) {
   // (the capacity feed rebuilds its Node map every poll; the SSE store reconciles changed resources),
   // so a plain `() => {…}` here returned a NEW key on every tick — re-keying the events stream (a new
   // key tears down and reopens its EventSource, flashing the panel back to "loading") and the manifest
-  // resource (which re-fetches and, via its eager segment memo in ManifestPanel, re-suspends the
-  // drawer's OUTER <Suspense>, detaching + re-inserting the DOM and replaying the slide-in — "the
-  // sidebar keeps re-opening every few seconds"). Both depend ONLY on the four identity strings, so
+  // resource (which re-fetches). Both depend ONLY on the four identity strings, so
   // returning the SAME object while they're unchanged means no spurious re-subscribe/re-fetch and no
   // flap — for every resource kind, not just Nodes. A genuine re-selection (different kind/name) or a
   // manifest format toggle still produces a new key.
@@ -217,22 +197,19 @@ export default function DetailDrawer(props: Props) {
 
   // Events stream: a long-lived SSE keyed on the selected resource (the same identity-stable key the
   // manifest uses). The server lists events live and pushes the subtree-aggregated list only when it
-  // changes, so switching tabs is instant, an idle resource costs one quiet connection, and the
-  // delicate Suspense-avoidance the 8s poll needed is gone — a plain signal can't re-suspend the
-  // drawer the way the old createResource read did.
+  // changes, so switching tabs is instant and an idle resource costs one quiet connection.
   const [eventList, setEventList] = createSignal<EventEntry[]>([])
   // received tells "the stream hasn't delivered yet" (show loading) apart from "delivered an empty
   // list" (show the no-events state); errored flips on an EventSource drop.
   const [eventsReceived, setEventsReceived] = createSignal(false)
   const [eventsErrored, setEventsErrored] = createSignal(false)
-  createEffect(() => {
-    const k = key()
+  createEffect(key, (k) => {
     if (!k) return
     // Reset per resource so a switch shows loading, not the previous resource's events.
     setEventList([])
     setEventsReceived(false)
     setEventsErrored(false)
-    const close = streamEvents(k.ctx, k.ns, k.kind, k.name, {
+    return streamEvents(k.ctx, k.ns, k.kind, k.name, {
       events: (list) => {
         setEventList(list)
         setEventsReceived(true)
@@ -240,15 +217,16 @@ export default function DetailDrawer(props: Props) {
       },
       error: () => setEventsErrored(true),
     })
-    onCleanup(close)
   })
   const eventCount = () => eventList().length
   const warnings = () => eventList().filter((e) => e.type === 'Warning').length
   // Warnings-only toggle: noisy resources emit many Normal events (Pulled, Created, Started…) that
   // bury the Warning a triage needs. Resets when the drawer switches to a different resource so
   // the filter doesn't silently follow operators into a new context.
-  const [warnOnly, setWarnOnly] = createSignal(false)
-  createEffect(on(() => displayNode()?.id, () => setWarnOnly(false)))
+  const [warnOnly, setWarnOnly] = createSignal(() => {
+    nodeId()
+    return false
+  })
   const shownEvents = () => (warnOnly() ? eventList().filter((e) => e.type === 'Warning') : eventList())
 
   // Focus trap: expanded mode covers the topology, but the canvas controls (search, kind
@@ -282,8 +260,7 @@ export default function DetailDrawer(props: Props) {
       {(node) => (
         <aside
           ref={asideEl}
-          class="drawer"
-          classList={{ exiting: exiting(), expanded: expanded() }}
+          class={['drawer', { exiting: !open(), expanded: expanded() }]}
           onKeyDown={onDrawerKeyDown}
           onFocusIn={onDrawerFocusIn}
           onFocusOut={onDrawerFocusOut}
@@ -305,7 +282,7 @@ export default function DetailDrawer(props: Props) {
               aria-valuemin={props.resizeMin}
               aria-valuemax={props.resizeMax}
               aria-valuenow={props.resizeWidth}
-              onPointerDown={props.onResizeStart}
+              onPointerDown={(e) => props.onResizeStart?.(e)}
               onDblClick={() => props.onResizeReset?.()}
               onKeyDown={(e) => {
                 const step = e.shiftKey ? 4 : 1 // percentage points (resizeWidth is a vw fraction)
@@ -379,7 +356,7 @@ export default function DetailDrawer(props: Props) {
                   <path d="M 9 7 Q 9 10 6 10 H 4 Q 1 10 1 7 Q 1 4 4 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
                 </svg>
               </button>
-              <button class="drawer-close" onClick={props.onClose} title="Close" aria-label="Close details">
+              <button class="drawer-close" onClick={() => props.onClose()} title="Close" aria-label="Close details">
                 ×
               </button>
             </div>
@@ -401,14 +378,14 @@ export default function DetailDrawer(props: Props) {
                     role="tab"
                     id={`drawer-tab-${t}`}
                     aria-controls={`drawer-tabpanel-${t}`}
-                    aria-selected={tab() === t}
+                    aria-selected={`${tab() === t}`}
                     tabindex={tab() === t ? 0 : -1}
-                    classList={{ active: tab() === t }}
+                    class={{ active: tab() === t }}
                     onClick={() => setTab(t)}
                   >
                     {TAB_LABELS[t]}
                     <Show when={t === 'events' && !eventsErrored() && eventCount() > 0}>
-                      <span class="tab-badge" classList={{ warn: warnings() > 0 }}>
+                      <span class={['tab-badge', { warn: warnings() > 0 }]}>
                         {eventCount() > 99 ? '99+' : eventCount()}
                       </span>
                     </Show>
@@ -421,10 +398,9 @@ export default function DetailDrawer(props: Props) {
                 4-corner glyph points outward to "maximize" and inward to "restore" — a familiar
                 window-control idiom; paired with a word so it isn't an icon-only control. */}
             <button
-              class="drawer-fullscreen"
               type="button"
-              classList={{ active: expanded() }}
-              aria-pressed={expanded()}
+              class={['drawer-fullscreen', { active: expanded() }]}
+              aria-pressed={`${expanded()}`}
               title={expanded() ? 'Restore panel size' : 'Expand to fill the canvas'}
               aria-label={expanded() ? 'Restore panel size' : 'Expand to fill the canvas'}
               onClick={() => setExpanded((v) => !v)}
@@ -440,8 +416,7 @@ export default function DetailDrawer(props: Props) {
             {/* Kept mounted (hidden, not unmounted) so the log stream and scrollback survive a
                 visit to another tab. */}
             <div
-              class="logs-panel"
-              classList={{ hidden: tab() !== 'logs' }}
+              class={['logs-panel', { hidden: tab() !== 'logs' }]}
               role="tabpanel"
               id="drawer-tabpanel-logs"
               aria-labelledby="drawer-tab-logs"
@@ -471,14 +446,13 @@ export default function DetailDrawer(props: Props) {
           </Show>
 
           <div
-            class="events-panel"
-            classList={{ hidden: tab() !== 'events' }}
+            class={['events-panel', { hidden: tab() !== 'events' }]}
             ref={eventsPanelEl}
             role="tabpanel"
             id="drawer-tabpanel-events"
             aria-labelledby="drawer-tab-events"
           >
-            {/* The events stream drives plain signals (no Suspense): show loading until the first push,
+            {/* The events stream drives plain signals (no async read): show loading until the first push,
                 a notice if the SSE drops, else the list. EventSource can't surface the HTTP status, so
                 a policy denial reads as the same generic failure as any other drop (unlike the manifest
                 tab, which is REST and still names a 403). */}
@@ -492,9 +466,8 @@ export default function DetailDrawer(props: Props) {
                 <Show when={eventCount() > 0 && warnings() > 0 && warnings() < eventCount()}>
                   <div class="events-filter">
                     <button
-                      class="events-filter-chip"
-                      classList={{ active: warnOnly() }}
-                      aria-pressed={warnOnly()}
+                      class={['events-filter-chip', { active: warnOnly() }]}
+                      aria-pressed={`${warnOnly()}`}
                       onClick={() => setWarnOnly((v) => !v)}
                       title={warnOnly() ? 'Show all events' : 'Show only Warning events'}
                     >
@@ -522,25 +495,23 @@ export default function DetailDrawer(props: Props) {
                   <ul class="event-list">
                     <For each={shownEvents()}>
                       {(ev) => {
-                        const root = `${node().kind}/${node().name}`
                         // Only show the source pill when an aggregated event came from a
                         // descendant — the root's own events are obvious from the drawer header.
-                        const showSource = ev.source && ev.source !== root
+                        const showSource = () => !!ev.source && ev.source !== `${node().kind}/${node().name}`
                         // The icon + short name is identical in the clickable and static branches
-                        // below; one fragment, mounted by whichever branch renders. Built only when
-                        // there's a source (kindFromRef would choke on an undefined ev.source).
-                        const sourceBody = showSource ? (
+                        // below. Built only when there's a source (kindFromRef would choke on an
+                        // undefined ev.source).
+                        const sourceBody = () => (
                           <>
                             <svg class="drawer-kind-icon" viewBox="0 0 14 14" width="11" height="11" aria-hidden="true">
                               {kindIcon(kindFromRef(ev.source!))}
                             </svg>
                             {ev.source!.split('/').pop()}
                           </>
-                        ) : null
+                        )
                         return (
                           <li
-                            class="event-item"
-                            classList={{ warning: ev.type === 'Warning' }}
+                            class={['event-item', { warning: ev.type === 'Warning' }]}
                             // Alt-click copies the event ("source | Reason: message") — the same
                             // share-one-line idiom as log lines, for pasting a FailedScheduling /
                             // BackOff message into a ticket or search. Same whole-chain optional
@@ -549,7 +520,7 @@ export default function DetailDrawer(props: Props) {
                             onClick={(e) => {
                               if (!e.altKey) return
                               const el = e.currentTarget as HTMLElement
-                              const src = showSource ? `${ev.source} | ` : ''
+                              const src = showSource() ? `${ev.source} | ` : ''
                               navigator.clipboard
                                 ?.writeText(`${src}${ev.reason}: ${ev.message}`)
                                 ?.then(() => {
@@ -564,7 +535,7 @@ export default function DetailDrawer(props: Props) {
                               <Show when={ev.count > 1}>
                                 <span class="event-count" title={`Happened ${ev.count} times — Kubernetes folds repeats into one event`}>×{ev.count}</span>
                               </Show>
-                              <Show when={showSource}>
+                              <Show when={showSource()}>
                                 {/* Clickable when the source resource is still in the current
                                     graph: triaging a controller's events leads straight to the
                                     offending descendant. Fall back to a static span when not. */}
@@ -575,11 +546,11 @@ export default function DetailDrawer(props: Props) {
                                     // Alt-click belongs to the item's copy gesture — don't also navigate.
                                     onClick={(e) => { if (e.altKey) return; props.onNavigateRef!(ev.source!) }}
                                   >
-                                    {sourceBody}
+                                    {sourceBody()}
                                   </button>
                                 ) : (
                                   <span class="event-source" title={`from ${ev.source}`}>
-                                    {sourceBody}
+                                    {sourceBody()}
                                   </span>
                                 )}
                               </Show>

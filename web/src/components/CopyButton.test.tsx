@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render } from '@solidjs/testing-library'
+import { flush } from 'solid-js'
+import { cleanup, fireEvent, render } from '../testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CopyButton from './CopyButton'
 
@@ -60,6 +61,7 @@ describe('CopyButton', () => {
     expect(status.textContent).toBe('') // nothing announced until a copy happens
     fireEvent.click(btn)
     await Promise.resolve()
+    flush()
     // After a successful copy the live region populates, so a screen reader hears the confirmation.
     expect(status.textContent).toBe('Copied to clipboard')
   })

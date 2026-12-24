@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup, createEffect, For, on, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import { streamLogs, type LogEntry } from '../api'
 import { ansiStyleToCss, hasAnsi, parseAnsi } from '../ansi'
 import { readRawPref, writePref } from '../prefs'
@@ -38,6 +38,12 @@ interface Props {
 // LogViewer tails a resource's logs over SSE, auto-scrolling to the newest line. For workloads the
 // server merges all descendant pods into one stream; the pod label disambiguates the lines.
 export default function LogViewer(props: Props) {
+  // The tailed resource, stable while its identity is. A cluster-wide view can move between same-named
+  // pods in different namespaces, so the name alone does not identify it.
+  const target = createMemo(
+    () => ({ ctx: props.ctx, namespace: props.namespace, kind: props.kind, name: props.name }),
+    { equals: (a, b) => a.ctx === b.ctx && a.namespace === b.namespace && a.kind === b.kind && a.name === b.name },
+  )
   const [lines, setLines] = createSignal<LogEntry[]>([])
   const [error, setError] = createSignal(false)
   // The one-shot `previous` dump signals `done` when it has finished; a finished dump with no lines
@@ -72,7 +78,11 @@ export default function LogViewer(props: Props) {
     !props.aggregated && containerCount() > 1 && !props.containers.includes('main')
       ? ALL_CONTAINERS
       : defaultLogContainer(props.containers)
-  const [container, setContainer] = createSignal(initialContainer())
+  // Reset by the target only: a container joining the same pod must not discard the operator's pick.
+  const [container, setContainer] = createSignal(() => {
+    target()
+    return untrack(initialContainer)
+  })
   // The merged all-container view (single pod) — labels each line by container and timestamp-orders
   // them, since the per-container tail dumps otherwise arrive grouped, not interleaved.
   const combined = createMemo(() => container() === ALL_CONTAINERS)
@@ -82,7 +92,10 @@ export default function LogViewer(props: Props) {
   const groupKey = (l: LogEntry) => (combined() ? l.container ?? '' : l.pod)
   const groupNoun = () => (combined() ? 'container' : 'pod')
   // Show the previous (crashed) container's logs — where a CrashLoopBackOff reason lives.
-  const [previous, setPrevious] = createSignal(false)
+  const [previous, setPrevious] = createSignal(() => {
+    target()
+    return false
+  })
   // Client-side line filter ("grep"): hide lines not containing this substring.
   const [filter, setFilter] = createSignal('')
   // Case-sensitive matching for the filter (off by default — most triage is case-insensitive, but
@@ -104,7 +117,7 @@ export default function LogViewer(props: Props) {
   // column ON when entering combined mode, honestly reflected in the toggle and still overridable — the
   // user asked for "combined log of all containers sorted by timestamps", and the sort is invisible
   // without the stamps. Only fires on the transition INTO combined, so a deliberate toggle-off sticks.
-  createEffect(on(combined, (c) => { if (c) setTimestamps(true) }))
+  createEffect(combined, (c) => { if (c) setTimestamps(true) })
   // Soft-wrap long lines (default) vs. single-line-per-entry with horizontal scroll. Operators reading
   // structured/columnar logs (or stack traces) often want no-wrap so column alignment survives and one
   // 4 KB line can't push everything else off-screen. Persisted (a display habit, unlike the per-pod
@@ -237,30 +250,14 @@ export default function LogViewer(props: Props) {
     }
   }
 
-  // Reset container + previous toggle whenever the target pod changes. A cluster-wide view can move
-  // between same-named pods in different namespaces, so the name alone does not identify it.
-  createEffect(
-    on(
-      [() => props.ctx, () => props.namespace, () => props.kind, () => props.name],
-      () => {
-        setContainer(initialContainer())
-        setPrevious(false)
-        setFilter('')
-        setCaseSensitive(false)
-        setHiddenGroups(new Set<string>())
-        setErrorCursor(-1)
-      },
-    ),
-  )
+  createEffect(target, () => {
+    setFilter('')
+    setCaseSensitive(false)
+    setHiddenGroups(new Set<string>())
+    setErrorCursor(-1)
+  })
 
-  createEffect(() => {
-    // Re-subscribe whenever the target context, resource, container, or previous toggle changes.
-    const ctx = props.ctx
-    const ns = props.namespace
-    const kind = props.kind
-    const name = props.name
-    const c = container()
-    const prev = previous()
+  createEffect(() => [target(), container(), previous()] as const, ([{ ctx, namespace, kind, name }, c, prev]) => {
     const resume = createLogResume()
     setLines([])
     setError(false)
@@ -272,20 +269,18 @@ export default function LogViewer(props: Props) {
     // timer, unlike an animation frame, still runs in a hidden tab.
     let pending: LogEntry[] = []
     let timer: ReturnType<typeof setTimeout> | undefined
-    const flush = () => {
+    const commit = () => {
       clearTimeout(timer)
       const batch = pending
       if (batch.length === 0) return
       pending = []
       onScroll() // a move the browser has not reported yet must not be snapped away
       setLines((prev) => [...prev, ...batch].slice(-LOG_BUFFER_CAPACITY))
-      if (pinned()) toBottom()
-      // While scrolled up, count incoming lines so the Latest button can advertise the backlog.
-      else setUnseenLines((n) => Math.min(n + batch.length, 999))
+      setUnseenLines((n) => Math.min(n + batch.length, 999))
     }
     const close = streamLogs(
       ctx,
-      ns,
+      namespace,
       kind,
       name,
       { tailLines: 200, container: c || undefined, previous: prev },
@@ -294,16 +289,16 @@ export default function LogViewer(props: Props) {
           setError(false) // a line arriving means the stream recovered
           setGone(false) // a same-name re-create resumed streaming — the notice is stale
           if (!resume.accept(entry)) return
-          if (pending.push(entry) === 1) timer = setTimeout(flush, COMMIT_INTERVAL_MS)
+          if (pending.push(entry) === 1) timer = setTimeout(commit, COMMIT_INTERVAL_MS)
         },
         error: () => setError(true),
-        // Flush first: both notices read differently when no line has arrived.
+        // Commit first: both notices read differently when no line has arrived.
         done: () => {
-          flush()
+          commit()
           setCompleted(true)
         },
         gone: () => {
-          flush()
+          commit()
           setGone(true)
         },
         open: () => {
@@ -313,25 +308,30 @@ export default function LogViewer(props: Props) {
         },
       },
     )
-    onCleanup(() => {
+    return () => {
       close()
       clearTimeout(timer)
-    })
+    }
+  })
+
+  // The tail can be measured only once the new lines are in the DOM. While scrolled up, the backlog count
+  // stays for the Latest button.
+  createEffect(lines, () => {
+    if (!untrack(pinned)) return
+    toBottom()
+    setUnseenLines(0)
   })
 
   // Coming back to the Logs tab after viewing Manifest/Events should land on the newest line —
   // even if the user had previously scrolled up, opening the tab is a "show me what's happening
   // now" signal. Re-pin and snap on each visibility transition into true.
   createEffect(
-    on(
-      () => props.visible !== false,
-      (visible) => {
-        if (visible) {
-          setPinned(true)
-          requestAnimationFrame(toBottom)
-        }
-      },
-    ),
+    () => props.visible !== false,
+    (visible) => {
+      if (!visible) return
+      setPinned(true)
+      requestAnimationFrame(toBottom)
+    },
   )
 
   return (
@@ -370,9 +370,8 @@ export default function LogViewer(props: Props) {
         </Show>
         <Show when={!props.aggregated && props.restarts > 0}>
           <button
-            class="logs-prev"
-            classList={{ active: previous() }}
-            aria-pressed={previous()}
+            class={['logs-prev', { active: previous() }]}
+            aria-pressed={`${previous()}`}
             onClick={() => setPrevious((p) => !p)}
             title="Logs from before the last restart"
           >
@@ -380,18 +379,16 @@ export default function LogViewer(props: Props) {
           </button>
         </Show>
         <button
-          class="logs-ts"
-          classList={{ active: timestamps() }}
-          aria-pressed={timestamps()}
+          class={['logs-ts', { active: timestamps() }]}
+          aria-pressed={`${timestamps()}`}
           onClick={() => setTimestamps((t) => !t)}
           title="Show timestamps"
         >
           timestamps
         </button>
         <button
-          class="logs-wrap"
-          classList={{ active: wrap() }}
-          aria-pressed={wrap()}
+          class={['logs-wrap', { active: wrap() }]}
+          aria-pressed={`${wrap()}`}
           onClick={toggleWrap}
           title={wrap() ? 'Stop wrapping lines — scroll sideways instead' : 'Wrap long lines'}
         >
@@ -414,9 +411,8 @@ export default function LogViewer(props: Props) {
           />
           {/* Case-sensitivity toggle for the filter, styled like the previous/timestamps chips. */}
           <button
-            class="logs-case"
-            classList={{ active: caseSensitive() }}
-            aria-pressed={caseSensitive()}
+            class={['logs-case', { active: caseSensitive() }]}
+            aria-pressed={`${caseSensitive()}`}
             onClick={() => setCaseSensitive((c) => !c)}
             // The visible "Aa" glyph is its only accessible name otherwise — cryptic to a screen
             // reader (the sibling chips spell out "previous"/"timestamps"/"wrap"); title isn't a
@@ -435,9 +431,8 @@ export default function LogViewer(props: Props) {
             <For each={LEVEL_ORDER}>
               {(lvl) => (
                 <button
-                  class={`logs-level log-level-${lvl}`}
-                  classList={{ off: hiddenLevels().has(lvl) }}
-                  aria-pressed={!hiddenLevels().has(lvl)}
+                  class={[`logs-level log-level-${lvl}`, { off: hiddenLevels().has(lvl) }]}
+                  aria-pressed={`${!hiddenLevels().has(lvl)}`}
                   onClick={() => toggleLevel(lvl)}
                   title={hiddenLevels().has(lvl) ? `Show ${lvl} lines` : `Hide ${lvl} lines`}
                 >
@@ -462,15 +457,14 @@ export default function LogViewer(props: Props) {
           </Show>
           <Show when={filtering()}>
             <span
-              class="logs-count"
-              classList={{ none: visibleLines().length === 0 }}
+              class={['logs-count', { none: visibleLines().length === 0 }]}
               title={`${visibleLines().length} of ${lines().length} lines shown — the rest are hidden by filters`}
             >
               {visibleLines().length}/{lines().length}
             </span>
           </Show>
           <Show when={error()}>
-            <span class="logs-error" classList={{ notice: gentle() }}>
+            <span class={['logs-error', { notice: gentle() }]}>
               {gentle() ? 'no logs yet' : 'stream interrupted'}
             </span>
           </Show>
@@ -506,9 +500,8 @@ export default function LogViewer(props: Props) {
           <For each={presentGroups()}>
             {(key) => (
               <button
-                class="logs-pod-chip"
-                classList={{ off: hiddenGroups().has(key) }}
-                aria-pressed={!hiddenGroups().has(key)}
+                class={['logs-pod-chip', { off: hiddenGroups().has(key) }]}
+                aria-pressed={`${!hiddenGroups().has(key)}`}
                 title={`${key}\n${hiddenGroups().has(key) ? 'click to show' : 'click to hide'} · shift-click to show only this ${groupNoun()}`}
                 onClick={(e) => (e.shiftKey ? soloGroup(key) : toggleGroup(key))}
               >
@@ -519,7 +512,7 @@ export default function LogViewer(props: Props) {
           </For>
         </div>
       </Show>
-      <pre ref={pre} class="logs-body" classList={{ 'no-wrap': !wrap() }} onScroll={onScroll} tabindex="0">
+      <pre ref={pre} class={['logs-body', { 'no-wrap': !wrap() }]} onScroll={onScroll} tabindex="0">
         <For each={visibleLines()}>
           {(l) => {
             // A structured line — JSON ({…}) or logfmt (key=value) — renders message-first instead of

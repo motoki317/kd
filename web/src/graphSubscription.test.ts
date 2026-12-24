@@ -1,5 +1,4 @@
-import { createRoot, createSignal } from 'solid-js'
-import { createStore } from 'solid-js/store'
+import { createRoot, createSignal, createStore, flush } from 'solid-js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GraphStreamHandlers } from './api'
 import type { ConnState } from './clusterSession'
@@ -51,7 +50,6 @@ function mountSubscription() {
       setHealthFilter,
       setKindFilter,
       setSelectionHistory,
-      graph,
       setGraph,
       recordSummary: () => {},
       capacity,
@@ -65,6 +63,7 @@ function mountSubscription() {
 
     return {
       dispose,
+      graph,
       setNamespace,
       selectedId,
       setSelectedId,
@@ -79,6 +78,20 @@ function mountSubscription() {
 }
 
 describe('createGraphSubscription', () => {
+  it('keeps both patches when two arrive before an update is drawn', async () => {
+    const mounted = mountSubscription()
+    try {
+      await Promise.resolve()
+      const pod = (id: string) => ({ id, kind: 'Pod', name: id, namespace: 'shop', health: 'Healthy' as const })
+      graphStream.handlers!.patch({ upsertNodes: [pod('web-a')] })
+      graphStream.handlers!.patch({ upsertNodes: [pod('web-b')] })
+      flush()
+      expect(Object.keys(mounted.graph.nodes)).toEqual(['web-a', 'web-b'])
+    } finally {
+      mounted.dispose()
+    }
+  })
+
   it('preserves a selection made after the initial snapshot when a replacement snapshot arrives', async () => {
     const mounted = mountSubscription()
 
@@ -91,8 +104,11 @@ describe('createGraphSubscription', () => {
         edges: [],
       }
       handlers!.snapshot(snapshot)
+      flush()
       mounted.setSelectedId('pod-uid')
+      flush()
       handlers!.snapshot(snapshot)
+      flush()
       expect(mounted.selectedId()).toBe('pod-uid')
     } finally {
       mounted.dispose()
@@ -115,9 +131,12 @@ describe('createGraphSubscription', () => {
         health: 'Healthy' as const,
       }
       handlers!.snapshot(snapshot)
+      flush()
       handlers!.capacity?.({ nodes: [capacityNode] })
       mounted.setSelectedId(capacityNode.id)
+      flush()
       handlers!.snapshot(snapshot)
+      flush()
       expect(mounted.selectedId()).toBe(capacityNode.id)
     } finally {
       mounted.dispose()
@@ -135,12 +154,18 @@ describe('createGraphSubscription', () => {
     try {
       await Promise.resolve()
       graphStream.handlers!.snapshot(shop)
+      flush()
       mounted.setSelectedId('pod-uid')
+      flush()
       mounted.setSearch('web')
+      flush()
       mounted.setSelectionHistory(['earlier-uid'])
+      flush()
       graphStream.handlers!.error!()
+      flush()
 
       mounted.reconnect()
+      flush()
       expect(mounted.selectedId()).toBe('pod-uid')
       expect(mounted.search()).toBe('web')
       expect(mounted.selectionHistory()).toEqual(['earlier-uid'])
@@ -156,18 +181,26 @@ describe('createGraphSubscription', () => {
     try {
       await Promise.resolve()
       graphStream.handlers!.snapshot(shop)
+      flush()
       mounted.setSelectedId('pod-uid')
+      flush()
       expect(mounted.selectionDeleted()).toBe(false)
 
       mounted.setSearch('web')
+      flush()
       mounted.setNamespace('team-a')
+      flush()
       expect(mounted.search()).toBe('')
       expect(mounted.selectionDeleted()).toBe(false)
 
       mounted.setNamespace('shop')
+      flush()
       graphStream.handlers!.snapshot(shop)
+      flush()
       mounted.setSelectedId('pod-uid')
+      flush()
       graphStream.handlers!.patch({ removeNodeIds: ['pod-uid'] })
+      flush()
       expect(mounted.selectionDeleted()).toBe(true)
     } finally {
       mounted.dispose()

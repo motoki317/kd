@@ -9,8 +9,7 @@
 // real-time truth while every other row (and the open one the instant you left) showed the ≤15s-stale
 // poll; navigating in/out of a namespace whose health changed in that window flapped its dot and count.
 
-import { createMemo, type Accessor } from 'solid-js'
-import { createStore } from 'solid-js/store'
+import { createMemo, createStore, type Accessor } from 'solid-js'
 import type { NamespaceInfo, NamespaceSummary } from './api'
 import { mergeNamespaceHealth, type LiveHealth } from './ns'
 
@@ -30,7 +29,9 @@ export function createLiveHealth(deps: {
   // same-named namespace across clusters impossible to cross-contaminate.
   const recordSummary = (eventCtx: string, ns: string, summary: NamespaceSummary) => {
     if (eventCtx !== ctx()) return
-    setLiveByNs(ns, { health: summary.health, nonReady: summary.nonReady, gen: pollGen(), ctx: eventCtx })
+    setLiveByNs((live) => {
+      live[ns] = { health: summary.health, nonReady: summary.nonReady, gen: pollGen(), ctx: eventCtx }
+    })
   }
 
   // A single glitch-free memo folding the three sources (poll list + live cache + poll generation),

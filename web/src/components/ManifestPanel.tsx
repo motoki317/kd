@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal, For, Index, on, Show, Suspense } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
 import { fetchResource, isForbidden, type ManifestFormat } from '../api'
 import { splitByMatch } from '../logs'
 import { computeFolds, mergeMatchRuns, splitManifestLines, type FoldRegion, type ManifestLine, type MatchRun, type Span } from '../manifestSyntax'
@@ -40,20 +40,34 @@ export default function ManifestPanel(props: {
   const [format, setFormat] = createSignal<ManifestFormat>('yaml')
   // Refs so the format radiogroup's arrow keys can move DOM focus to follow the roving tabindex.
   const formatRefs: Partial<Record<ManifestFormat, HTMLButtonElement>> = {}
-  const [detail] = createResource(
-    () => (props.resKey ? { ...props.resKey, format: format() } : null),
-    (k) => fetchResource(k.ctx, k.ns, k.kind, k.name, k.format),
-  )
+  const request = createMemo(() => (props.resKey ? { ...props.resKey, format: format() } : null))
+  const response = createMemo(() => {
+    const r = request()
+    return r ? fetchResource(r.ctx, r.ns, r.kind, r.name, r.format) : null
+  })
+  // The settled answer to the current request, null while it loads. A plain signal, because the find
+  // field and the copy button read it too: a read of the pending response there would suspend the
+  // drawer's own boundary, not just the manifest body.
+  const [detail, setDetail] = createSignal<{ text?: string; error?: unknown } | null>(() => {
+    request()
+    return null
+  })
+  createEffect(response, {
+    effect: (text) => {
+      if (text !== null) setDetail({ text })
+    },
+    error: (error) => {
+      setDetail({ error })
+    },
+  })
   // Within-manifest search: long YAMLs hide an env var or a strategy buried 80 lines down. Resets
-  // on selection change so the query doesn't follow into a new resource's manifest. The memo guards
-  // detail.error the same way the events list does — the resource throws on read when errored.
+  // on selection change so the query doesn't follow into a new resource's manifest.
   const [manifestQuery, setManifestQuery] = createSignal('')
   // 0-based index of the "current" highlighted match within the manifest. Pressing Enter in the
   // find field scrolls to the next match and bumps this index; the matching <mark> gets a stronger
   // styling so the operator can tell "this is where you are" vs the other matches.
   const [manifestMatchIdx, setManifestMatchIdx] = createSignal(0)
-  // Collapsed fold headers (by line index). Declared above the nodeId effect so that eager effect can
-  // reset it without hitting the temporal dead zone. A line index only means something for one
+  // Collapsed fold headers (by line index). A line index only means something for one
   // (resource, format) pairing, so both resets clear it (see the format effect below).
   const [collapsed, setCollapsed] = createSignal<ReadonlySet<number>>(EMPTY_FOLDS)
   const toggleFold = (line: number) =>
@@ -64,33 +78,28 @@ export default function ManifestPanel(props: {
     })
   let sectionEl: HTMLElement | undefined
   createEffect(
-    on(
-      () => props.nodeId,
-      () => {
-        setManifestQuery('')
-        setManifestMatchIdx(0)
-        setCollapsed(EMPTY_FOLDS)
-        // Scroll back to the top too — a scrolled-down manifest must not carry the operator's prior
-        // position into a fresh resource.
-        const mp = sectionEl?.querySelector('.manifest') as HTMLElement | null
-        if (mp) mp.scrollTop = 0
-      },
-    ),
+    () => props.nodeId,
+    () => {
+      setManifestQuery('')
+      setManifestMatchIdx(0)
+      setCollapsed(EMPTY_FOLDS)
+      // Scroll back to the top too — a scrolled-down manifest must not carry the operator's prior
+      // position into a fresh resource.
+      const mp = sectionEl?.querySelector('.manifest') as HTMLElement | null
+      if (mp) mp.scrollTop = 0
+    },
   )
   // YAML and JSON line up differently, so neither a fold (keyed by line index) nor a match index can
   // carry across a format flip. defer: true keeps the initial render — both already start empty.
-  createEffect(on(format, () => {
+  createEffect(format, () => {
     setCollapsed(EMPTY_FOLDS)
     setManifestMatchIdx(0)
-  }, { defer: true }))
-  // The manifest body read WITHOUT suspending. This memo is EAGER (created at panel init, outside the
-  // <Suspense> below), so reading the suspending detail() here would register the suspend with the
-  // drawer's OUTER boundary (App wraps the whole drawer) — and every manifest refetch would then detach
-  // + re-insert the drawer DOM, replaying its slide-in ("the sidebar keeps re-opening"). Reading
-  // .latest gated on state is the same stale-while-revalidating trick loadedEvents uses: it never
-  // suspends. The genuine first-load fallback still belongs to the INNER <Suspense>, whose <pre> body
-  // reads detail() directly.
-  const manifestText = createMemo(() => (detail.state === 'ready' || detail.state === 'refreshing' ? detail.latest ?? '' : ''))
+  }, { defer: true })
+  // Keeps the last text while the other format loads, so the match count does not flash "no matches".
+  const manifestText = createMemo<string>((prev) => {
+    const d = detail()
+    return d ? (d.text ?? '') : (prev ?? '')
+  })
   // One entry per source line, syntax-tokenized. Keyed on (text, format) only, so typing in find or
   // toggling a fold never re-tokenizes. Above the size ceiling each line keeps a single plain token
   // (no coloring) — folding and find need only the line text, not its colors.
@@ -108,7 +117,6 @@ export default function ManifestPanel(props: {
   // Every source line becomes a row. Each row's match index is precomputed (not a render-time counter a
   // keyed <For> would not reset).
   const rows = createMemo<Row[]>(() => {
-    if (detail.error) return []
     const q = manifestQuery()
     let mi = 0
     return lines().map(({ text, tokens }) => ({
@@ -144,23 +152,20 @@ export default function ManifestPanel(props: {
     if (total === 0) return
     const next = (manifestMatchIdx() + dir + total) % total
     setManifestMatchIdx(next)
-    queueMicrotask(() => scrollManifestMatch(next))
+    scrollManifestMatch(next)
   }
   // On a query change, reset to the first match AND scroll it into view — so typing reveals the first
   // hit immediately, the way the browser's own find does. Without the scroll the count read "1/3"
   // while the manifest stayed pinned at the top with the hit below the fold, and the first Enter then
-  // appeared to skip straight to "2/3". Deferred a microtask so the freshly-rendered <mark>s exist
-  // before we scroll. Placed below scrollManifestMatch/manifestMatchCount so the eager `on` (defer:
-  // false) doesn't reference them in the temporal dead zone.
-  createEffect(on(manifestQuery, () => {
+  // appeared to skip straight to "2/3".
+  createEffect(manifestQuery, () => {
     setManifestMatchIdx(0)
-    if (manifestQuery() && manifestMatchCount() > 0) queueMicrotask(() => scrollManifestMatch(0))
-  }))
+    scrollManifestMatch(0)
+  })
 
   return (
     <section
-      class="manifest-section"
-      classList={{ hidden: !props.active }}
+      class={['manifest-section', { hidden: !props.active }]}
       ref={sectionEl}
       role="tabpanel"
       id="drawer-tabpanel-manifest"
@@ -188,9 +193,9 @@ export default function ManifestPanel(props: {
               <button
                 ref={(el) => (formatRefs[f] = el)}
                 role="radio"
-                aria-checked={format() === f}
+                aria-checked={`${format() === f}`}
                 tabindex={format() === f ? 0 : -1}
-                classList={{ active: format() === f }}
+                class={{ active: format() === f }}
                 onClick={() => setFormat(f)}
               >
                 {f.toUpperCase()}
@@ -220,22 +225,21 @@ export default function ManifestPanel(props: {
           }}
         />
         <Show when={manifestQuery()}>
-          <span class="manifest-find-count" classList={{ none: manifestMatchCount() === 0 }}>
+          <span class={['manifest-find-count', { none: manifestMatchCount() === 0 }]}>
             {manifestMatchCount() === 0
               ? 'no matches'
               : `${manifestMatchIdx() + 1}/${manifestMatchCount()}`}
           </span>
         </Show>
-        <CopyButton text={() => detail() ?? ''} title="Copy manifest" />
+        <CopyButton text={manifestText} disabled={!detail()?.text} title="Copy manifest" />
       </div>
-      <Suspense fallback={<div class="drawer-loading">loading…</div>}>
-        {/* detail() throws if the fetch errored, so check detail.error before reading it.
-            Same 403 split as the events tab: a policy denial names itself. */}
+      <Show when={detail()} fallback={<div class="drawer-loading">loading…</div>}>
+        {/* Same 403 split as the events tab: a policy denial names itself. */}
         <Show
-          when={!detail.error && detail() != null}
+          when={detail()?.text !== undefined}
           fallback={
             <div class="drawer-loading">
-              {isForbidden(detail.error) ? 'Access denied — your kd role can\'t read this manifest.' : 'unavailable'}
+              {isForbidden(detail()?.error) ? 'Access denied — your kd role can\'t read this manifest.' : 'unavailable'}
             </div>
           }
         >
@@ -243,28 +247,26 @@ export default function ManifestPanel(props: {
             {/* One row per visible line: a fold gutter + the syntax-colored line. A collapsed header
                 shows a "⋯ N lines" affordance in place of its hidden body. Search hits wrap their spans
                 in a <mark> whose index drives the "current" emphasis. */}
-            {/* <Index>, not <For>: rows() yields fresh objects on every find edit, and a
+            {/* keyed={false}: rows() yields fresh objects on every find edit, and a
                 reference-keyed <For> would rebuild all rows, which destroys the scroll container's
                 children and snaps scrollTop to the top. Keying by POSITION reuses every .mf-row node. */}
-            <Index each={rows()}>
+            <For each={rows()} keyed={false}>
               {(row, i) => {
                 const region = () => foldByHeader().get(i)
                 const isCollapsed = () => activeFolds().has(i)
                 const isHidden = () => hiddenLines().has(i)
                 return (
                 <div
-                  class="mf-row"
-                  classList={{ 'mf-collapsed': isCollapsed(), 'mf-hidden': isHidden() }}
-                  aria-hidden={isHidden() || undefined}
+                  class={['mf-row', { 'mf-collapsed': isCollapsed(), 'mf-hidden': isHidden() }]}
+                  aria-hidden={isHidden() ? 'true' : undefined}
                   style={{ '--mf-indent': row().indent }}
                 >
                   <button
-                    class="mf-fold"
-                    classList={{ 'mf-fold-leaf': !region() }}
+                    class={['mf-fold', { 'mf-fold-leaf': !region() }]}
                     tabindex={-1}
-                    aria-hidden={!region()}
+                    aria-hidden={`${!region()}`}
                     aria-label={isCollapsed() ? 'Expand field' : 'Collapse field'}
-                    aria-expanded={region() ? !isCollapsed() : undefined}
+                    aria-expanded={region() ? `${!isCollapsed()}` : undefined}
                     onClick={() => region() && toggleFold(i)}
                   >
                     {region() ? (isCollapsed() ? '▸' : '▾') : ''}
@@ -273,7 +275,7 @@ export default function ManifestPanel(props: {
                     <For each={row().runs}>
                       {(run) =>
                         run.match ? (
-                          <mark class="manifest-match" classList={{ current: run.matchIndex === manifestMatchIdx() }}>
+                          <mark class={['manifest-match', { current: run.matchIndex === manifestMatchIdx() }]}>
                             <For each={run.spans}>{(s) => renderSpan(s)}</For>
                           </mark>
                         ) : (
@@ -292,10 +294,10 @@ export default function ManifestPanel(props: {
                 </div>
                 )
               }}
-            </Index>
+            </For>
           </pre>
         </Show>
-      </Suspense>
+      </Show>
     </section>
   )
 }

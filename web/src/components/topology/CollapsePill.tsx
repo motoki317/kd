@@ -55,11 +55,10 @@ export default function CollapsePill(props: {
 
   return (
     <g
-      class="collapse-pill"
-      classList={{
+      class={['collapse-pill', {
         faded: faded(),
         expanded: props.meta.expanded,
-      }}
+      }]}
       style={{ transform: `translate(${props.node.x - props.node.width / 2}px, ${props.node.y - props.node.height / 2}px)` }}
       // A real, keyboard-operable button: it's the ONLY way to reveal a folded cluster
       // (pills are excluded from search-nav, so unlike a graph node there's no
@@ -77,7 +76,7 @@ export default function CollapsePill(props: {
                 : ''
             }`
       }
-      aria-expanded={props.meta.expanded}
+      aria-expanded={`${props.meta.expanded}`}
       onClick={() => props.onToggle()}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {

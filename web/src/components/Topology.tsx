@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show, createEffect, on, onCleanup, onMount } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, onCleanup, onFlush, onSettled, Show, untrack } from 'solid-js'
 import {
   connGroups,
   kindGroups,
@@ -269,19 +269,19 @@ export default function Topology(props: Props) {
   // Expanding a node row reveals its per-pod bullets (much taller); collapsing folds them back (much
   // shorter). EITHER way, re-fit the viewport to that row's new box: on expand the operator sees the
   // pods they just opened, and on collapse they zoom back IN to the node instead of being stranded at
-  // the zoomed-out scale the expanded row needed (the user's "zoom back to the collapsed node"). capRows()
-  // is read AFTER toggling — the memo recomputes synchronously, so the box already reflects the new
-  // (expanded or collapsed) geometry; the rAF lets the layout/DOM settle before fitting.
+  // the zoomed-out scale the expanded row needed (the user's "zoom back to the collapsed node"). the
+  // fit waits for the flush, so capRows() already holds the new (expanded or collapsed) geometry.
   const toggleCapRow = (host: string) => {
     toggleCluster(`host:${host}`)
-    if (!svg) return
-    const r = capRows().find((row) => row.host === host)
-    if (!r) return
-    // Expand and collapse re-fit differently. Collapse → a short row; fitCapBox centres it (zoom back IN
-    // to the node). Expand → a row stacked tall with per-pod cards; centring its full height would crush
-    // the width-proportional bars (see fitCapRowExpanded), so drive that fit from the width and top-anchor.
-    if (expandedClusters().has(`host:${host}`)) fitCapRowExpanded(r)
-    else fitCapBox({ x: r.x, y: r.y, width: r.width, height: r.height })
+    onFlush(() => {
+      const r = capRows().find((row) => row.host === host)
+      if (!r) return
+      // Expand and collapse re-fit differently. Collapse → a short row; fitCapBox centres it (zoom back IN
+      // to the node). Expand → a row stacked tall with per-pod cards; centring its full height would crush
+      // the width-proportional bars (see fitCapRowExpanded), so drive that fit from the width and top-anchor.
+      if (expandedClusters().has(`host:${host}`)) fitCapRowExpanded(r)
+      else fitCapBox({ x: r.x, y: r.y, width: r.width, height: r.height })
+    })
   }
   // Expanding a node reveals its per-pod cards, stacking the row to (potentially) thousands of px tall.
   // Fitting that whole height (the prior behaviour) crushed the WIDTH-proportional bars — the entire point
@@ -499,12 +499,8 @@ export default function Topology(props: Props) {
     const el = kindsRowEl
     if (el) setKindsEdges(scrollEdges(el.scrollLeft, el.scrollWidth, el.clientWidth))
   }
-  // Recompute when the chip set changes (a namespace/view switch changes how many kinds overflow). The
-  // <For> commits a tick after kindChips(), so defer the DOM measure to the microtask queue.
-  createEffect(() => {
-    kindChips() // track
-    queueMicrotask(updateKindsEdges)
-  })
+  // Recompute when the chip set changes (a namespace/view switch changes how many kinds overflow).
+  createEffect(kindChips, () => updateKindsEdges())
   let selFitFrame = 0 // rAF handle for the deferred selection-fit
   // A selection-fit waiting for the canvas to reach its post-drawer width. Opening the drawer mounts
   // a flex sibling that shrinks the SVG, but the mount+reflow lands an unpredictable frame or two
@@ -513,7 +509,7 @@ export default function Topology(props: Props) {
   // (the reported "zoom centres on the canvas incl. the hidden part"). Instead the selection-fit is
   // run from the SVG ResizeObserver, which fires exactly when that shrink lands (width then settled),
   // or immediately when the drawer is already open (re-selection, no resize to wait for).
-  let pendingSelFit: { inSet: { x: number; y: number; width: number; height: number }[]; focus?: { x: number; y: number } } | null = null
+  let pendingSelFit = false
   const runSelFit = () => {
     if (!pendingSelFit || !svg) return
     // Only fit once the canvas is actually in its drawer-open (shrunk) state. The drawer mounts a
@@ -523,9 +519,19 @@ export default function Topology(props: Props) {
     // when the drawer's shrink lands. (mainW unknown → no occlusion to wait for → fit immediately.)
     const mainW = svg.closest('.main')?.clientWidth
     if (mainW != null && svg.getBoundingClientRect().width >= mainW - 1) return
-    const { inSet, focus } = pendingSelFit
-    pendingSelFit = null
-    animateTo(fitNodeSetFloored(inSet, selectionMaxScale, focus))
+    pendingSelFit = false
+    // Sampled here, not in the selection effect: a fold that hides the selection opens one flush after it.
+    const inSet = layout().nodes.filter((n) => related()?.nodes.has(n.id))
+    if (inSet.length === 0) {
+      if (!animating()) reclamp()
+      return
+    }
+    // Frame the selected subtree, but never below the legible floor: a resource whose related
+    // subtree spans the whole namespace would otherwise zoom out to a speck (the operator's "click
+    // a large resource and it gets too small"). When floored, centre on the SELECTED card itself so
+    // it stays viewable, with as much of the surrounding subtree in view as the floor allows.
+    const sel = inSet.find((n) => n.id === props.selectedId)
+    animateTo(fitNodeSetFloored(inSet, selectionMaxScale, sel ? { x: sel.x, y: sel.y } : undefined))
   }
   let cardClickTimer: ReturnType<typeof setTimeout> | undefined // deferred deselect, cancelled by dblclick
   onCleanup(() => {
@@ -551,10 +557,8 @@ export default function Topology(props: Props) {
   // immediately and must NOT arm the freshData wait, or the fit would never fire.
   let freshData = true
   const relKey = () => [...(props.relFilter ?? EMPTY_RELS)].sort().join(',')
-  createEffect(() => {
-    const l = layout()
-    const scope = props.scope ?? ''
-    const lk = `${props.groupBy ?? ''}|${relKey()}|${props.showOrphaned ? 'o' : ''}`
+  const arrangement = () => `${props.groupBy ?? ''}|${relKey()}|${props.showOrphaned ? 'o' : ''}`
+  createEffect(() => [layout(), props.scope ?? '', arrangement()] as const, ([l, scope, lk]) => {
     if (scope !== fitScope) {
       fitScope = scope
       layoutKey = lk
@@ -571,8 +575,9 @@ export default function Topology(props: Props) {
       return
     }
     if (!pendingFit || !freshData) return
-    if (props.selectedId) {
-      pendingFit = false // selection-fit owns this scope's first frame; don't also fit-all
+    // A selection frames itself, except in the Kind view. So a link that opens with one still needs the first fit.
+    if (!firstFit && untrack(() => props.selectedId)) {
+      pendingFit = false
       return
     }
     pendingFit = false
@@ -580,13 +585,12 @@ export default function Topology(props: Props) {
     // overflows vertically (top-anchored, scroll down) instead of shrinking to fit the height into an
     // unreadable speck. Still never below MIN_FIT_SCALE, never above 1.4. (The 60px padding is the only
     // edge margin — no extra breathing factor here, so the width is used to maximise text size.)
-    const target = fitNodeSetFloored([layoutBox(l)], 1.4, { x: 0, y: 0 })
-    if (firstFit) {
-      firstFit = false
-      snapTo(target)
-    } else {
-      animateTo(target)
-    }
+    untrack(() => {
+      const target = fitNodeSetFloored([layoutBox(l)], 1.4, { x: 0, y: 0 })
+      if (firstFit) snapTo(target)
+      else animateTo(target)
+    })
+    firstFit = false
   })
 
   // Track SVG size so resizes keep the graph on-screen. Drawer open/close and window
@@ -598,7 +602,7 @@ export default function Topology(props: Props) {
   // opening; an already-selected resource still needs this clamp. Debounce via rAF so a continuous
   // resize (window drag) doesn't fight the animation.
   // Guarded for jsdom (no ResizeObserver).
-  onMount(() => {
+  onSettled(() => {
     if (!svg || typeof ResizeObserver === 'undefined') return
     let rafId = 0
     const ro = new ResizeObserver(() => {
@@ -623,10 +627,10 @@ export default function Topology(props: Props) {
     })
     ro.observe(svg)
     if (toolbarEl) ro.observe(toolbarEl)
-    onCleanup(() => {
+    return () => {
       if (rafId) cancelAnimationFrame(rafId)
       ro.disconnect()
-    })
+    }
   })
 
   // When the selection changes, smoothly frame the selected resource's full subtree (computed by
@@ -635,14 +639,14 @@ export default function Topology(props: Props) {
   // is the operator's way of saying "show me the next resource", so re-fitting to fit-all here just
   // throws the viewport away and forces them to re-zoom (the Fit button / double-click still fit on demand).
   createEffect(
-    on(
-      () => props.selectedId,
-      (id) => {
+    () => props.selectedId,
+    (id) =>
+      // One fit per selection: a later layout must not run it again.
+      untrack(() => {
         if (!svg) return
-        const l = layout()
-        if (l.width === 0) return
+        if (layout().width === 0) return
         if (!id) {
-          pendingSelFit = null // deselect: drop any fit waiting on the drawer so it can't fire late
+          pendingSelFit = false // deselect: drop any fit waiting on the drawer so it can't fire late
           return
         }
         // Nodes view: an expanded pod frames its bullet's readable bar region regardless of whether
@@ -662,30 +666,21 @@ export default function Topology(props: Props) {
           }
           return
         }
-        const r = related()
-        if (!r) return
-        const inSet = l.nodes.filter((n) => r.nodes.has(n.id))
-        if (inSet.length === 0) return
-        // Frame the selected subtree, but never below the legible floor: a resource whose related
-        // subtree spans the whole namespace would otherwise zoom out to a speck (the operator's "click
-        // a large resource and it gets too small"). When floored, centre on the SELECTED card itself so
-        // it stays viewable, with as much of the surrounding subtree in view as the floor allows.
-        const sel = inSet.find((n) => n.id === id)
-        const focus = sel ? { x: sel.x, y: sel.y } : undefined
+        if (!related()) return
         // The drawer changes the canvas width. A first selection fits after resize; a re-selection can fit now.
-        pendingSelFit = { inSet, focus }
+        pendingSelFit = true
         cancelAnimationFrame(selFitFrame)
         selFitFrame = requestAnimationFrame(runSelFit)
-      },
-      { defer: true },
-    ),
+      }),
+    { defer: true },
   )
 
   // Fit on a deliberate filter change, not on keystrokes or stream updates that interrupt navigation.
   const filterKey = () =>
     `${props.healthFilter ?? ''}|${[...(props.kindFilter ?? [])].sort().join(',')}`
   createEffect(
-    on(filterKey, () => {
+    filterKey,
+    () => untrack(() => {
       if (!svg || props.selectedId) return
       if (!props.healthFilter && !activeKinds()) return // cleared → keep the current view
       const l = layout()
@@ -706,16 +701,11 @@ export default function Topology(props: Props) {
       }
       cancelAnimationFrame(selFitFrame)
       selFitFrame = requestAnimationFrame(() => animateTo(target))
-    }, { defer: true }),
+    }),
+    { defer: true },
   )
 
-  createEffect(
-    on(
-      () => `${layout().width}x${layout().height}`,
-      reclamp,
-      { defer: true },
-    ),
-  )
+  createEffect(() => `${layout().width}x${layout().height}`, () => untrack(reclamp), { defer: true })
 
   // isBackgroundClick reports whether a click landed on the empty canvas — no interactive ancestor
   // up to the svg. A card (.node) or a collapse "show more" pill (.collapse-pill) has its own
@@ -826,8 +816,7 @@ export default function Topology(props: Props) {
     // icon-only cards; hover/click still reveal the detail. The icon + card color carry kind + health
     // at any zoom.
     <div
-      class="topology"
-      classList={{ 'labels-hidden': scale() < 0.45 }}
+      class={['topology', { 'labels-hidden': scale() < 0.45 }]}
       // Track the canvas transform with the blueprint grid so it pans/zooms WITH the cards instead of
       // sitting still under them: position = the content origin in screen space (tx,ty); cell size =
       // base × scale. The five entries match the five background-image layers (minor ×2, major ×2,
@@ -849,8 +838,7 @@ export default function Topology(props: Props) {
             extends it back across the drawer so the status bar always spans the full main view.
             The overflow:hidden on .main clips the (over-extended) tail to the main edge. */}
         <div
-          class="topology-stripe"
-          classList={{ 'stripe-over-drawer': !!props.selectedId }}
+          class={['topology-stripe', { 'stripe-over-drawer': !!props.selectedId }]}
           aria-hidden="true"
         >
           <For each={shownHealth()}>
@@ -1055,15 +1043,14 @@ export default function Topology(props: Props) {
               <For each={groups()}>
                 {(g) => (
                   <g
-                    class="kind-group"
-                    classList={{
+                    class={['kind-group', {
                       'kind-pod': g.kind === 'Pod',
                       // Fade the whole kind group (label + bg + cards) when a kind filter is
                       // active and this kind isn't in it — otherwise the bg rect + label stay
                       // opaque while cards inside fade, which reads as a stale leftover.
                       faded: !!activeKinds() && !activeKinds()!.has(g.kind),
                       'kind-group-interactive': !!props.onKindFilter,
-                    }}
+                    }]}
                     // Clicking a kind group's bg/label solos that kind in the filter,
                     // matching Shift+click on the kind chip. Faster than scanning the chip row when
                     // the operator is already looking at the "All view" cluster they want to focus on.
@@ -1106,8 +1093,7 @@ export default function Topology(props: Props) {
               <For each={connFrames()}>
                 {(f) => (
                   <rect
-                    class="conn-frame"
-                    classList={{ expanded: f.expanded }}
+                    class={['conn-frame', { expanded: f.expanded }]}
                     x={f.x}
                     y={f.y}
                     width={f.width}
@@ -1132,7 +1118,7 @@ export default function Topology(props: Props) {
                   <title>{edgeTitle(e, nodeById())}</title>
                   <path class="edge-hit" d={edgePath(e.points)} fill="none" stroke="transparent" stroke-width="10" />
                   <path
-                    classList={{ faded: edgeFaded(e), adjacent: edgeAdjacent(e), owner: e.type === 'ownerReference' }}
+                    class={{ faded: edgeFaded(e), adjacent: edgeAdjacent(e), owner: e.type === 'ownerReference' }}
                     d={edgePath(e.points)}
                     fill="none"
                     stroke="var(--edge-color)"
@@ -1147,7 +1133,7 @@ export default function Topology(props: Props) {
                       selection; stilled under reduced-motion. */}
                   <Show when={NETWORK_EDGE_TYPES.has(e.type)}>
                     <path
-                      classList={{ flow: true, faded: edgeFaded(e), 'flow-lit': edgeFlowLit(e) }}
+                      class={{ flow: true, faded: edgeFaded(e), 'flow-lit': edgeFlowLit(e) }}
                       d={edgePath(e.points)}
                       fill="none"
                     />
@@ -1167,8 +1153,7 @@ export default function Topology(props: Props) {
                   when={n.collapse}
                   fallback={
                 <g
-                  class="node"
-                  classList={{
+                  class={['node', {
                     selected: n.id === props.selectedId,
                     faded: nodeFaded(n),
                     // Endpoint of the hovered edge: a transient accent halo.
@@ -1179,7 +1164,7 @@ export default function Topology(props: Props) {
                     // fundamental workload, so they read distinct from their controllers/services
                     // even before the operator focuses on the card.
                     'kind-pod': n.kind === 'Pod',
-                  }}
+                  }]}
                   /* CSS transform (not the SVG attribute) so browsers can transition position
                      changes — when SSE patches shift the Dagre layout, cards glide to their new
                      spots instead of teleporting. See .node { transition: transform … } in CSS. */

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, on, For, Show } from 'solid-js'
+import { createMemo, createSignal, For, Show } from 'solid-js'
 import { healthHint, healthTextColor } from '../health'
 import { kindIcon } from '../icons'
 import { shortNodeName } from '../names'
@@ -123,23 +123,23 @@ export default function ResourceSummary(props: Props) {
   // the manifest. Sort by key for a stable, scannable order.
   const labels = createMemo(() => Object.entries(props.node.labels ?? {}).sort(([a], [b]) => a.localeCompare(b)))
 
-  // Legend filter: the ids of the segments the operator has toggled OFF the gauge. Held at the component top
-  // (NOT inside a gauge's render scope) so it survives the per-tick re-render of the node/usage props;
-  // the recompute below reads it. Reset when the inspected resource changes — a different resource's
-  // container/pod names are a different name space.
-  const [hidden, setHidden] = createSignal<Set<string>>(new Set())
-  // Which way a workload gauge splits its fill: per replica (default) or per container name. Lifted to
-  // the component top (with `hidden`) so the reset below can clear the filter when the split flips — the
-  // two modes are different name spaces (pod names vs container names). A display habit, so it
-  // persists like the other kd:* prefs.
+  // Which way a workload gauge splits its fill: per replica (default) or per container name. A display
+  // habit, so it persists like the other kd:* prefs.
   const [gaugeBy, setGaugeBy] = createSignal<'pod' | 'container'>(readRawPref('kd:workloadGaugeBy') === 'container' ? 'container' : 'pod')
   const setBy = (v: 'pod' | 'container') => {
     setGaugeBy(v)
     writePref('kd:workloadGaugeBy', v)
   }
-  // Clear the filter when the inspected resource changes (its names are a different name space) or the
-  // workload split flips. Fires once on mount too (clearing an already-empty set — a no-op).
-  createEffect(on([() => props.node.id, gaugeBy], () => setHidden(new Set<string>())))
+  // Legend filter: the ids of the segments the operator has toggled OFF the gauge. Held at the component top
+  // (NOT inside a gauge's render scope) so it survives the per-tick re-render of the node/usage props;
+  // the recompute below reads it. Reset when the inspected resource changes or the workload split flips:
+  // both give the segments a different name space.
+  const nodeId = createMemo(() => props.node.id)
+  const [hidden, setHidden] = createSignal<Set<string>>(() => {
+    nodeId()
+    gaugeBy()
+    return new Set<string>()
+  })
 
   // The Pod gauge's per-container segments, each carrying its container's own req/lim (joined from the
   // pod's container statuses — app containers and sidecars; regular init bounds are outside the pod
@@ -213,8 +213,7 @@ export default function ResourceSummary(props: Props) {
           just means kd has no rule for the kind. The same healthHint gloss the sidebar dots carry
           explains the colour on hover (explicit-over-implicit), so the operator isn't left inferring. */}
       <div
-        class="drawer-hero"
-        classList={{ [`health-tint-${props.node.health.toLowerCase()}`]: true }}
+        class={`drawer-hero health-tint-${props.node.health.toLowerCase()}`}
         title={healthHint[props.node.health]}
       >
         <svg class="drawer-hero-icon" viewBox="0 0 14 14" width="34" height="34" aria-hidden="true">
@@ -314,7 +313,7 @@ export default function ResourceSummary(props: Props) {
       <Show when={props.workloadUsage}>
         {(wu) => {
           const groupBtn = (v: 'pod' | 'container', label: string, title: string) => (
-            <button class="gauge-group-btn" classList={{ active: gaugeBy() === v }} aria-pressed={gaugeBy() === v} onClick={() => setBy(v)} title={title}>
+            <button class={['gauge-group-btn', { active: gaugeBy() === v }]} aria-pressed={`${gaugeBy() === v}`} onClick={() => setBy(v)} title={title}>
               {label}
             </button>
           )

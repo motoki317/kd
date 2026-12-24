@@ -14,16 +14,17 @@
     "@dagrejs/dagre": "^3.0.0",
     "@fontsource/ibm-plex-mono": "^5.2.7",
     "@fontsource/ibm-plex-sans": "^5.2.8",
-    "solid-js": "^1.9.12"
+    "@solidjs/web": "^2.0.6",
+    "solid-js": "^2.0.6"
   },
   "devDependencies": {
-    "@solidjs/testing-library": "^0.8.10",
+    "@solidjs/vite-plugin": "^3.0.1",
+    "@testing-library/dom": "^10.4.2",
     "@types/node": "^26.6.12",
     "jsdom": "^31.3.0",
     "svgpath": "^2.6.0",
     "typescript": "~7.1.2",
     "vite": "^8.0.12",
-    "vite-plugin-solid": "^2.11.12",
     "vitest": "^5.1.2"
   }
 }

@@ -1,5 +1,5 @@
-import { createSignal } from 'solid-js'
-import { render } from '@solidjs/testing-library'
+import { createSignal, flush } from 'solid-js'
+import { render } from '../testing'
 import { describe, expect, it } from 'vitest'
 import ContextSwitcher, { shortContextName } from './ContextSwitcher'
 import type { ContextsResponse } from '../api'
@@ -48,12 +48,14 @@ describe('ContextSwitcher', () => {
       <ContextSwitcher info={i()} current="staging-cluster" onSelect={() => {}} />
     ))
     setI(info('error'))
+    flush()
     const sel = container.querySelector('select')!
     const current = [...sel.options].find((o) => o.value === 'staging-cluster')!
     expect(current.disabled).toBe(false) // never lock out the option the operator is ON
     expect(current.selected).toBe(true) // the displayed name must match the URL truth
     // Other broken contexts stay locked out.
     setI({ ...info('error'), contexts: info('error').contexts.map((c) => (c.name === 'prod-cluster' ? { ...c, status: 'error' as const } : c)) })
+    flush()
     const prod = [...container.querySelector('select')!.options].find((o) => o.value === 'prod-cluster')!
     expect(prod.disabled).toBe(true)
   })

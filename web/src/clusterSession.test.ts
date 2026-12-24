@@ -1,4 +1,4 @@
-import { createRoot, createSignal } from 'solid-js'
+import { createRoot, createSignal, flush } from 'solid-js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ContextsResponse, NamespacesStreamHandlers } from './api'
 import { createClusterSession } from './clusterSession'
@@ -68,6 +68,7 @@ describe('createClusterSession', () => {
     api.fetchContexts.mockResolvedValueOnce(contexts).mockRejectedValueOnce(new Error('down'))
     session = await mountSession('prod')
     session.refetchContexts()
+    flush()
     await settle()
 
     expect(session.contextsInfo()).toEqual(contexts)
@@ -92,7 +93,9 @@ describe('createClusterSession', () => {
     api.fetchContexts.mockResolvedValueOnce(contexts).mockRejectedValueOnce(new Error('down'))
     session = await mountSession('prod')
     session.refetchContexts()
+    flush()
     session.setConnState('live')
+    flush()
     await settle()
 
     expect(session.connState()).toBe('live')
@@ -103,13 +106,17 @@ describe('createClusterSession', () => {
     session = await mountSession('prod')
     const list = [{ name: 'shop', health: 'Degraded' as const, nonReady: 1 }]
     api.namespaces!.namespaces(list)
+    flush()
 
     api.namespaces!.error!()
+    flush()
     expect(session.mergedNamespaces()).toEqual(list)
     session.refetchNamespaces()
+    flush()
     expect(session.mergedNamespaces()).toEqual(list)
 
     session.setCtx('staging')
+    flush()
     expect(session.mergedNamespaces()).toEqual([])
   })
 })
