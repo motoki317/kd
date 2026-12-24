@@ -84,9 +84,12 @@ export default function ManifestPanel(props: {
       },
     ),
   )
-  // YAML and JSON line up differently, so a fold (keyed by line index) cannot carry across a format
-  // flip. defer: true keeps the initial render — collapsed already starts empty.
-  createEffect(on(format, () => setCollapsed(EMPTY_FOLDS), { defer: true }))
+  // YAML and JSON line up differently, so neither a fold (keyed by line index) nor a match index can
+  // carry across a format flip. defer: true keeps the initial render — both already start empty.
+  createEffect(on(format, () => {
+    setCollapsed(EMPTY_FOLDS)
+    setManifestMatchIdx(0)
+  }, { defer: true }))
   // The manifest body read WITHOUT suspending. This memo is EAGER (created at panel init, outside the
   // <Suspense> below), so reading the suspending detail() here would register the suspend with the
   // drawer's OUTER boundary (App wraps the whole drawer) — and every manifest refetch would then detach
