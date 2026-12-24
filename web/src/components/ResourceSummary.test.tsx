@@ -224,6 +224,26 @@ describe('ResourceSummary container status dots', () => {
     // sidecar's 100m limit and 50m usage lifted out: app alone, 250m of 500m.
     expect(cpu()).toBe('250m / 500m')
   })
+  it('keeps a container in its legend color when it is the only one drawn', () => {
+    const { container } = render(() => (
+      <ResourceSummary
+        node={{
+          ...podWith([
+            { name: 'app', ready: true, state: 'Running', cpuLimitMilli: 500 },
+            { name: 'side', ready: true, state: 'Running', cpuLimitMilli: 500 },
+          ]),
+          limits: { cpuMilli: 1000 },
+        }}
+        {...base}
+        usage={{ cpuMilli: 300, containers: [{ name: 'app', cpuMilli: 0 }, { name: 'side', cpuMilli: 300 }] }}
+      />
+    ))
+    const swatch = [...container.querySelectorAll('.metric-legend-item')]
+      .find((e) => e.textContent?.trim() === 'side')!
+      .querySelector('.container-swatch') as HTMLElement
+    const segs = [...container.querySelectorAll('.metric-seg')] as HTMLElement[]
+    expect(segs.map((s) => s.style.background)).toEqual([swatch.style.background])
+  })
   it('refuses to hide the last shown container, keeping the gauge non-empty', () => {
     const { container } = render(() => (
       <ResourceSummary

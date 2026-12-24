@@ -57,6 +57,7 @@ export default function UsageGauges(props: {
   // When set, legend items become toggle buttons that hide/show their segment.
   onToggleSegment?: (name: string) => void
 }) {
+  const split = () => (props.segments?.length ?? 0) > 1
   const shown = () => (props.segments ?? []).filter((s) => !props.hidden?.has(s.name))
   const segsFor = (res: 'cpu' | 'memory') =>
     shown()
@@ -95,7 +96,7 @@ export default function UsageGauges(props: {
                               plain fill, so the bound-vs-usage read is unchanged. */}
                           <Show when={b.usage != null}>
                             <Show
-                              when={segsFor(g.res).length > 1}
+                              when={split() && segsFor(g.res).length > 0}
                               fallback={<div class="metric-fill" classList={{ over: b.over }} style={{ width: pct(b.fillFrac) }} />}
                             >
                               {/* role=img + aria-label: the shares are otherwise hover-only (segment
@@ -146,7 +147,7 @@ export default function UsageGauges(props: {
         {/* Legend naming each segment colour — for gauges with no container cards below (the
             workload rollup), where the colours would otherwise be hover-only (explicit over
             implicit). */}
-        <Show when={props.legend && (props.segments?.length ?? 0) > 1}>
+        <Show when={props.legend && split()}>
           <div class="metric-legend">
             <For each={props.segments}>
               {(s) => {
