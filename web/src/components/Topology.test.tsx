@@ -2028,6 +2028,20 @@ describe('Topology', () => {
     expect(faded(container)).toBe(2)
   })
 
+  it('combines the search with the health filter, also in a fold', () => {
+    const pods: KNode[] = Array.from({ length: 8 }, (_, i) => ({ id: `p${i}`, kind: 'Pod', name: `web-${i}`, health: 'Healthy' }))
+    const mixed: KNode[] = [
+      { id: 'd', kind: 'Deployment', name: 'web', health: 'Degraded' },
+      { id: 'x', kind: 'Deployment', name: 'api', health: 'Degraded' },
+      ...pods,
+    ]
+    const owns: KEdge[] = [...pods.map((p): KEdge => ({ from: 'd', to: p.id, type: 'ownerReference' })), { from: 'x', to: 'd', type: 'ownerReference' }]
+    const { container } = render(() => <Topology nodes={mixed} edges={owns} search="web" healthFilter="Degraded" {...base} />)
+    expect([...container.querySelectorAll('.node:not(.faded) .node-name')].map((n) => n.textContent)).toEqual(['web'])
+    expect(container.querySelector('.topology-matches')?.textContent).toBe('1 match')
+    expect(container.querySelector('.collapse-pill-match')).toBeNull()
+  })
+
   it('shows the resource count, switching to "M of N" when filtered', () => {
     const noFilter = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
     expect(noFilter.container.querySelector('.topology-count')?.textContent).toBe('3 resources')
