@@ -218,25 +218,23 @@ export default function LogViewer(props: Props) {
   // Direct scrollTop assignment instead of scrollTo({ ... }) — jsdom doesn't implement scrollTo
   // on HTMLElement (the test env throws), and there's no behaviorial difference here.
   const toBottom = () => {
-    if (pre) pre.scrollTop = pre.scrollHeight
-  }
-  // Programmatic scrolls (toBottom) fire onScroll, so guard against treating our own scroll as a
-  // user gesture that would unpin the tail. Cleared once the resulting scroll event has been
-  // observed (or the next frame, whichever comes first).
-  let autoScrolling = false
-  function snapToTail() {
     if (!pre) return
-    autoScrolling = true
-    toBottom()
-    requestAnimationFrame(() => {
-      autoScrolling = false
-    })
+    pre.scrollTop = pre.scrollHeight
+    lastTop = pre.scrollTop
   }
+  // Only the user moves up and away from the tail: our own scrolls end at the bottom, and content that
+  // shrinks leaves the view there. So any upward move stops the following, however small it is.
+  let lastTop = 0
   const onScroll = () => {
-    if (autoScrolling || !pre) return
-    const nowPinned = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40
-    setPinned(nowPinned)
-    if (nowPinned) setUnseenLines(0) // back at tail → clear the backlog badge
+    if (!pre) return
+    const gap = pre.scrollHeight - pre.scrollTop - pre.clientHeight
+    const moved = pre.scrollTop - lastTop
+    lastTop = pre.scrollTop
+    if (gap > 1 && moved < 0) setPinned(false)
+    else if (gap <= 1 || (gap < 40 && moved > 0)) {
+      setPinned(true)
+      setUnseenLines(0) // back at tail → clear the backlog badge
+    }
   }
 
   // Reset container + previous toggle whenever the target pod changes. A cluster-wide view can move
@@ -279,8 +277,9 @@ export default function LogViewer(props: Props) {
       const batch = pending
       if (batch.length === 0) return
       pending = []
+      onScroll() // a move the browser has not reported yet must not be snapped away
       setLines((prev) => [...prev, ...batch].slice(-LOG_BUFFER_CAPACITY))
-      if (pinned()) snapToTail()
+      if (pinned()) toBottom()
       // While scrolled up, count incoming lines so the Latest button can advertise the backlog.
       else setUnseenLines((n) => Math.min(n + batch.length, 999))
     }
@@ -329,7 +328,7 @@ export default function LogViewer(props: Props) {
       (visible) => {
         if (visible) {
           setPinned(true)
-          requestAnimationFrame(snapToTail)
+          requestAnimationFrame(toBottom)
         }
       },
     ),
