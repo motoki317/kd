@@ -134,7 +134,7 @@ export default function LogViewer(props: Props) {
   // container — so isolating one noisy source meant typing its name into the filter. hiddenGroups is
   // the set of source keys (pod, or container in combined mode) to suppress. NOT persisted — names are
   // specific to the current rollout/pod and churn, so it resets when the resource changes (see the
-  // on(props.name) effect).
+  // reset effect below).
   const [hiddenGroups, setHiddenGroups] = createSignal<Set<string>>(new Set<string>())
   // Sources seen in the current buffer, sorted for a stable chip order. Only computed for a grouped
   // stream; an ungrouped single-container view has nothing to toggle.
@@ -248,10 +248,11 @@ export default function LogViewer(props: Props) {
     if (nowPinned) setUnseenLines(0) // back at tail → clear the backlog badge
   }
 
-  // Reset container + previous toggle whenever the target pod changes.
+  // Reset container + previous toggle whenever the target pod changes. A cluster-wide view can move
+  // between same-named pods in different namespaces, so the name alone does not identify it.
   createEffect(
     on(
-      () => props.name,
+      [() => props.ctx, () => props.namespace, () => props.kind, () => props.name],
       () => {
         setContainer(initialContainer())
         setPrevious(false)
