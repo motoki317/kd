@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -201,4 +202,26 @@ func TestWatchFile(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("WatchFile did not return after context cancel")
 	}
+}
+
+// Replacing a policy cancels every open stream, so a file that still holds the loaded policy must
+// not count as a change.
+func TestWatchFileKeepsUnchangedPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.yaml")
+	if err := os.WriteFile(path, []byte(aliceAdminYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		e := NewEnforcer(p)
+		open := e.Lifetime()
+		go WatchFile(t.Context(), e, path, 10*time.Second, nil)
+		time.Sleep(time.Minute)
+		if open.Err() != nil {
+			t.Error("an unchanged policy file ended the open streams")
+		}
+	})
 }

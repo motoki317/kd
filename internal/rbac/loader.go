@@ -26,8 +26,7 @@ func LoadFile(path string) (*Policy, error) {
 type fileReloader struct {
 	path     string
 	enforcer *Enforcer
-	lastSum  [sha256.Size]byte
-	seen     bool // whether lastSum holds the content of a prior attempt (valid or malformed)
+	lastSum  [sha256.Size]byte // content of the last attempt, valid or malformed
 }
 
 // reloadIfChanged reloads the policy iff the file content differs from the last content seen. It
@@ -41,10 +40,9 @@ func (fr *fileReloader) reloadIfChanged() (bool, error) {
 		return false, fmt.Errorf("rbac: read policy file: %w", err)
 	}
 	sum := sha256.Sum256(data)
-	if fr.seen && sum == fr.lastSum {
+	if sum == fr.lastSum {
 		return false, nil
 	}
-	fr.seen = true
 	fr.lastSum = sum
 	policy, err := Parse(data)
 	if err != nil {
@@ -58,7 +56,7 @@ func (fr *fileReloader) reloadIfChanged() (bool, error) {
 // content changes. onReload, if non-nil, is called after each reload attempt that changed the
 // file or failed, so the caller can log it. It runs until ctx is cancelled.
 func WatchFile(ctx context.Context, e *Enforcer, path string, interval time.Duration, onReload func(error)) {
-	fr := &fileReloader{path: path, enforcer: e}
+	fr := &fileReloader{path: path, enforcer: e, lastSum: e.current().sum}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {

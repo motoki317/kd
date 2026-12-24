@@ -1,6 +1,7 @@
 package rbac
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"strings"
 
@@ -52,6 +53,7 @@ func Parse(data []byte) (*Policy, error) {
 		roles:        builtinRoles(),
 		users:        f.Users,
 		groups:       f.Groups,
+		sum:          sha256.Sum256(data),
 	}
 	if f.DefaultRoles != nil {
 		p.defaultRoles = *f.DefaultRoles
