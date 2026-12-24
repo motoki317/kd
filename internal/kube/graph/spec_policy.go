@@ -119,9 +119,9 @@ func npNamespace(sel *metav1.LabelSelector) string {
 	return selectorSummary(sel)
 }
 
-// npPorts renders a rule's ports as "port/proto[, …]" ("" when none → all ports). A port may be numeric
-// or a named port; the protocol defaults to TCP as Kubernetes does. A protocol-only entry (no port)
-// shows just the protocol.
+// npPorts renders a rule's ports as "port/proto[, …]" ("" when none → all ports). A port may be numeric,
+// a numeric range ("32000-32768"), or a named port; the protocol defaults to TCP as Kubernetes does. A
+// protocol-only entry (no port) shows just the protocol.
 func npPorts(ports []networkingv1.NetworkPolicyPort) string {
 	out := make([]string, 0, len(ports))
 	for _, p := range ports {
@@ -132,7 +132,11 @@ func npPorts(ports []networkingv1.NetworkPolicyPort) string {
 		if p.Port == nil {
 			out = append(out, proto)
 		} else {
-			out = append(out, p.Port.String()+"/"+proto)
+			port := p.Port.String()
+			if p.EndPort != nil {
+				port += fmt.Sprintf("-%d", *p.EndPort)
+			}
+			out = append(out, port+"/"+proto)
 		}
 	}
 	return strings.Join(out, ", ")
