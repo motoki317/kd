@@ -7,8 +7,6 @@ type EdgeType string
 const (
 	// Owner → dependent, from metadata.ownerReferences.
 	EdgeOwner EdgeType = "ownerReference"
-	// Pod → Node.
-	EdgeScheduledOn EdgeType = "scheduledOn"
 	// Service → Pod.
 	EdgeSelects EdgeType = "selects"
 	// Ingress, Gateway API route, or IngressRoute → Service.
