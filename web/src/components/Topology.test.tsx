@@ -1253,6 +1253,23 @@ describe('Topology', () => {
     expect(btn.querySelector('.toolbar-filters-count')).toBeNull()
   })
 
+  it('counts relationships that differ from the default on the closed Filters button', () => {
+    const withService: KNode[] = [...nodes, { id: 's', kind: 'Service', name: 'web', health: 'Healthy' }]
+    const both: KEdge[] = [...edges, { from: 's', to: nodes[0].id, type: 'selects' }]
+    const badge = (rels: RelCategory[]) => {
+      const { container } = render(() => (
+        <Topology nodes={withService} edges={both} search="" {...base} groupBy="relationship" onRelFilter={() => {}} relFilter={new Set(rels)} />
+      ))
+      const text = container.querySelector('.toolbar-filters-count')?.textContent
+      cleanup()
+      return text
+    }
+    expect(badge(['ownership'])).toBeUndefined()
+    expect(badge(['ownership', 'network'])).toBe('1')
+    expect(badge(['network'])).toBe('2')
+    expect(badge(['ownership', 'rbac'])).toBeUndefined() // no such link in this namespace
+  })
+
   it('fades non-matching kinds when a kind filter is active, lit ones survive', () => {
     const { container } = render(() => (
       <Topology
