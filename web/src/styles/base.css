@@ -13,6 +13,11 @@ body {
   background: var(--bg);
 }
 
+/* Browsers give form controls their own system font. */
+:where(button, input, select) {
+  font-family: inherit;
+}
+
 .app {
   display: flex;
   flex-direction: column;
