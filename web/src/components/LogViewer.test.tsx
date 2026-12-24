@@ -621,8 +621,36 @@ describe('LogViewer', () => {
     expect(caseBtn.getAttribute('aria-pressed')).toBe('false')
   })
 
+  it('lets the user scroll up while lines keep arriving, even in small steps', () => {
+    // Frames never run: at a high line rate the next lines always land before one does.
+    vi.stubGlobal('requestAnimationFrame', () => 0)
+    const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
+    const pre = container.querySelector('pre.logs-body') as HTMLElement
+    let height = 1000
+    let top = 0
+    Object.defineProperty(pre, 'clientHeight', { value: 200 })
+    Object.defineProperty(pre, 'scrollHeight', { get: () => height })
+    Object.defineProperty(pre, 'scrollTop', { get: () => top, set: (v: number) => (top = Math.min(v, height - 200)) })
+    const es = eventSources.at(-1)!
+    es.emit('log', { line: 'first' })
+    pre.dispatchEvent(new Event('scroll')) // the viewer's own snap
+    expect(top).toBe(800)
+    expect(container.querySelector('.logs-jump')).toBeNull()
+    top -= 10 // the user moves; the next lines land before the browser reports it
+    height += 20
+    es.emit('log', { line: 'second' })
+    pre.dispatchEvent(new Event('scroll'))
+    expect(top).toBe(790)
+    expect(container.querySelector('.logs-jump')?.textContent).toContain('Latest')
+    top = height - 200 // back at the tail: follow again
+    pre.dispatchEvent(new Event('scroll'))
+    height += 20
+    es.emit('log', { line: 'third' })
+    expect(top).toBe(height - 200)
+    expect(container.querySelector('.logs-jump')).toBeNull()
+  })
+
   it('Latest button advertises unseen line count while scrolled up', () => {
-    vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => (run(0), 0)) // the viewer ignores its own scroll until the next frame
     const { container } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
@@ -634,8 +662,10 @@ describe('LogViewer', () => {
     // toBottom() also assigns scrollTop on incoming lines, so define it writable.
     const pre = container.querySelector('pre.logs-body') as HTMLElement
     Object.defineProperty(pre, 'scrollHeight', { value: 1000, configurable: true })
-    Object.defineProperty(pre, 'scrollTop', { value: 100, configurable: true, writable: true })
+    Object.defineProperty(pre, 'scrollTop', { value: 800, configurable: true, writable: true })
     Object.defineProperty(pre, 'clientHeight', { value: 200, configurable: true })
+    pre.dispatchEvent(new Event('scroll'))
+    pre.scrollTop = 100
     pre.dispatchEvent(new Event('scroll'))
     // Three lines arrive while scrolled up → Latest button shows the count.
     es.emit('log', { line: 'a' })
