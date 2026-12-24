@@ -1,34 +1,60 @@
-# Authorization policy
+# Access policy
 
-kd decides what a signed-in user can see. Kubernetes RBAC decides what kd itself can read. An allow in `policy.yaml` cannot grant access the server's Kubernetes identity lacks.
+The policy decides what each signed-in user can see in kd. Without a policy, every signed-in user can read everything that kd can read.
 
-kd combines the caller's default, user, and group roles. A request needs a matching allow. Any matching deny wins, including a deny from a different role. kd rejects an invalid policy at startup. On reload it logs the error and keeps the last valid policy.
+```yaml
+defaultRoles: # What everyone gets
+  - cluster-viewer
+roles:
+  cluster-viewer:
+    allow:
+      - clusterScoped: true # Nodes, PersistentVolumes, and other resources without a namespace
+  team-a:
+    allow:
+      - namespaces:
+          - team-a-*
+users:
+  alice:
+    - admin
+groups:
+  team-a-developers:
+    - team-a
+deny: # Applies to everyone, including admins
+  - namespaces:
+      - secure
+    resources:
+      - logs
+```
 
-**Deployment limit:** The Nodes capacity view uses cluster-wide data. Do not rely on a namespace policy to isolate tenants who share a kd instance.
+In the Helm chart, put this YAML under `policy` in your values. For the binary, save it as a file and pass it with [`--policy`](launch.md#what-the-user-can-see).
 
-## defaultRoles
+If the policy is invalid at startup, kd does not start. While kd is running, kd applies a changed policy without a restart. If the changed policy is invalid, kd logs the error and keeps the last valid policy.
 
-List of roles assigned to every authenticated user. Defaults to `viewer` when omitted. Set `defaultRoles: []` explicitly for access by assignment only. Omitting the key does **not** lock down access.
+> **Warning:** A user who can read Nodes also sees the total CPU and memory use of each node, including Pods that the policy hides. Do not rely on a policy alone to isolate tenants.
 
-## roles
+## How kd decides
 
-Map of role names to definitions. The built-in `viewer` role allows reads and `admin` allows all actions. Neither can be redefined. Each custom role can have a `description` and lists of `allow` and `deny` rules. A description has no effect on access. Defining a role does not assign it.
+A user receives the roles in `defaultRoles`, the roles assigned to the user in `users`, and the roles assigned to the user's groups in `groups`. kd allows a request when at least one of those roles allows it and no rule denies it. Any `deny` rule (in a role or at the top level) overrides every `allow` rule.
 
-## users and groups
+## Top-level keys
 
-Maps from the exact username or group name sent by the proxy to a list of role names. Both maps default to no assignments. Unknown role names are errors. Group assignments require a configured groups header.
+kd rejects unknown keys and references to undefined roles.
 
-## deny
-
-List of rules that apply to everyone, including admins. Defaults to no global denies.
+| Key | Meaning | If omitted |
+| --- | --- | --- |
+| `defaultRoles` | Roles assigned to every signed-in user | `viewer`. To grant access only through `users` or `groups`, set `defaultRoles: []`. |
+| `roles` | Custom roles, each with `allow` and `deny` rules and an optional `description` | Only the built-in `viewer` and `admin` roles exist. Both can read everything, and you cannot redefine them. |
+| `users` | Maps each username (exactly as the proxy sends it) to a list of roles | No user has extra roles. |
+| `groups` | Maps each group (exactly as the proxy sends it) to a list of roles. Requires [`--groups-header`](launch.md#who-the-user-is). | No group has roles. |
+| `deny` | Rules that deny access for every user, including `admin` | Nothing is denied. |
 
 ## Rule fields
 
-A rule matches when all its fields match. The list fields accept `*` globs. An omitted list matches everything the other fields permit. An explicitly empty pattern list is invalid.
+A rule matches when all its fields match. Omit a field to match everything. Passing an empty list (`[]`) fails validation. List fields accept `*` patterns.
 
-- `namespaces` — list of namespace names or patterns. Even `"*"` here only covers namespaced resources.
-- `clusterScoped` — boolean. `true` matches only cluster-scoped resources and cannot be combined with `namespaces`. `false` matches only namespaced resources. Omit both scope fields to match either scope.
-- `resources` — list of kd resource classes (`namespaces`, `workloads`, `pods`, `logs`, `events`, `rbac`, `nodes`) or Kubernetes API groups such as `argoproj.io`.
-- `actions` — list of actions. kd uses `get`, `list`, and `watch`.
-
-For an example with user and group assignments, see [Configure authorization](../../charts/kd/README.md#authorization-policyyaml).
+| Field | Values |
+| --- | --- |
+| `namespaces` | Namespace names. Even `"*"` does not match resources without a namespace. |
+| `clusterScoped` | `true` matches only resources without a namespace. `false` matches only resources in a namespace. You cannot combine `clusterScoped: true` with `namespaces`. |
+| `resources` | `namespaces`, `nodes`, `pods`, `logs`, `events`, `rbac` (roles, bindings, and service accounts), `workloads` (every other kind, including Services, Secrets, and custom resources), or a non-core API group such as `argoproj.io`. |
+| `actions` | `get`, `list`, or `watch`. Rules rarely need this field. |

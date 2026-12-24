@@ -1,19 +1,23 @@
-# Explore the dashboard
+# Views
 
-## Trace a workload
+Choose a namespace in the sidebar, or choose `[cluster]` for resources with no namespace. Then choose a view above the canvas. Click any resource to open its details.
 
-Select a namespace and group by Relationship. Follow ownership links from a Deployment to its ReplicaSets and Pods. Turn on network, volume, RBAC, disruption, or monitoring links to see which resources a workload depends on. Select a resource to open its details.
+## Relationship: trace a workload
+
+Follow the arrows from a Deployment to its ReplicaSets and Pods. Under **Filters**, turn on network, volume, RBAC, disruption, or monitoring links to see what else the workload depends on.
 
 ![Relationship view with several link types enabled](images/kd_multi_relation.png)
 
-## Compare capacity and usage
+## Nodes: compare capacity and usage
 
-Group by Nodes to compare nodes and the Pods scheduled on them. Bars share a scale for each resource: twice the memory takes twice the space. Live CPU and memory usage needs metrics-server.
+Each node has two bars: **Use** shows what its Pods use now, and **Req** shows what they request. Switch between CPU and memory at the top. All bars share one scale, so a bar for twice the memory is twice as long.
+
+To show **Use**, the cluster must run [metrics-server](https://github.com/kubernetes-sigs/metrics-server).
 
 ![Node and Pod capacity bars](images/kd_nodes.png)
 
-## Find a resource by kind
+## Kind: find a resource
 
-Group by Kind to see resources of the same kind together, including custom resources in the namespace.
+See all resources in the namespace grouped by kind, including custom resources.
 
 ![Namespace resources grouped by kind](images/kd_kinds.png)
