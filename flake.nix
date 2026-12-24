@@ -39,7 +39,7 @@
           src = ./web;
           npmDeps = pkgs.importNpmLock { npmRoot = ./web; };
           npmConfigHook = pkgs.importNpmLock.npmConfigHook;
-          nodejs = pkgs.nodejs_24;
+          nodejs = pkgs.nodejs_26;
           installPhase = ''
             runHook preInstall
             cp -r ../internal/server/webdist $out
@@ -53,7 +53,7 @@
         # satisfies go.mod) so no toolchain is fetched at hook time.
         preCommitHook = pkgs.writeShellApplication {
           name = "kd-pre-commit";
-          runtimeInputs = [ go pkgs.nodejs_24 pkgs.just ];
+          runtimeInputs = [ go pkgs.nodejs_26 pkgs.just ];
           text = ''
             export GOTOOLCHAIN=local
             just pre-commit
@@ -147,7 +147,7 @@
           packages = [ go ] ++ (with pkgs; [
             gopls
             golangci-lint
-            nodejs_24
+            nodejs_26
             just
             kubectl
           ]) ++ preCommitCheck.enabledPackages;
