@@ -14,6 +14,9 @@ import { onCleanup, onMount, type Accessor, type Setter } from 'solid-js'
 import { navCandidates, nextSelection } from './nav'
 import type { Health, KNode } from './types'
 
+// A select changes its value with the arrows, and a focused log or manifest body (<pre>) scrolls.
+const ownsArrows = (el: HTMLElement | null) => !!el?.closest?.('select, pre')
+
 export function createAppKeyboard(deps: {
   nodes: Accessor<KNode[]>
   search: Accessor<string>
@@ -54,7 +57,7 @@ export function createAppKeyboard(deps: {
         e.preventDefault()
         searchEl?.focus()
         searchEl?.select()
-      } else if (!typing && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      } else if (!typing && !ownsArrows(el) && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
         // Walk selection through the graph, troubled-first, so stepping surfaces problems before
         // healthy nodes. Scoped to the active search/health filter so stepping visits only what's
         // spotlighted. The selection drives the drawer and the topology's pan-to-selection.
