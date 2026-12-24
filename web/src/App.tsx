@@ -19,7 +19,8 @@ import { createClusterSession } from './clusterSession'
 import { createGraphSubscription } from './graphSubscription'
 import { createSelectionDetails } from './selection'
 import { createSidebarHealth } from './sidebarHealth'
-import { createUrlState, createUrlSync, DEFAULT_RELS } from './urlState'
+import { DEFAULT_RELS } from './relationships'
+import { createUrlState, createUrlSync } from './urlState'
 
 export default function App() {
   const {
