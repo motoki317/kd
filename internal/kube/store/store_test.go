@@ -25,9 +25,6 @@ import (
 	"github.com/motoki317/kd/internal/kube/discovery"
 )
 
-// fixedResources is the closed set of GVRs the store tests pretend the cluster exposes —
-// just enough to exercise namespace listing, namespace snapshots, ride-along, and change
-// notifications without dragging in the live discovery API.
 var fixedResources = []discovery.Resource{
 	{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}, Kind: "Namespace", Namespaced: false},
 	{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}, Kind: "Node", Namespaced: false},
@@ -39,8 +36,6 @@ var fixedResources = []discovery.Resource{
 	{GVR: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}, Kind: "ClusterRoleBinding", Namespaced: false},
 }
 
-// uns builds a *unstructured.Unstructured with the given GVK + metadata + extra fields, so
-// tests don't have to spell out the boilerplate map structure.
 func uns(apiVersion, kind, namespace, name, uid string, extra map[string]any) *unstructured.Unstructured {
 	obj := map[string]any{
 		"apiVersion": apiVersion,
@@ -113,8 +108,6 @@ func clusterRoleBinding(name, refName string, subjects ...map[string]any) *unstr
 	})
 }
 
-// crd builds a minimal unstructured CustomResourceDefinition carrying the spec.group and
-// spec.names.plural that removeResourcesForCRD reads to find the GVR(s) to evict.
 func crd(group, plural string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apiextensions.k8s.io/v1",
@@ -127,11 +120,8 @@ func crd(group, plural string) *unstructured.Unstructured {
 	}}
 }
 
-// startTestStore wires up a Cache against a fake dynamic client + a static discoverer that
-// reports only fixedResources, then waits for the initial sync.
 func startTestStore(t *testing.T, objs ...runtime.Object) *Cache {
 	t.Helper()
-	// Use the cluster scheme so the dynamic fake knows how to list/watch each GVR.
 	dynClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme, objs...)
 	c := New(fake.NewSimpleClientset(), dynClient, nil, Options{Discoverer: discovery.Static(fixedResources)})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -139,12 +129,9 @@ func startTestStore(t *testing.T, objs ...runtime.Object) *Cache {
 	if err := c.Start(ctx); err != nil {
 		t.Fatalf("start store: %v", err)
 	}
-	// Start no longer blocks on the initial sync (it returns once watches are running), so wait
-	// here for a deterministic, fully-populated cache before the test snapshots it.
+	// Start does not wait for the initial sync.
 	c.WaitSettled(ctx)
-	// Deterministically tear the informers down at test end (factory.Shutdown waits for the
-	// goroutines) instead of leaving them to the context cancel; keeps goroutines from piling up
-	// across the package's tests. Runs before cancel (LIFO) and is idempotent, so both are safe.
+	// Shutdown waits for the goroutines; canceling ctx alone would let them pile up across tests.
 	t.Cleanup(func() { c.Shutdown() })
 	return c
 }
@@ -204,10 +191,7 @@ func TestStoreSnapshotNamespaceFiltersByNamespace(t *testing.T) {
 }
 
 func TestStoreSnapshotExcludesNodeFromNamespace(t *testing.T) {
-	// A Node does NOT ride along into a per-namespace snapshot, even when a Pod references it
-	// via spec.nodeName: the pod↔node story lives in the cluster-wide Nodes (capacity) view, and
-	// no relationship category draws the scheduledOn edge — so a rode-along Node only ever showed
-	// up as a permanently-orphaned card in the namespace graph. The Pod itself still appears.
+	// The namespace graph draws no edge from a pod to its Node, so the Node would be an isolated card.
 	c := startTestStore(t,
 		ns("alpha"),
 		node("node-1"),
@@ -223,16 +207,13 @@ func TestStoreSnapshotExcludesNodeFromNamespace(t *testing.T) {
 	}
 }
 
-// SnapshotNodesAndPods is the ONE snapshot that crosses the per-namespace ride-along boundary: the
-// capacity view is cluster-wide (a node hosts pods from every namespace), so it returns EVERY Node
-// and EVERY Pod across all namespaces — and nothing else (no Deployments/Namespaces padding it).
 func TestStoreSnapshotNodesAndPods(t *testing.T) {
 	c := startTestStore(t,
 		ns("alpha"), ns("beta"),
 		node("node-1"), node("node-2"),
-		deployment("alpha", "web"), // must NOT appear — not a Node or Pod
+		deployment("alpha", "web"),
 		pod("alpha", "web-1", "node-1"),
-		pod("beta", "other-1", "node-2"), // a different namespace's pod is still included
+		pod("beta", "other-1", "node-2"),
 	)
 	objs := c.SnapshotNodesAndPods()
 	kinds := kindCounts(objs)
@@ -265,7 +246,6 @@ func TestStoreSnapshotClusterSentinel(t *testing.T) {
 	}
 }
 
-// hasObject reports whether the snapshot contains an object of the given kind+name.
 func hasObject(objs []runtime.Object, kind, name string) bool {
 	for _, o := range objs {
 		u, ok := o.(*unstructured.Unstructured)
@@ -277,8 +257,7 @@ func hasObject(objs []runtime.Object, kind, name string) bool {
 }
 
 func TestStoreSnapshotRideAlongRoleBindingClusterRole(t *testing.T) {
-	// A namespaced RoleBinding whose roleRef targets a cluster-scoped ClusterRole pulls that
-	// ClusterRole into the namespace snapshot, so the RBAC view's binds edge has a node to land on.
+	// The binding's edge needs the ClusterRole as its other end.
 	c := startTestStore(t,
 		ns("alpha"),
 		serviceAccount("alpha", "deployer"),
@@ -292,9 +271,7 @@ func TestStoreSnapshotRideAlongRoleBindingClusterRole(t *testing.T) {
 }
 
 func TestStoreSnapshotRideAlongClusterRoleBindingForNamespaceSA(t *testing.T) {
-	// A cluster-scoped ClusterRoleBinding that grants a ClusterRole to a ServiceAccount in this
-	// namespace rides along (resolved in reverse — the binding names the SA), and so does the
-	// ClusterRole it binds (the second hop), completing the SA → CRB → ClusterRole chain.
+	// The binding names the ServiceAccount, so it is found in reverse, and its ClusterRole one hop later.
 	c := startTestStore(t,
 		ns("alpha"),
 		serviceAccount("alpha", "deployer"),
@@ -311,9 +288,6 @@ func TestStoreSnapshotRideAlongClusterRoleBindingForNamespaceSA(t *testing.T) {
 }
 
 func TestStoreSnapshotRideAlongClusterScopedRBACStaysOut(t *testing.T) {
-	// Negative cases: cluster-scoped RBAC objects that are NOT associated with the namespace must
-	// not leak into it. A ClusterRoleBinding for a DIFFERENT namespace's SA, and a ClusterRole no
-	// namespaced binding references, both stay out.
 	c := startTestStore(t,
 		ns("alpha"), ns("beta"),
 		serviceAccount("alpha", "deployer"),
@@ -321,7 +295,6 @@ func TestStoreSnapshotRideAlongClusterScopedRBACStaysOut(t *testing.T) {
 		clusterRole("admin"),  // bound only to beta's SA
 		clusterRole("unused"), // referenced by nothing
 		clusterRoleBinding("other-admin", "admin", saSubject("beta", "other")),
-		// A namespaced RoleBinding bound to a same-namespace Role must not drag in any ClusterRole.
 		roleBinding("alpha", "deployer-edit", "Role", "edit", saSubject("alpha", "deployer")),
 	)
 	objs := c.SnapshotNamespace("alpha")
@@ -348,7 +321,6 @@ func TestStoreSubscribeReceivesChange(t *testing.T) {
 	ch, unsubscribe := c.Subscribe()
 	defer unsubscribe()
 
-	// Creating a pod via the dynamic client should fan a change signal out.
 	podGVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
 	if _, err := dynClient.Resource(podGVR).Namespace("alpha").Create(ctx, pod("alpha", "new", "node-1"), metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create pod: %v", err)
@@ -373,9 +345,7 @@ func TestStoreSubscribeReceivesChange(t *testing.T) {
 	}
 }
 
-// growingDiscoverer returns `first` on the initial Discover and `rest` on every later call, so a
-// test can register a kind through the CRD-reconcile path (which re-runs Discover) instead of eager
-// startup.
+// growingDiscoverer makes a kind appear only on reconcile, after startup.
 type growingDiscoverer struct {
 	mu    sync.Mutex
 	first []discovery.Resource
@@ -393,11 +363,7 @@ func (d *growingDiscoverer) Discover(context.Context) ([]discovery.Resource, err
 	return d.first, nil
 }
 
-// TestStoreReconcileRegisteredKindNotifies pins the invariant that an informer added AFTER startup
-// (the CRD-reconcile path) wakes SSE subscribers on change, exactly like an eager one — so the notify
-// handler belongs in registerLocked, the single registration point both paths share, not only in
-// Start's initial loop. Before that fix a runtime-installed CRD's object changes triggered a rebuild
-// only incidentally, when some other watched kind happened to churn.
+// A kind registered after startup needs the change handler too.
 func TestStoreReconcileRegisteredKindNotifies(t *testing.T) {
 	configmaps := discovery.Resource{GVR: schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, Kind: "ConfigMap", Namespaced: true}
 	disc := &growingDiscoverer{first: fixedResources, rest: append(slices.Clone(fixedResources), configmaps)}
@@ -412,8 +378,6 @@ func TestStoreReconcileRegisteredKindNotifies(t *testing.T) {
 	t.Cleanup(func() { c.Shutdown() })
 	c.WaitSettled(ctx)
 
-	// Reconcile re-discovers (now including configmaps) and registers + starts its informer via
-	// registerLocked — the second registration path that must also wire the notify handler.
 	c.reconcile(ctx)
 	c.WaitSettled(ctx)
 
@@ -432,12 +396,9 @@ func TestStoreReconcileRegisteredKindNotifies(t *testing.T) {
 	}
 }
 
-// signalWait is the window a test allows for a coalesced change signal to arrive (or to confirm none
-// does). Generous against a fake client so timing is never the flake; kept in one place so every
-// notify assertion uses the same budget.
+// signalWait is long, so that a slow machine does not fail the tests.
 const signalWait = 3 * time.Second
 
-// drainSignal clears any pending coalesced signal so a following receive tests a fresh one.
 func drainSignal(ch <-chan struct{}) {
 	select {
 	case <-ch:
@@ -445,7 +406,6 @@ func drainSignal(ch <-chan struct{}) {
 	}
 }
 
-// awaitSignal reports whether a change signal arrives within signalWait.
 func awaitSignal(ch <-chan struct{}) bool {
 	select {
 	case <-ch:
@@ -455,9 +415,6 @@ func awaitSignal(ch <-chan struct{}) bool {
 	}
 }
 
-// snapshotHasName reports whether the namespace snapshot currently contains an object of the given
-// name — the observable "does this custom resource surface as a node" contract, used to prove ghost
-// removal (and its inverse).
 func snapshotHasName(c *Cache, namespace, name string) bool {
 	for _, obj := range c.SnapshotNamespace(namespace) {
 		if u, ok := obj.(*unstructured.Unstructured); ok && u.GetName() == name {
@@ -467,10 +424,7 @@ func snapshotHasName(c *Cache, namespace, name string) bool {
 	return false
 }
 
-// waitForSnapshotName blocks until the named object appears in the namespace snapshot, failing after
-// signalWait. An informer delivers a create asynchronously, so a fresh object is only eventually
-// snapshot-visible — polling the observable is more robust than treating one change signal as "this
-// object is now queryable" (a slow background informer sync can satisfy the signal first).
+// waitForSnapshotName polls, because a change signal can come from another informer.
 func waitForSnapshotName(t *testing.T, c *Cache, namespace, name string) {
 	t.Helper()
 	deadline := time.Now().Add(signalWait)
@@ -483,12 +437,7 @@ func waitForSnapshotName(t *testing.T, c *Cache, namespace, name string) {
 	t.Fatalf("object %q never appeared in the %q snapshot", name, namespace)
 }
 
-// TestStoreCRDDeleteAndReinstall exercises the CRD delete/reinstall lifecycle around the notify handler.
-// Deleting a CRD wakes subscribers and drops its custom resources from the snapshot (ghost removal); the
-// informer is retained (the `wired` flag survives) so reinstalling the same GVR reuses it rather than
-// re-registering, with the change feed still live afterward. The retained-informer reuse is pinned by the
-// `wired` assertion, NOT the post-reinstall signal: a double-wire would still coalesce to one signal, so
-// that path can't observe it.
+// Only the wired assertion proves that the informer is reused: a second handler's signal would coalesce.
 func TestStoreCRDDeleteAndReinstall(t *testing.T) {
 	configmaps := discovery.Resource{GVR: schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, Kind: "ConfigMap", Namespaced: true}
 	disc := &growingDiscoverer{first: fixedResources, rest: append(slices.Clone(fixedResources), configmaps)}
@@ -503,21 +452,17 @@ func TestStoreCRDDeleteAndReinstall(t *testing.T) {
 	t.Cleanup(func() { c.Shutdown() })
 	c.WaitSettled(ctx)
 
-	// Register configmaps through the reconcile path, then subscribe.
 	c.reconcile(ctx)
 	c.WaitSettled(ctx)
 	ch, unsubscribe := c.Subscribe()
 	defer unsubscribe()
 
-	// A custom resource of the freshly-registered kind surfaces in the namespace snapshot as a node.
 	cm := uns("v1", "ConfigMap", "alpha", "cfg", "cm-cfg", nil)
 	if _, err := dynClient.Resource(configmaps.GVR).Namespace("alpha").Create(ctx, cm, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create configmap: %v", err)
 	}
 	waitForSnapshotName(t, c, "alpha", "cfg")
 
-	// Deleting the CRD backing configmaps must wake the subscriber AND drop the object from the snapshot
-	// (ghost removal), while leaving the informer wired so the reinstall reuses it rather than re-wiring.
 	drainSignal(ch)
 	c.removeResourcesForCRD(crd("", "configmaps"))
 	if !awaitSignal(ch) {
@@ -537,16 +482,13 @@ func TestStoreCRDDeleteAndReinstall(t *testing.T) {
 		t.Error("wired must survive a CRD delete so a reinstall reuses the retained informer as-is")
 	}
 
-	// An unrelated CRD delete matches nothing registered, so its `removed` guard must keep it from waking
-	// subscribers — an over-eager notify would fire a needless SSE rebuild on every irrelevant CRD churn.
+	// An unrelated CRD must not cause a rebuild.
 	drainSignal(ch)
 	c.removeResourcesForCRD(crd("other.io", "widgets"))
 	if awaitSignal(ch) {
 		t.Error("an unrelated CRD delete must not wake subscribers")
 	}
 
-	// Reinstall: reconcile re-registers configmaps against the SAME retained informer (the wired guard
-	// skips re-wiring). A subsequent change must still fire through the handler.
 	c.reconcile(ctx)
 	c.WaitSettled(ctx)
 	drainSignal(ch)
@@ -612,8 +554,6 @@ func TestStoreWatchesKindOnceCRDIsEstablished(t *testing.T) {
 }
 
 func TestStoreSkipKindsExcludesFromEager(t *testing.T) {
-	// Resources whose name appears in SkipKinds (on top of DefaultSkipKinds) do not get
-	// an informer at startup, so their objects are absent from snapshots.
 	dynClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme,
 		ns("alpha"), deployment("alpha", "web"),
 	)
@@ -632,8 +572,6 @@ func TestStoreSkipKindsExcludesFromEager(t *testing.T) {
 	}
 }
 
-// Endpoints and EndpointSlices duplicate their Service as edgeless cards, and Kyverno's
-// EphemeralReports churn at admission-request volume, so none may rejoin the eager set.
 func TestDefaultSkipKindsHidesNoise(t *testing.T) {
 	for _, k := range []string{"endpoints", "endpointslices", "ephemeralreports"} {
 		if !slices.Contains(DefaultSkipKinds, k) {
@@ -661,18 +599,12 @@ func TestResolveKindCollision(t *testing.T) {
 	}
 }
 
-// TestStoreKindShortNames checks the client-facing kind→short-name map: kinds with API short
-// names appear (first short wins), kinds without are omitted, and a Kind collision resolves to
-// the lexicographically smallest group. Populated directly for the same reason
-// as the determinism test — the property is independent of informer wiring.
 func TestStoreKindShortNames(t *testing.T) {
 	c := New(fake.NewSimpleClientset(), dynamicfake.NewSimpleDynamicClient(scheme.Scheme), nil, Options{Discoverer: discovery.Static(nil)})
 	c.resources[schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}] =
 		Resource{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}, Kind: "ConfigMap", ShortNames: []string{"cm"}}
 	c.resources[schema.GroupVersionResource{Group: "", Version: "v1", Resource: "secrets"}] =
-		Resource{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "secrets"}, Kind: "Secret"} // no short name
-	// Collision: a foreign group also claims "ConfigMap" with a different short name. The core
-	// group ("") sorts first and must win deterministically.
+		Resource{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "secrets"}, Kind: "Secret"}
 	c.resources[schema.GroupVersionResource{Group: "evil.example.com", Version: "v1", Resource: "configmaps"}] =
 		Resource{GVR: schema.GroupVersionResource{Group: "evil.example.com", Version: "v1", Resource: "configmaps"}, Kind: "ConfigMap", ShortNames: []string{"evilcm"}}
 
@@ -695,9 +627,7 @@ func TestStoreRemovesResourcesOnCRDDelete(t *testing.T) {
 		_, ok := c.resources[gvr]
 		return ok
 	}
-	// Simulate two CRD-backed resources the store discovered and is caching. Their indexers
-	// would keep serving last-known objects after the CRD is gone (the failing re-List never
-	// clears them), which is the ghost-node bug removeResourcesForCRD addresses.
+	// The indexers keep the last known objects after the CRD is gone.
 	widgets := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"}
 	gadgets := schema.GroupVersionResource{Group: "example.com", Version: "v2", Resource: "gadgets"}
 	c.mu.Lock()
@@ -706,14 +636,11 @@ func TestStoreRemovesResourcesOnCRDDelete(t *testing.T) {
 	c.failedAt[widgets] = time.Now()
 	c.mu.Unlock()
 
-	// An unrelated CRD delete must not evict a live resource.
 	c.removeResourcesForCRD(crd("other.com", "things"))
 	if !hasResource(widgets) || !hasResource(gadgets) {
 		t.Fatalf("unrelated CRD delete evicted a live resource")
 	}
 
-	// Deleting the widgets CRD removes only widgets (matched by group+plural, version ignored)
-	// and clears its watch-error throttle; gadgets is untouched.
 	c.removeResourcesForCRD(crd("example.com", "widgets"))
 	if hasResource(widgets) {
 		t.Errorf("widgets GVR still present after its CRD was deleted")
@@ -728,14 +655,13 @@ func TestStoreRemovesResourcesOnCRDDelete(t *testing.T) {
 		t.Errorf("stale failedAt entry left for removed GVR")
 	}
 
-	// A tombstone (delivered when the watch missed the live delete) must be unwrapped, not ignored.
+	// The informer sends a tombstone when its watch missed the deletion.
 	c.removeResourcesForCRD(cache.DeletedFinalStateUnknown{Key: "gadgets.example.com", Obj: crd("example.com", "gadgets")})
 	if hasResource(gadgets) {
 		t.Errorf("gadgets GVR still present after a tombstoned CRD delete")
 	}
 }
 
-// kindCounts tallies kinds across a snapshot, so assertions stay terse.
 func kindCounts(objs []runtime.Object) map[string]int {
 	out := map[string]int{}
 	for _, o := range objs {
@@ -748,8 +674,6 @@ func kindCounts(objs []runtime.Object) map[string]int {
 	return out
 }
 
-// recordWatchErr throttles watch-error WARNs to at most one per GVR per hour, and ignores the
-// non-failures (nil, and context.Canceled from a normal shutdown) so a clean teardown stays quiet.
 func TestRecordWatchErr(t *testing.T) {
 	gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 	c := &Cache{failedAt: map[schema.GroupVersionResource]time.Time{}}
@@ -768,12 +692,10 @@ func TestRecordWatchErr(t *testing.T) {
 	if !ok {
 		t.Fatal("a real watch error must be recorded")
 	}
-	// A second failure within the hour is throttled — the recorded time does not advance.
 	c.recordWatchErr(gvr, errors.New("connection refused again"))
 	if c.failedAt[gvr] != first {
 		t.Error("a second error within the hour must be throttled (timestamp unchanged)")
 	}
-	// Once the prior failure is older than the window, the next error re-records (re-WARNs).
 	stale := time.Now().Add(-2 * time.Hour)
 	c.failedAt[gvr] = stale
 	c.recordWatchErr(gvr, errors.New("connection refused once more"))

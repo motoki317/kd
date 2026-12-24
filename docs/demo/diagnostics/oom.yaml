@@ -1,4 +1,4 @@
-# OOMKilled crash loop — the container card reads "last exit: OOMKilled (exit 137)".
+# OOMKilled crash loop: the container card shows "last exit: OOMKilled (exit 137)".
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -26,8 +26,7 @@ spec:
             sizeLimit: 512Mi
       containers:
         - name: app
-          # dd is PID 1, writing into a memory-backed emptyDir charged to the
-          # container's cgroup; 500MiB into a 32Mi limit -> cgroup OOM kills it.
+          # A memory-backed emptyDir counts toward the container's memory limit.
           image: busybox:1.36
           command:
             - "dd"

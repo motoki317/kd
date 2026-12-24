@@ -1,11 +1,5 @@
-// Package rbac implements declarative authorization for kd.
-//
-// Policy is a single policy.yaml: named roles bundle allow/deny rules, each scoped by
-// namespace globs or `clusterScoped: true` and by (resources, actions) glob patterns;
-// users and groups are assigned roles; a top-level deny block expresses guardrails that
-// bind every caller. A request is allowed iff some allow rule of the caller's roles
-// matches it and NO deny rule — from any of the caller's roles or the global block —
-// matches it (deny always wins). See docs/ADR/20260612-policy-yaml-authorization.md.
+// Package rbac decides access from policy.yaml: some allow rule must match, and no deny rule may match.
+// See docs/ADR/20260612-policy-yaml-authorization.md.
 package rbac
 
 import (
@@ -17,16 +11,12 @@ import (
 	"github.com/motoki317/kd/internal/kube"
 )
 
-// Built-in role names, always defined regardless of the loaded policy file.
 const (
-	RoleViewer = "viewer" // get/list/watch on everything
-	RoleAdmin  = "admin"  // every action on everything
+	RoleViewer = "viewer"
+	RoleAdmin  = "admin"
 )
 
-// rule is one compiled allow/deny entry. The list fields hold glob patterns; an empty list
-// matches everything (the parser rejects explicitly-empty lists, so empty means omitted).
-// clusterScoped is tri-state: nil (unset) leaves scoping to the namespaces list, true makes
-// the rule cluster-scope-only, false makes it namespaced-only.
+// An empty pattern list matches everything. A nil clusterScoped leaves the scope to namespaces.
 type rule struct {
 	namespaces    []string
 	clusterScoped *bool
@@ -34,20 +24,15 @@ type rule struct {
 	actions       []string
 }
 
-// matches reports whether the rule covers a request for action on ANY of the given
-// resource classes in scope. Matching any-of-resources on both allow and deny sides
-// is what extends deny-override across kd's dual resource classes (coarse class + API
-// group): an allow on either class grants, a deny on either class blocks.
+// A rule matches on any of the resource classes, so that a deny on one class of a kind blocks the kind.
 func (r rule) matches(scope string, resources []string, action string) bool {
 	return r.matchesScope(scope) &&
 		matchAny(r.actions, action) &&
 		matchAnyValue(r.resources, resources)
 }
 
-// matchesScope decides namespace/cluster coverage. Namespace globs deliberately never see
-// the cluster scope — listing namespaces means namespaces, full stop — while a rule with no
-// scope field at all matches everything, so a bare deny guardrail (and the built-in roles)
-// cannot be sidestepped through cluster-scoped resources.
+// Namespace patterns never match the cluster scope. A rule without any scope matches everything, so that
+// a bare deny cannot be bypassed through cluster-scoped resources.
 func (r rule) matchesScope(scope string) bool {
 	if scope == kube.ClusterScope {
 		if r.clusterScoped != nil {
@@ -99,8 +84,7 @@ func builtinRoles() map[string]role {
 	}
 }
 
-// Policy is a parsed, immutable authorization policy: role definitions (built-in +
-// file-defined), user/group role assignments, the default roles, and global deny rules.
+// Policy is immutable.
 type Policy struct {
 	defaultRoles []string
 	roles        map[string]role
@@ -110,8 +94,6 @@ type Policy struct {
 	sum          [sha256.Size]byte // of the source document
 }
 
-// Enforcer evaluates requests against a Policy. It is safe for concurrent use and supports
-// atomic policy replacement for hot reload.
 type Enforcer struct {
 	mu       sync.RWMutex
 	policy   *Policy
@@ -119,7 +101,6 @@ type Enforcer struct {
 	cancel   context.CancelFunc
 }
 
-// NewEnforcer wraps a parsed Policy.
 func NewEnforcer(p *Policy) *Enforcer {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Enforcer{policy: p, lifetime: ctx, cancel: cancel}
@@ -128,7 +109,6 @@ func NewEnforcer(p *Policy) *Enforcer {
 // Lifetime ends when grants change, so open streams reconnect and authorize again.
 func (e *Enforcer) Lifetime() context.Context { e.mu.RLock(); defer e.mu.RUnlock(); return e.lifetime }
 
-// Replace swaps in a new policy atomically (used by the hot-reload watcher).
 func (e *Enforcer) Replace(p *Policy) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -143,23 +123,12 @@ func (e *Enforcer) current() *Policy {
 	return e.policy
 }
 
-// Enforce reports whether the caller {user, groups} may perform action on resource in
-// namespace — a real namespace name, or kube.ClusterScope for cluster-scoped resources.
+// Enforce takes kube.ClusterScope as the namespace of cluster-scoped resources.
 func (e *Enforcer) Enforce(user string, groups []string, namespace, resource, action string) bool {
 	return e.EnforceAny(user, groups, namespace, []string{resource}, action)
 }
 
-// EnforceAny reports whether the caller may perform action in namespace against ANY of the
-// given resource classes. The semantics match Enforce when len(resources) == 1, and extend
-// it to multi-class dispatch:
-//   - Allow if some rule matching some-of-resources allows AND no rule matching
-//     any-of-resources denies.
-//   - Deny if any rule matching any-of-resources denies, regardless of allows (the
-//     global deny-override extended across classes).
-//
-// kd uses this so a kind can be authorized by EITHER its coarse class (pods/nodes/workloads/…)
-// OR its API group (argoproj.io/cert-manager.io/…) — operators write rules in whichever
-// dimension is more natural.
+// EnforceAny passes if a rule allows any of the resource classes and no rule denies any of them.
 func (e *Enforcer) EnforceAny(user string, groups []string, namespace string, resources []string, action string) bool {
 	return e.current().decide(user, groups, namespace, resources, action)
 }
@@ -182,8 +151,7 @@ func (p *Policy) decide(user string, groups []string, scope string, resources []
 		}
 	}
 	names := p.roleSet(user, groups)
-	// Every role's denies are checked before any allow wins: holding an extra role can only
-	// ever narrow access, never widen past another role's deny.
+	// Check every role's denies first, so that no other role's allow can override one.
 	for name := range names {
 		for _, r := range p.roles[name].deny {
 			if r.matches(scope, resources, action) {
@@ -201,9 +169,6 @@ func (p *Policy) decide(user string, groups []string, scope string, resources []
 	return false
 }
 
-// roleSet is the set of roles acting on the caller's behalf: the default roles, the
-// user's assignments, and each group's assignments. Parse validated every name, so each
-// entry resolves in p.roles.
 func (p *Policy) roleSet(user string, groups []string) map[string]struct{} {
 	set := map[string]struct{}{}
 	add := func(names []string) {
@@ -219,8 +184,6 @@ func (p *Policy) roleSet(user string, groups []string) map[string]struct{} {
 	return set
 }
 
-// globMatch reports whether value matches a glob pattern containing zero or more '*'
-// wildcards. Values here (namespaces, resources, actions) contain no '/', so '*' is greedy.
 func globMatch(pattern, value string) bool {
 	if pattern == "*" || pattern == value {
 		return true

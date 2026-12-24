@@ -8,7 +8,6 @@ import (
 	"github.com/motoki317/kd/internal/kube"
 )
 
-// mustEnforcer builds an Enforcer from a policy.yaml document.
 func mustEnforcer(t *testing.T, policyYAML string) *Enforcer {
 	t.Helper()
 	p, err := Parse([]byte(policyYAML))
@@ -25,7 +24,7 @@ func TestEnforce(t *testing.T) {
 		user   string
 		groups []string
 		ns     string
-		// resource/action default to pods/get for brevity.
+		// Default to pods and get.
 		resource string
 		action   string
 		want     bool
@@ -290,9 +289,6 @@ roles:
 	}
 }
 
-// TestEnforceAny locks the dual-class contract: a request authorized against multiple
-// resource strings (coarse class + API group) allows when ANY class is allowed and no
-// class is denied. Used by api.authorizeAny to dispatch CR + cluster-scoped kind URLs.
 func TestEnforceAny(t *testing.T) {
 	policy := func(allowRes, denyRes string) string {
 		var b strings.Builder
@@ -395,13 +391,11 @@ users:
 	})
 }
 
-// TestParseErrors pins the validation contract: every mistake a policy author plausibly
-// makes must fail the parse with guidance, never silently change what is granted.
 func TestParseErrors(t *testing.T) {
 	tests := []struct {
 		name    string
 		policy  string
-		wantErr string // substring the error must carry so the message stays actionable
+		wantErr string
 	}{
 		{
 			name:    "not yaml",
@@ -529,9 +523,6 @@ users:
 	})
 }
 
-// globMatch backs every policy wildcard (namespace/resource/action). A wrong match here silently
-// grants or denies access, so pin all the wildcard positions directly — the enforcer tests only
-// exercise a couple of them.
 func TestGlobMatch(t *testing.T) {
 	cases := []struct {
 		pattern, value string
@@ -539,18 +530,18 @@ func TestGlobMatch(t *testing.T) {
 	}{
 		{"*", "anything", true},
 		{"*", "", true},
-		{"prod", "prod", true},       // exact, no wildcard
-		{"prod", "prod-web", false},  // no wildcard, not equal
-		{"prod-*", "prod-web", true}, // prefix
+		{"prod", "prod", true},
+		{"prod", "prod-web", false},
+		{"prod-*", "prod-web", true},
 		{"prod-*", "dev-web", false},
-		{"*-prod", "web-prod", true}, // suffix
+		{"*-prod", "web-prod", true},
 		{"*-prod", "web-dev", false},
-		{"a*c", "abc", true},    // single middle segment
-		{"a*c", "axxxxc", true}, // greedy middle
+		{"a*c", "abc", true},
+		{"a*c", "axxxxc", true},
 		{"a*c", "abd", false},
-		{"a*b*c", "axbyc", true}, // two wildcards, ordered middle segments
+		{"a*b*c", "axbyc", true},
 		{"a*b*c", "axbyd", false},
-		{"a*b*c", "acb", false}, // segments out of order
+		{"a*b*c", "acb", false},
 	}
 	for _, c := range cases {
 		if got := globMatch(c.pattern, c.value); got != c.want {

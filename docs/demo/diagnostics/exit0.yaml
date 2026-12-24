@@ -1,5 +1,5 @@
-# Exit-0 crash loop (a batch script run as a Deployment) — CrashLoopBackOff in ~40s; the card must
-# explain the contradiction in words ("last exit: Completed — run one-shot work as a Job").
+# Crash loop with exit code 0, after ~40 s: a batch script that runs as a Deployment. The card must explain it
+# ("last exit: Completed — run one-shot work as a Job").
 apiVersion: v1
 kind: Namespace
 metadata:

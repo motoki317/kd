@@ -1,5 +1,4 @@
-// Package server wires the auth middleware, the API, and the embedded client into one HTTP
-// handler. See docs/ADR/20260527-architecture-overview.md.
+// Package server combines authentication, the API, and the embedded client into one HTTP handler.
 package server
 
 import (
@@ -13,8 +12,7 @@ import (
 	"github.com/motoki317/kd/internal/auth"
 )
 
-// New builds the top-level handler: unauthenticated health checks, the auth-gated API under
-// /api/, and the client SPA at the root. The whole tree is wrapped in panic recovery.
+// Only /api/ requires authentication, so that kubelet probes can reach /healthz.
 func New(authCfg auth.Config, apiHandler http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -26,8 +24,6 @@ func New(authCfg auth.Config, apiHandler http.Handler) http.Handler {
 	return recoverer(gzipMiddleware(mux))
 }
 
-// clientHandler serves the embedded client as a single-page app, or a placeholder when the
-// client was not embedded (default build; use `just build` or the Vite dev server).
 func clientHandler() http.Handler {
 	fsys, ok := clientAssets()
 	if !ok {
@@ -89,7 +85,7 @@ func spaHandler(fsys fs.FS) http.Handler {
 	})
 }
 
-// recoverer turns a handler panic into a 500 instead of crashing the process.
+// Without recoverer, net/http would close the connection without a response.
 func recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {

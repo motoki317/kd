@@ -4,6 +4,5 @@ package server
 
 import "io/fs"
 
-// clientAssets reports no embedded client in the default build, so the package compiles without
-// a prior client build (tests, `go build ./...`, CI). The release build uses the embed_web tag.
+// The package must also compile without a client build, for tests and CI.
 func clientAssets() (fs.FS, bool) { return nil, false }

@@ -1,5 +1,4 @@
-// Package config defines kd's runtime configuration and loads it from flags and environment
-// variables (flags take precedence; each flag has a KD_-prefixed env fallback).
+// Package config loads kd's settings from flags. Most flags have a KD_-prefixed environment fallback.
 package config
 
 import (
@@ -15,55 +14,36 @@ import (
 	"github.com/motoki317/kd/internal/kube/store"
 )
 
-// DefaultUserHeader is the request header carrying the authenticated username, as emitted by the
-// forward-auth proxy. Exported so EffectiveDevUser can distinguish a default header from one an
-// operator explicitly set (an explicit header implies a real proxy, suppressing auto dev mode).
+// EffectiveDevUser treats any other header as a sign of a real proxy.
 const DefaultUserHeader = "X-Forwarded-User"
 
-// AutoDevUser is the fixed identity injected when local dev mode is auto-enabled.
 const AutoDevUser = "dev"
 
-// Config is the fully-resolved server configuration.
 type Config struct {
-	Addr string // listen address, e.g. ":9123"
+	Addr string
 
-	// Version, when set via --version, makes kd print its build identity and exit before any
-	// server setup. A diagnostic short-circuit, not a server setting.
 	Version bool
 
-	// Proxy authentication.
 	UserHeader      string
 	GroupsHeader    string
 	GroupsDelimiter string
 	TrustedProxies  []netip.Prefix
-	DevUser         string // non-empty enables dev mode (no forward-auth proxy required)
+	DevUser         string // non-empty bypasses proxy authentication
 
-	// Authorization.
 	PolicyPath           string
 	PolicyReloadInterval time.Duration
 
-	// Kubernetes.
-	Kubeconfig string        // one file; empty = KUBECONFIG file list, then in-cluster, then default kubeconfig
-	Resync     time.Duration // informer resync period
-	// SkipKinds removes resource names from the eager-load set, on top of the built-in
-	// high-cardinality defaults (store.DefaultSkipKinds).
-	SkipKinds []string
-	// EagerKinds adds resource names back into the eager-load set, overriding both the
-	// built-in defaults and SkipKinds. Lets an operator opt back into watching e.g.
-	// "events" if they want the full picture.
+	Kubeconfig string
+	Resync     time.Duration
+	SkipKinds  []string
 	EagerKinds []string
 
-	// PprofAddr, when non-empty, starts a net/http/pprof listener on this address (separate
-	// from the main handler, so the profiler is never exposed on the authenticated UI port).
-	// Empty (the default) disables profiling entirely. Intended for diagnosing memory/CPU.
 	PprofAddr string
 
-	// Logging.
-	LogLevel  slog.Level    // minimum level emitted
-	LogFormat clilog.Format // console (color when stderr is a TTY), text, json, or auto
+	LogLevel  slog.Level
+	LogFormat clilog.Format
 }
 
-// Load parses configuration from the given args (typically os.Args[1:]).
 func Load(args []string) (Config, error) {
 	fs := flag.NewFlagSet("kd", flag.ContinueOnError)
 	var (
@@ -136,11 +116,8 @@ func Load(args []string) (Config, error) {
 	return c, nil
 }
 
-// EffectiveDevUser resolves the dev identity for this run, or "" when auth is active. An explicit
-// -dev-user always wins. Otherwise, when kd is not running in-cluster AND no proxy auth was
-// configured, it auto-enables local dev mode (AutoDevUser) so the dashboard is reachable without a
-// forward-auth proxy. Any explicit auth setting suppresses auto-mode, so a non-cluster host sitting
-// behind a real proxy never silently loses authentication.
+// EffectiveDevUser enables dev mode outside a cluster unless a proxy setting differs from its default. An
+// explicit default --user-header does not count, so kd behind a proxy there needs --trusted-proxies.
 func (c Config) EffectiveDevUser(inCluster bool) string {
 	if c.DevUser != "" {
 		return c.DevUser
@@ -151,13 +128,10 @@ func (c Config) EffectiveDevUser(inCluster bool) string {
 	return AutoDevUser
 }
 
-// authConfigured reports whether any proxy-auth setting was explicitly provided, judged by value:
-// each field's zero/default state means "unconfigured" (Go flags leave defaults when unset).
 func (c Config) authConfigured() bool {
 	return len(c.TrustedProxies) > 0 || c.UserHeader != DefaultUserHeader || c.GroupsHeader != ""
 }
 
-// splitCSV trims and drops empty entries from a comma-separated list.
 func splitCSV(s string) []string {
 	var out []string
 	for _, p := range strings.Split(s, ",") {

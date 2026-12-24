@@ -104,8 +104,7 @@ func TestIdentify(t *testing.T) {
 			wantErr:    ErrUntrustedProxy,
 		},
 		{
-			// Privilege-escalation guard: the trust gate must reject BEFORE any header is read, so
-			// a spoofed groups header from an untrusted peer can never grant a group-bound role.
+			// The gate must reject before any header is read, or a spoofed group could grant a role.
 			name:       "trusted proxy: spoofed groups header from outside range is rejected",
 			cfg:        Config{UserHeader: "X-Forwarded-User", GroupsHeader: "X-Forwarded-Groups", TrustedProxies: []netip.Prefix{prefix("10.0.0.0/8")}},
 			remoteAddr: "192.168.1.5:1234",

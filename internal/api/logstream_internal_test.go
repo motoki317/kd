@@ -1023,9 +1023,7 @@ func podNames(pods []*corev1.Pod) []string {
 	return names
 }
 
-// blockUntilCancelled is a log stream that blocks on Read until ctx is cancelled, then surfaces
-// ctx.Err() — exactly how a kube GetLogs body read behaves when the client closes the viewer and the
-// request context is cancelled.
+// A GetLogs body read fails with the context's error when the viewer closes.
 type blockUntilCancelled struct{ ctx context.Context }
 
 func (r blockUntilCancelled) Read([]byte) (int, error) {
@@ -1220,7 +1218,7 @@ func TestScanLogStreamEndReporting(t *testing.T) {
 	cases := []struct {
 		name         string
 		reader       func(ctx context.Context) io.Reader
-		cancel       bool // cancel ctx before scanning (client closed the viewer)
+		cancel       bool // the viewer closed before the scan
 		wantWarn     bool
 		wantCleanEOF bool
 	}{
@@ -1288,14 +1286,10 @@ func TestScanLogStreamEndReporting(t *testing.T) {
 	}
 }
 
-// errReader yields its error on the first Read, simulating a stream that fails partway.
 type errReader struct{ err error }
 
 func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 
-// defaultLogContainer prefers a container named "main" (the Argo Workflows step that does the real
-// work, behind a `wait` executor sidecar) so a workflow pod's logs aren't just executor noise; it
-// falls back to the first container for an ordinary app+sidecar pod.
 func TestDefaultLogContainer(t *testing.T) {
 	pod := func(names ...string) *corev1.Pod {
 		var cs []corev1.Container
@@ -1321,22 +1315,19 @@ func TestDefaultLogContainer(t *testing.T) {
 	}
 }
 
-// parseTail maps the ?tail= query value to an optional line count. A bad or negative value must read
-// as "unset" (nil) — same as omitting it — so a malformed client param falls back to the server
-// default rather than erroring or streaming a negative tail.
 func TestParseTail(t *testing.T) {
 	cases := []struct {
 		in   string
 		want *int64
 	}{
-		{"", nil},         // omitted → default
-		{"100", ptr(100)}, // explicit count
-		{"0", ptr(0)},     // zero is valid (tail nothing, then follow)
-		{"-5", nil},       // negative → unset, not a negative tail
-		{"abc", nil},      // non-numeric → unset
-		{"12x", nil},      // trailing garbage → unset (not a half-parsed 12)
-		{" 12 ", nil},     // surrounding whitespace → unset
-		{"0x10", nil},     // hex → unset (not 16)
+		{"", nil},
+		{"100", ptr(100)},
+		{"0", ptr(0)},
+		{"-5", nil},
+		{"abc", nil},
+		{"12x", nil},
+		{" 12 ", nil},
+		{"0x10", nil},
 	}
 	for _, c := range cases {
 		got := parseTail(c.in)

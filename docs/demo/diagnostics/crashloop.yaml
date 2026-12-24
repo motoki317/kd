@@ -1,4 +1,4 @@
-# CrashLoopBackOff — the container card reads "last exit" + restart count; the Logs tab streams the FATAL line.
+# CrashLoopBackOff: the container card shows "last exit" and the restart count, and the Logs tab the FATAL line.
 apiVersion: v1
 kind: Namespace
 metadata:

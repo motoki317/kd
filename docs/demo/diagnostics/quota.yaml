@@ -1,5 +1,4 @@
-# Quota-blocked rollout — no child pod ever exists; the ReplicaSet's FailedCreate event is the only
-# actionable signal (the "no pod to diagnose" failure class).
+# Rollout blocked by a quota: no pod exists, so the ReplicaSet's FailedCreate event is the only sign.
 apiVersion: v1
 kind: Namespace
 metadata:

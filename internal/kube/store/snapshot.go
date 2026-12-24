@@ -8,14 +8,7 @@ import (
 	"github.com/motoki317/kd/internal/kube"
 )
 
-// Snapshot building: turn the live informer caches into a flat []runtime.Object for the graph
-// builder. Split from store.go (which owns the informer/cache lifecycle) so the read-side — what a
-// viewer sees for a namespace, the cluster scope, or the cluster-wide capacity view — reads as one
-// file. The ride-along policy that pulls referenced cluster-scoped objects into a namespace snapshot
-// lives here too (see appendRideAlong).
-
-// listResources returns a stable copy of the registered resources, snapshotted under the lock so a
-// caller can iterate their informers without holding c.mu.
+// listResources copies the list, so that callers can iterate without holding c.mu.
 func (c *Cache) listResources() []Resource {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -35,13 +28,8 @@ func appendObjects(out []runtime.Object, objects []any) []runtime.Object {
 	return out
 }
 
-// SnapshotNamespace returns every cached object in the given namespace, plus the
-// cluster-scoped objects associated with it: those a namespaced object references (one hop via
-// ownerReferences or a spec-field reference) and the ClusterRoleBindings that grant a ClusterRole
-// to a ServiceAccount in this namespace. See ride-along policy in
-// docs/ADR/20260528-dynamic-informers-and-cluster-scope.md.
-//
-// For the cluster sentinel (kube.ClusterScope) returns every cluster-scoped object.
+// SnapshotNamespace returns the namespace's objects and the cluster-scoped objects related to them (see
+// docs/ADR/20260528-dynamic-informers-and-cluster-scope.md), or all cluster-scoped ones for kube.ClusterScope.
 func (c *Cache) SnapshotNamespace(namespace string) []runtime.Object {
 	if namespace == kube.ClusterScope {
 		var out []runtime.Object
@@ -69,12 +57,7 @@ func (c *Cache) SnapshotNamespace(namespace string) []runtime.Object {
 	return out
 }
 
-// SnapshotNodesAndPods returns every cached Node and every Pod across all namespaces. The Nodes
-// group-by (capacity view) is inherently cluster-wide — a node hosts pods from every namespace —
-// so it always draws the whole cluster's nodes+pods regardless of the selected namespace, dimming
-// pods outside it on the client. This is the only snapshot that crosses the per-namespace
-// ride-along boundary, deliberately: a node's true utilization can't be shown from one namespace's
-// pods alone.
+// SnapshotNodesAndPods covers every namespace, because one namespace's pods cannot show a node's real load.
 func (c *Cache) SnapshotNodesAndPods() []runtime.Object {
 	c.mu.Lock()
 	nodes, hasNodes := c.resources[nodesGVR]
@@ -101,8 +84,8 @@ func appendRideAlong(out []runtime.Object, resources []Resource) []runtime.Objec
 	}
 	wantUIDs := map[string]bool{}
 	wantPVNames := map[string]bool{}
-	wantClusterRoles := map[string]bool{} // ClusterRole names (cluster-scoped) referenced by a roleRef
-	saKeys := map[string]bool{}           // "namespace/name" of every ServiceAccount in this namespace
+	wantClusterRoles := map[string]bool{}
+	saKeys := map[string]bool{} // "namespace/name"
 	have := map[string]bool{}
 	for _, obj := range out {
 		u, ok := obj.(*unstructured.Unstructured)
@@ -145,9 +128,7 @@ func appendRideAlong(out []runtime.Object, resources []Resource) []runtime.Objec
 		have[uid] = true
 		out = append(out, u)
 	}
-	// First: owner UIDs, PVs, and the reverse ClusterRoleBinding scan. The scan feeds second-hop
-	// ClusterRole names, so it must complete before ClusterRoles are resolved below — and resource
-	// order here is arbitrary (the map-derived slice), so the two phases can't be merged.
+	// This pass also collects ClusterRole names, so it must finish before the pass that resolves them.
 	for _, r := range resources {
 		if r.Namespaced {
 			continue
@@ -182,7 +163,6 @@ func appendRideAlong(out []runtime.Object, resources []Resource) []runtime.Objec
 			}
 		}
 	}
-	// Then resolve ClusterRoles named by a RoleBinding's roleRef or a rode-along ClusterRoleBinding's.
 	if len(wantClusterRoles) > 0 {
 		for _, r := range resources {
 			if r.Namespaced || r.Kind != "ClusterRole" {
@@ -199,10 +179,7 @@ func appendRideAlong(out []runtime.Object, resources []Resource) []runtime.Objec
 	return out
 }
 
-// clusterRoleRefName returns the name of the ClusterRole a binding's roleRef targets, or "" if the
-// roleRef is a namespaced Role. roleRef is a top-level field on both RoleBinding and
-// ClusterRoleBinding; a ClusterRoleBinding's roleRef.kind is always ClusterRole, a RoleBinding's
-// may be either.
+// A RoleBinding can also refer to a namespaced Role, for which this returns "".
 func clusterRoleRefName(u *unstructured.Unstructured) string {
 	if kind, _, _ := unstructured.NestedString(u.Object, "roleRef", "kind"); kind != "ClusterRole" {
 		return ""
@@ -211,8 +188,6 @@ func clusterRoleRefName(u *unstructured.Unstructured) string {
 	return name
 }
 
-// bindsServiceAccount reports whether any of a binding's subjects is a ServiceAccount whose
-// "namespace/name" is in saKeys. subjects is a top-level field on both binding kinds.
 func bindsServiceAccount(u *unstructured.Unstructured, saKeys map[string]bool) bool {
 	subjects, _, _ := unstructured.NestedSlice(u.Object, "subjects")
 	for _, s := range subjects {

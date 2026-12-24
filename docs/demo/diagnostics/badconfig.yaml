@@ -1,4 +1,4 @@
-# CreateContainerConfigError — the waiting message names the missing Secret.
+# CreateContainerConfigError: the waiting message names the missing Secret.
 apiVersion: v1
 kind: Namespace
 metadata:

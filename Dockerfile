@@ -3,7 +3,7 @@ WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
-# Emits into the Go server package (see web/vite.config.ts outDir).
+# The output goes to /internal/server/webdist (see outDir in web/vite.config.ts).
 RUN npm run build
 
 FROM golang:1.27-alpine AS server
@@ -14,8 +14,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web /internal/server/webdist ./internal/server/webdist
-# safe.directory clears git's dubious-ownership guard on the root-owned copy; --match 'v[0-9]*'
-# picks the app tag (vX.Y.Z), never the chart-v* tags sharing the commit.
+# git refuses a repository with another owner, hence safe.directory. The match pattern excludes chart-v* tags.
 # -C /: in a Git worktree, /src/.git points outside the build context, and git refuses to run there.
 RUN git -C / config --global --add safe.directory /src && \
     VERSION="$(git describe --tags --always --dirty --match 'v[0-9]*' 2>/dev/null || echo dev)" && \

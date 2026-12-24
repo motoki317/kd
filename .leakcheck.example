@@ -1,12 +1,8 @@
-# Leak-guard denylist (template) — copy to `.leakcheck`, which is gitignored.
+# Copy this template to `.leakcheck`, which is gitignored, and keep real names out of this file.
 #
-# internal/leakcheck scans the tracked tree for these tokens (case-insensitive, literal) and
-# fails the build if any appears. Kube context/cluster/namespace names and cloud account IDs are
-# derived automatically from your kubeconfig — list here only what a kubeconfig can't surface:
-# internal PRODUCT and SERVICE names that show up in dogfooding notes (a real workload name, an
-# internal middleware, a private cluster nickname).
-#
-# One token per line; '#' starts a comment. Keep this .example free of any real name.
+# internal/leakcheck fails if a tracked file contains one of these tokens (literal, case-insensitive). It
+# already reads cluster, context and namespace names and account IDs from your kubeconfig, so list only
+# other private names, such as internal products and services. Write one token per line.
 #
 # my-internal-product
 # some-private-service

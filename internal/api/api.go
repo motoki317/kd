@@ -1,7 +1,4 @@
-// Package api serves kd's HTTP API: the RBAC-filtered namespace list, per-namespace
-// relationship graphs (snapshot + SSE patch feed), resource detail, and pod log streaming.
-// Reads are served from the informer cache; every request is authorized via the declarative
-// policy (policy.yaml, internal/rbac).
+// Package api serves kd's HTTP API: namespace health, resource graphs, manifests, events, and logs.
 package api
 
 import (
@@ -25,38 +22,23 @@ import (
 	"github.com/motoki317/kd/internal/version"
 )
 
-// ClusterScopeNamespace identifies cluster-scoped resources in API URLs.
 const ClusterScopeNamespace = kube.ClusterScope
 
-// Store is the read surface the API needs from a single context's informer cache.
 type Store interface {
 	ListNamespaces() []string
-	// WaitForNamespacesSync blocks until the namespaces informer has settled (or ctx is done), so a
-	// freshly-built context does not serve a partial list.
 	WaitForNamespacesSync(ctx context.Context) bool
-	// WaitSettled blocks until every watched kind has done or failed its initial LIST (or ctx is
-	// done), so a first payload is not a half-synced partial.
 	WaitSettled(ctx context.Context) bool
 	SnapshotNamespace(namespace string) []runtime.Object
-	// SnapshotNodesAndPods returns all Nodes + all Pods cluster-wide, for the capacity (Nodes)
-	// view, which shows every namespace's pods on each node regardless of the selected namespace.
 	SnapshotNodesAndPods() []runtime.Object
 	Subscribe() (<-chan struct{}, func())
 	Client() kubernetes.Interface
-	// MetricsClient exposes the metrics-server client for the live usage feed; nil when
-	// metrics-server is unavailable (the usage feed then degrades to a no-op).
+	// MetricsClient may return nil.
 	MetricsClient() metricsversioned.Interface
 	ResolveKind(key string) (schema.GroupVersionResource, error)
-	// KindShortNames maps each registered kind to its API short name, for client-side labels.
 	KindShortNames() map[string]string
-	// GetLive fetches one object straight from the apiserver, bypassing the trimmed cache. The
-	// detail view uses it for kinds whose cached copy is intentionally stripped (CRDs lose their
-	// OpenAPI schema) so the drawer can still render the complete manifest.
 	GetLive(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error)
 }
 
-// Contexts is the registry surface the API depends on. *registry.Registry satisfies it;
-// tests can supply a single-context fake.
 type Contexts interface {
 	Get(ctx context.Context, name string) (Store, error)
 	List() []registry.ContextInfo
@@ -64,20 +46,18 @@ type Contexts interface {
 	Enabled() bool
 }
 
-// API holds the dependencies shared by all handlers.
 type API struct {
 	contexts Contexts
 	enforcer *rbac.Enforcer
-	// debounce coalesces a burst of cache changes before recomputing a stream's graph.
+	// debounce coalesces a burst of cache changes into one graph build.
 	debounce time.Duration
-	// namespacesRefresh throttles the sidebar health rollup, which spans every visible namespace.
+	// namespacesRefresh limits how often the health rollup reads every visible namespace.
 	namespacesRefresh time.Duration
 
 	closing      context.Context
 	closeStreams context.CancelFunc
 }
 
-// New constructs an API over the given context registry and authorization enforcer.
 func New(contexts Contexts, enforcer *rbac.Enforcer) *API {
 	closing, closeStreams := context.WithCancel(context.Background())
 	return &API{
@@ -90,8 +70,7 @@ func New(contexts Contexts, enforcer *rbac.Enforcer) *API {
 	}
 }
 
-// CloseStreams ends every SSE stream, which would otherwise last as long as its viewer. Other
-// requests finish on their own.
+// CloseStreams ends every SSE stream; otherwise each would last as long as its viewer.
 func (a *API) CloseStreams() { a.closeStreams() }
 
 func (a *API) stream(next http.HandlerFunc) http.HandlerFunc {
@@ -103,9 +82,7 @@ func (a *API) stream(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// FromRegistry adapts *registry.Registry to Contexts. Registry.Get returns the concrete
-// *store.Cache, which satisfies Store structurally — Go's nominal typing needs this method
-// shim to bridge the return-type difference.
+// FromRegistry adapts Registry.Get, whose *store.Cache result does not match the interface's Store result.
 func FromRegistry(r *registry.Registry) Contexts { return registryAdapter{r} }
 
 type registryAdapter struct{ *registry.Registry }
@@ -114,12 +91,8 @@ func (a registryAdapter) Get(ctx context.Context, name string) (Store, error) {
 	return a.Registry.Get(ctx, name)
 }
 
-// Routes registers the API endpoints and returns the handler. Callers wrap it with the auth
-// middleware so every handler can read the identity from the request context.
-//
-// Every namespaced route lives under /api/v1/contexts/{ctx}/... so handlers can resolve the
-// per-context cache from the path. /api/v1/contexts itself is unprefixed: the client calls it
-// before it has a context to ask for.
+// Routes expects the auth middleware around it. /contexts has no {ctx}, because the client calls it to
+// learn the names.
 func (a *API) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/contexts", a.handleContexts)
@@ -141,8 +114,6 @@ func (a *API) Routes() http.Handler {
 	})
 }
 
-// resolveStore looks up the per-context cache named by the {ctx} path parameter. Returns
-// nil + writes an HTTP error (404 for unknown context, 503 for build failures) on miss.
 func (a *API) resolveStore(w http.ResponseWriter, r *http.Request, action string) (*viewerStore, bool) {
 	id, ok := a.requireIdentity(w, r)
 	if !ok {
@@ -161,15 +132,11 @@ func (a *API) resolveStore(w http.ResponseWriter, r *http.Request, action string
 	return &viewerStore{Store: store, id: id, policy: a.enforcer, action: action}, true
 }
 
-// authorize resolves the caller and checks the policy, writing 401/403 and returning false on
-// failure so handlers can `if id, ok := a.authorize(...); !ok { return }`.
 func (a *API) authorize(w http.ResponseWriter, r *http.Request, namespace, resource, action string) (auth.Identity, bool) {
 	return a.authorizeAny(w, r, namespace, []string{resource}, action)
 }
 
-// authorizeAny is the multi-class variant of authorize — allows if any of resources passes.
-// Used by the kind-named endpoints (resource, events) to allow EITHER the legacy class
-// (pods/nodes/workloads/…) or the GVR group rule to authorize.
+// authorizeAny passes if the policy allows any of the resource classes and denies none of them.
 func (a *API) authorizeAny(w http.ResponseWriter, r *http.Request, namespace string, resources []string, action string) (auth.Identity, bool) {
 	id, ok := a.requireIdentity(w, r)
 	if !ok {
@@ -207,18 +174,16 @@ func (a *API) requireIdentity(w http.ResponseWriter, r *http.Request) (auth.Iden
 
 type contextEntry struct {
 	Name   string `json:"name"`
-	Status string `json:"status"`          // "pending" | "syncing" | "ready" | "error"
-	Error  string `json:"error,omitempty"` // populated only when Status == "error"
+	Status string `json:"status"` // "pending" | "syncing" | "ready" | "error"
+	Error  string `json:"error,omitempty"`
 }
 
 type contextsResponse struct {
-	// Enabled reports whether the UI switcher should be shown — false in in-cluster mode where
-	// there is no real kubeconfig and only one cache exists.
+	// Enabled is false in in-cluster mode, which has no contexts to switch between.
 	Enabled  bool           `json:"enabled"`
 	Default  string         `json:"default"`
 	Contexts []contextEntry `json:"contexts"`
-	// Build rides the bootstrap response (already fetched on load) so the About card shows the
-	// running binary's identity without a second request — see version.Get.
+	// Build is here because the client loads this response at startup anyway.
 	Build version.Info `json:"build"`
 }
 
@@ -237,12 +202,9 @@ type namespacesResponse struct {
 
 type namespaceEntry struct {
 	Name string `json:"name"`
-	// Health is the worst resource health in the namespace, so the sidebar can flag trouble
-	// without the user opening each one.
+	// Health is the worst health of any resource in the namespace.
 	Health string `json:"health"`
-	// NonReady is how many resources are actionably not Healthy (Unknown is ignored as noise),
-	// so the sidebar can convey the scale of trouble (3 degraded things vs 1) for triage at
-	// cluster scale.
+	// NonReady excludes Unknown resources, which are noise.
 	NonReady int `json:"nonReady,omitempty"`
 }
 
@@ -270,18 +232,11 @@ func waitForSettledCache(ctx context.Context, store Store) {
 	store.WaitSettled(ctx)
 }
 
-// namespaceEntries builds the RBAC-filtered per-namespace health list from the cache snapshot: the
-// cluster pseudo-namespace pinned first (when the caller may open it), then every visible namespace
-// with its worst-resource health. Cheap enough to recompute per change, but see the SSE stream's
-// refresh throttle — it rolls up EVERY namespace, so it isn't recomputed on every store tick.
 func (a *API) namespaceEntries(store *viewerStore) []namespaceEntry {
 	id := store.id
 	visible := a.enforcer.VisibleNamespaces(id.User, id.Groups, store.ListNamespaces())
 	out := make([]namespaceEntry, 0, len(visible)+1)
-	// The cluster pseudo-namespace is pinned first so the sidebar puts it above the real namespaces
-	// (FR-004). Gate on the exact check the cluster graph drill-in performs (pods/list — see
-	// handleGraph), so the entry appears iff opening it would succeed; a different class here (it used
-	// to be nodes) shows rows that then 403.
+	// This must be the check of handleGraph, so that the entry appears only if opening it succeeds.
 	if a.enforcer.Enforce(id.User, id.Groups, kube.ClusterScope, "pods", "list") {
 		cs := graph.SummarizeCluster(store.SnapshotNamespace(ClusterScopeNamespace))
 		out = append(out, namespaceEntry{Name: ClusterScopeNamespace, Health: string(cs.Health), NonReady: cs.NonReady})
@@ -294,9 +249,7 @@ func (a *API) namespaceEntries(store *viewerStore) []namespaceEntry {
 }
 
 type kindsResponse struct {
-	// ShortNames maps kind → API short name (e.g. "ConfigMap":"cm"). Cluster-wide discovery
-	// metadata, not resource data, so it needs no per-namespace authorization beyond a resolvable
-	// context — like /contexts itself.
+	// ShortNames is discovery metadata, not resource data, so it needs no namespace authorization.
 	ShortNames map[string]string `json:"shortNames"`
 }
 
@@ -317,7 +270,7 @@ func (a *API) handleGraph(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The full graph: the client projects relationship subsets and grouping itself.
+	// The client filters and groups the full graph itself.
 	g := graph.Build(store.SnapshotNamespace(ns))
 	writeJSON(w, g)
 }
@@ -340,10 +293,8 @@ func (a *API) handleResource(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	// CRDs are cached without their (huge) OpenAPI schema to save memory (see stripForCache);
-	// fetch the full object live so the drawer renders the complete manifest. The cache decides
-	// existence/authorization above; the live copy only enriches what's already visible, and a
-	// fetch error falls back to the trimmed cache copy.
+	// The cached CRD lacks its OpenAPI schema (see stripForCache). The cache has already decided existence
+	// and access, and it is the fallback.
 	if kind.String() == "CustomResourceDefinition.apiextensions.k8s.io" {
 		if live, err := store.GetLive(r.Context(), gvr, ns, name); err == nil {
 			obj = live
@@ -354,7 +305,6 @@ func (a *API) handleResource(w http.ResponseWriter, r *http.Request) {
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	// Best-effort: headers are already sent, so a mid-encode failure (a dropped client
-	// connection) can't be recovered or reported to the client.
+	// The headers are already sent, so an encoding error cannot be reported.
 	_ = json.NewEncoder(w).Encode(v)
 }

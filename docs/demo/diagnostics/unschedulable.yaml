@@ -1,4 +1,4 @@
-# Unschedulable — the pod headline carries the FailedScheduling message (insufficient memory).
+# Unschedulable: the pod headline shows the FailedScheduling message (insufficient memory).
 apiVersion: v1
 kind: Namespace
 metadata:

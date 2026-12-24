@@ -22,9 +22,6 @@ import (
 	"github.com/motoki317/kd/internal/kube/store"
 )
 
-// fakeClients builds typed + dynamic fake clients with the given unstructured seed objects
-// present in the dynamic cache. The registry tests don't exercise the typed clientset, but
-// store.New needs a non-nil typed client for discovery wiring.
 func fakeClients(seed ...*unstructured.Unstructured) registry.Clients {
 	objs := make([]runtime.Object, 0, len(seed))
 	for _, s := range seed {
@@ -62,24 +59,17 @@ func TestInClusterServesSingleContext(t *testing.T) {
 	if cache == nil {
 		t.Fatal("Get returned nil cache")
 	}
-	// In-cluster mode currently uses the live discovery client, but the fake typed
-	// clientset's discovery returns nil for ServerPreferredResources, so no informers are
-	// registered. ListNamespaces returns nil in that case — which is fine to assert: the
-	// registry built the cache without error, and routing to the in-cluster context works.
+	// The fake clientset discovers nothing, so this checks only that the cache is usable.
 	_ = cache.ListNamespaces()
-	// List() reflects the lazily-registered sentinel (knownNamesLocked's entries branch, distinct
-	// from kubeconfig mode's up-front context slice): exactly the one accessed in-cluster context.
 	if got := r.List(); len(got) != 1 || got[0].Name != registry.InClusterContext {
 		t.Errorf("List() = %+v, want one entry named %q", got, registry.InClusterContext)
 	}
-	// Unknown context name is rejected, even in in-cluster mode.
 	if _, err := r.Get(ctx, "prod"); !errors.Is(err, registry.ErrUnknownContext) {
 		t.Errorf("Get unknown context error = %v, want ErrUnknownContext", err)
 	}
 }
 
-// TestConcurrentGetBuildsOnce verifies that concurrent first-callers share a single build —
-// the registry must not double-instantiate a store.Cache (which would spawn duplicate informers).
+// A second cache would duplicate every informer.
 func TestConcurrentGetBuildsOnce(t *testing.T) {
 	var builds int32
 	clients := fakeClients()
@@ -131,7 +121,7 @@ func TestBuildErrorSurfacesInList(t *testing.T) {
 	}
 }
 
-// keep imports honest if signatures shift
+// Keeps the imports in use.
 var (
 	_ kubernetes.Interface = (kubernetes.Interface)(nil)
 	_ dynamic.Interface    = (dynamic.Interface)(nil)

@@ -23,16 +23,11 @@
         go = pkgs.go_1_27;
         buildGoModule = pkgs.buildGoModule.override { inherit go; };
 
-        # Flakes can't see git tags in pure eval, so the Nix build stamps the commit (no semver tag):
-        # the short rev as version, the full rev as commit. A release's authoritative semver comes from
-        # the GoReleaser path; Nix is the dev / CI-validation build.
+        # Flakes cannot read git tags, so the version is the commit.
         version = self.shortRev or self.dirtyShortRev or "dev";
         commit = self.rev or self.dirtyRev or "unknown";
 
-        # The Solid client built by `vite build`. vite emits into
-        # ../internal/server/webdist (see web/vite.config.ts) so the Go server can
-        # go:embed it; here we capture that output as its own derivation so the Go
-        # build stays a pure consumer of pre-built assets.
+        # vite writes outside web/ (see outDir in web/vite.config.ts).
         web = pkgs.buildNpmPackage {
           pname = "kd-web";
           inherit version;
@@ -47,10 +42,7 @@
           '';
         };
 
-        # Git-hook entrypoints. They delegate to the justfile recipes (the single
-        # source of truth for the project's commands) and only supply the toolchain
-        # on PATH. GOTOOLCHAIN=local pins go to the nix-provided go (which
-        # satisfies go.mod) so no toolchain is fetched at hook time.
+        # GOTOOLCHAIN=local keeps go from downloading a toolchain while the hook runs.
         preCommitHook = pkgs.writeShellApplication {
           name = "kd-pre-commit";
           runtimeInputs = [ go pkgs.nodejs_26 pkgs.just ];
@@ -59,20 +51,17 @@
             just pre-commit
           '';
         };
-        # The flake build uses the system nix already on PATH; only `just` is supplied.
+        # Nix itself comes from the user's PATH.
         nixBuildHook = pkgs.writeShellApplication {
           name = "kd-nix-build";
           runtimeInputs = [ pkgs.just ];
           text = "just nix-build";
         };
 
-        # Local-only git hooks. Not exposed under `checks`: the build/test hooks need
-        # the working tree's go-module and node_modules caches (and nix-in-nix for the
-        # flake build), none of which exist in the pure `nix flake check` sandbox.
+        # Not exposed under `checks`: the sandbox of `nix flake check` has no Go module or node_modules cache.
         preCommitCheck = git-hooks.lib.${system}.run {
           src = ./.;
           hooks = {
-            # Every commit must compile, build, embed and pass tests (~2–10s warm).
             kd-pre-commit = {
               enable = true;
               name = "kd build + checks (just build, gofmt, vet, go+web tests)";
@@ -80,9 +69,7 @@
               language = "system";
               pass_filenames = false;
             };
-            # Validate the Nix path (stale vendorHash or a flake error)
-            # only when a commit touches a dependency/flake file — the only changes
-            # that can break it. ~60–95s, so it stays off the per-commit hot path.
+            # This takes ~60–95 s, so it runs only for files that can break the Nix build.
             kd-nix-build = {
               enable = true;
               name = "nix build .#kd (only on go.mod/go.sum/package-lock/vite.config/flake changes)";
@@ -102,13 +89,8 @@
             pname = "kd";
             inherit version;
             src = ./.;
-            # proxyVendor makes the vendor derivation a `go mod download` module
-            # cache — a pure function of go.mod/go.sum. The default (`go mod
-            # vendor`) also depends on which packages the *source* imports, so a
-            # new import of an already-required module silently stales
-            # vendorHash without touching go.mod — invisible to the kd-nix-build
-            # hook below, which fires only on dependency/flake files.
-            # proxyVendor is what makes that file gate sound.
+            # Without proxyVendor, a new import of an already required module changes vendorHash but not
+            # go.mod, so the kd-nix-build hook would not run.
             proxyVendor = true;
             vendorHash = "sha256-5xdXn36BI5ytmlIzceOYbAUJa/jCxKglFS/BKq6Kdd4=";
             subPackages = [ "cmd/kd" ];
@@ -121,8 +103,7 @@
             ];
             env.CGO_ENABLED = 0;
 
-            # webdist is gitignored, so the flake source omits it; populate the
-            # go:embed target from the pre-built client before compiling.
+            # webdist is gitignored, so the flake source lacks it.
             preBuild = ''
               mkdir -p internal/server/webdist
               cp -r ${web}/. internal/server/webdist/

@@ -1,12 +1,5 @@
-// Package store maintains an in-memory, dynamic-informer-backed cache of cluster state and
-// produces snapshots (per-namespace, or cluster-scope) for the graph builder. A single
-// shared cache backs every viewer (authorization is applied above this layer); see
-// docs/ADR/20260527-architecture-overview.md and 20260527-kubernetes-access-model.md.
-//
-// Every kind the cluster exposes — built-in or CRD-defined — is watched via a single
-// dynamic informer factory keyed by GroupVersionResource (GVR). Objects are stored as
-// *unstructured.Unstructured; the graph package converts to typed structs at the boundary
-// for the kinds where per-field logic exists (health rules, edge inferrers, …).
+// Package store caches the cluster's state in dynamic informers and returns snapshots of it for the graph
+// builder. All viewers share one cache, so callers must authorize what they return.
 package store
 
 import (
@@ -32,8 +25,7 @@ import (
 	"github.com/motoki317/kd/internal/kube/discovery"
 )
 
-// uidIndex names the secondary index kd installs on every informer so the ride-along
-// resolver can do O(1) UID lookups instead of scanning every cluster-scoped object.
+// uidIndex finds an owner without a scan of every cluster-scoped object.
 const uidIndex = "uid"
 
 func uidIndexFunc(obj any) ([]string, error) {
@@ -48,40 +40,30 @@ func uidIndexFunc(obj any) ([]string, error) {
 	return []string{string(uid)}, nil
 }
 
-// DefaultSkipKinds are the high-cardinality, low-signal kinds that are NOT eager-loaded by
-// default. They're served by dedicated handlers (events) or are implementation-detail noise
-// (controllerrevisions, leases, endpointslices) that dominates memory without informing the
-// topology. Operators can override via --eager-kinds / --skip-kinds.
+// DefaultSkipKinds cost much memory or have no edges in the graph. --eager-kinds restores them.
 var DefaultSkipKinds = []string{
-	"events",              // core/v1; we already query events on-demand
-	"leases",              // coordination.k8s.io/v1; controller-leader churn
-	"endpoints",           // core/v1; same as endpointslices — readiness comes from Service selectors, so the per-Service Endpoints object is just an edgeless orphan card duplicating its Service
-	"endpointslices",      // discovery.k8s.io/v1; high-cardinality and we use Service selectors
-	"controllerrevisions", // apps/v1; StatefulSet/DaemonSet rollout history
-	"ephemeralreports",    // reports.kyverno.io/v1; per-admission policy reports, created/updated at request volume — high churn, no topology value
+	"events",              // the API reads them live
+	"leases",              // leader-election churn
+	"endpoints",           // duplicate their Service as a card without edges
+	"endpointslices",      // as endpoints, and numerous
+	"controllerrevisions", // rollout history
+	"ephemeralreports",    // Kyverno writes them at the rate of admission requests
 
-	// CRD meta-informer: the LIST body easily reaches 10MB+ (OpenAPI schemas) on a cluster
-	// with heavy CRD usage (Argo, Prometheus Operator, etc.), stalling the initial fan-out
-	// by 1s or more. The meta-informer is only needed for the live CRD-change watcher, which
-	// startCRDWatcher starts separately after the main sync completes. CRD objects themselves
-	// add no edges in kd's graph and appear only as orphan cards in the cluster view, so
-	// skipping them from the eager set also reduces visual noise. Re-enable with --eager-kinds.
-	"customresourcedefinitions", // apiextensions.k8s.io/v1
+	// The OpenAPI schemas can make this LIST larger than 10 MB, which would delay startup. startCRDWatcher
+	// reads it after the initial sync instead.
+	"customresourcedefinitions",
 
-	// Kubernetes alpha/beta infrastructure resources with no outgoing edges in kd's graph.
-	// They appear as orphan cards in the topology without conveying actionable relationships —
-	// operators can re-enable any via --eager-kinds if they want visibility into them.
-	"podtemplates",           // core/v1; standalone templates with no referencing edges
-	"limitranges",            // core/v1; per-namespace admission policy, no pod/workload edges
-	"ipaddresses",            // networking.k8s.io/v1 (k8s ≥1.31 beta); cluster-internal IP bookkeeping
-	"servicecidrs",           // networking.k8s.io/v1 (k8s ≥1.29 alpha); cluster CIDR config
-	"deviceclasses",          // resource.k8s.io/v1 (DRA); device-plugin infrastructure, no workload edges
-	"resourceslices",         // resource.k8s.io/v1 (DRA); device inventory — high-cardinality, no topology value
-	"resourceclaims",         // resource.k8s.io/v1 (DRA); device claims — kd draws no pod→claim edges yet
-	"resourceclaimtemplates", // resource.k8s.io/v1 (DRA); claim templates with no referencing edges
+	// These have no edges in the graph, so each object would be an isolated card.
+	"podtemplates",
+	"limitranges",
+	"ipaddresses",
+	"servicecidrs",
+	"deviceclasses",
+	"resourceslices",
+	"resourceclaims",
+	"resourceclaimtemplates",
 }
 
-// well-known GVRs the store handles specially.
 var (
 	namespacesGVR = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}
 	crdsGVR       = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
@@ -89,57 +71,39 @@ var (
 	nodesGVR      = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}
 )
 
-// Options tunes Cache construction. Zero-value Options is valid: defaults eager-load
-// everything discovered, minus DefaultSkipKinds.
 type Options struct {
-	// Resync is the informer resync period (Kubernetes-recommended ~10min).
 	Resync time.Duration
-	// SkipKinds removes resource names from the eager-load set, on top of DefaultSkipKinds.
-	// "kind" here is the resource name ("pods", "workflows") to match what discovery
-	// reports.
+	// SkipKinds lists resource names ("pods"), not kinds, to skip on top of DefaultSkipKinds.
 	SkipKinds []string
-	// EagerKinds adds resource names back into the eager-load set, overriding both
-	// DefaultSkipKinds and SkipKinds. Lets an operator explicitly opt back into watching
-	// e.g. "events" if they want the full picture.
+	// EagerKinds overrides both SkipKinds and DefaultSkipKinds.
 	EagerKinds []string
-	// Discoverer overrides the default discovery.FromClient(client.Discovery()). Tests
-	// inject a static discoverer to bypass the fake clientset's empty
-	// ServerPreferredResources. Nil means "use the typed client's discovery".
+	// Discoverer defaults to the client's own discovery.
 	Discoverer discovery.Discoverer
 }
 
-// Cache holds the dynamic informer factory, the per-GVR informer + metadata, and fans
-// informer events out to change subscribers (used to drive the SSE watch feed).
 type Cache struct {
-	client    kubernetes.Interface       // typed: log streaming + discovery
-	dynClient dynamic.Interface          // dynamic: every cached read
-	metrics   metricsversioned.Interface // metrics-server reads; nil when metrics-server is absent
+	client    kubernetes.Interface
+	dynClient dynamic.Interface
+	metrics   metricsversioned.Interface // may be nil
 	disc      discovery.Discoverer
 	factory   dynamicinformer.DynamicSharedInformerFactory
 	opts      Options
 
-	// stopCh is the lifetime of the informer goroutines: closed on Shutdown (or via the
-	// caller's context done in Start). Held so the CRD watcher can Start newly-added
-	// dynamic informers with the same lifetime as the originals.
+	// stopCh ends every informer, including those that a CRD adds later.
 	stopCh   chan struct{}
 	stopOnce sync.Once
 
-	// crdDiscovered is true when the CRD GVR appeared in the initial discovery response,
-	// regardless of whether it was eager-loaded. startCRDWatcher uses it to distinguish
-	// "CRDs exist but were skipped from eager load" from "cluster has no CRD API".
+	// crdDiscovered tells a cluster without the CRD API from one whose CRD informer was skipped.
 	crdDiscovered bool
 
 	mu        sync.Mutex
-	resources map[schema.GroupVersionResource]Resource  // by GVR; updated on CRD add/remove
-	failedAt  map[schema.GroupVersionResource]time.Time // last WARN time per GVR (throttle)
-	// wired records GVRs whose informer has already been configured (transform, indexer, watch-error
-	// + change handler). It deliberately survives a CRD delete — which drops the c.resources entry but
-	// NOT the factory's retained, still-running informer — so a reinstall restores the metadata without
-	// re-configuring (and double-wiring) that same informer.
+	resources map[schema.GroupVersionResource]Resource
+	failedAt  map[schema.GroupVersionResource]time.Time // last logged watch error; WaitSettled does not wait for these kinds
+	// wired survives the deletion of a CRD: the factory keeps the informer running, and a reinstall reuses
+	// it. Wiring it again would add a second handler.
 	wired map[schema.GroupVersionResource]bool
 
-	// reconcileMu serializes CRD-triggered reconciles and coalesces bursts: while one is
-	// running, additional triggers set `reconcilePending` instead of stacking goroutines.
+	// These coalesce bursts of CRD changes into one running and one pending reconcile.
 	reconcileMu      sync.Mutex
 	reconcileRunning bool
 	reconcilePending bool
@@ -148,19 +112,14 @@ type Cache struct {
 	nextSub int
 }
 
-// Resource is the cached metadata for one watched GVR.
 type Resource struct {
 	GVR        schema.GroupVersionResource
 	Kind       string
 	Namespaced bool
-	ShortNames []string // API-declared abbreviations (kubectl SHORTNAMES), surfaced to the client
+	ShortNames []string
 	Informer   cache.SharedIndexInformer
 }
 
-// New constructs an unstarted Cache. Start must be called before snapshots/subscriptions are
-// served. opts.Discoverer may be nil; New then defaults to discovery.FromClient(client.Discovery()),
-// the production wiring (only tests inject a static discoverer). metrics may be nil when
-// metrics-server is unavailable; the usage feed degrades to a no-op.
 func New(client kubernetes.Interface, dynClient dynamic.Interface, metrics metricsversioned.Interface, opts Options) *Cache {
 	disc := opts.Discoverer
 	if disc == nil {
@@ -183,12 +142,8 @@ func New(client kubernetes.Interface, dynClient dynamic.Interface, metrics metri
 	}
 }
 
-// Start discovers the cluster's resources and starts an informer for each non-skipped kind.
-// Canceling ctx stops them all.
-//
-// It does not wait for the initial sync, which one slow aggregated API can hold for 30 seconds:
-// discovery alone proves connectivity and fails fast. A caller that must not serve a partial
-// snapshot waits with WaitSettled.
+// Start does not wait for the initial sync, which one slow aggregated API can delay by 30 seconds. A
+// caller that must not serve a partial snapshot waits with WaitSettled.
 func (c *Cache) Start(ctx context.Context) error {
 	resources, err := c.disc.Discover(ctx)
 	if err != nil {
@@ -196,7 +151,7 @@ func (c *Cache) Start(ctx context.Context) error {
 	}
 	c.registerEager(resources)
 
-	// A failed discovery must not leave a watcher blocked on the registry’s process-lifetime context.
+	// A failed discovery must not leave this goroutine blocked on the registry's process-lifetime context.
 	go func() {
 		<-ctx.Done()
 		c.stop()
@@ -204,9 +159,7 @@ func (c *Cache) Start(ctx context.Context) error {
 
 	c.factory.Start(c.stopCh)
 
-	// Background the sync wait and the CRD watcher. The CRD watcher must start AFTER the initial
-	// sync: attaching it earlier makes the CRD informer's replay of every existing CRD fire an Add
-	// apiece, each triggering a discovery reconcile — a needless storm during population.
+	// The CRD watcher must wait: during the sync, each existing CRD would trigger a reconcile.
 	go func() {
 		c.waitForSync(ctx)
 		c.startCRDWatcher(ctx)
@@ -215,14 +168,11 @@ func (c *Cache) Start(ctx context.Context) error {
 	return nil
 }
 
-// registerEager registers a dynamic informer for every resource not in the skip set. The
-// factory de-dupes per GVR so calling this twice (initial Start + CRD reconcile) is safe.
 func (c *Cache) registerEager(resources []discovery.Resource) {
 	skip := c.skipSet()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Partial discovery may omit whole groups; retire a GVR only when discovery
-	// positively identifies its replacement, never because it is absent.
+	// Partial discovery can omit healthy groups, so retire a GVR only when discovery names its replacement.
 	preferred := make(map[schema.GroupResource]schema.GroupVersionResource, len(resources))
 	for _, r := range resources {
 		preferred[r.GVR.GroupResource()] = r.GVR
@@ -235,7 +185,7 @@ func (c *Cache) registerEager(resources []discovery.Resource) {
 	}
 	for _, r := range resources {
 		if r.GVR == crdsGVR {
-			c.crdDiscovered = true // record that the cluster has the CRD API, even if skipped
+			c.crdDiscovered = true // even if it is skipped below
 		}
 		if skip[r.GVR.Resource] {
 			continue
@@ -247,28 +197,15 @@ func (c *Cache) registerEager(resources []discovery.Resource) {
 	}
 }
 
-// registerLocked adds an informer for one resource. Called under c.mu. Configuration (transform,
-// indexer, watch-error, change handler) runs exactly once per informer: a CRD delete+reinstall calls
-// this again for the SAME retained, already-started informer (factory.ForResource dedups by GVR), and
-// re-configuring a started informer errors and double-wires the handler — so `wired` gates it while
-// the c.resources metadata below is always (re)stored.
 func (c *Cache) registerLocked(r discovery.Resource) {
 	inf := c.factory.ForResource(r.GVR).Informer()
 	if !c.wired[r.GVR] {
-		// Everything below must precede factory.Start, which registerLocked always runs before (initial
-		// Start, or the reconcile's Start for a CRD add). The transform + watch-error base is shared with
-		// the CRD meta-informer (startCRDWatcher); the UID indexer + change handler are registerLocked-only.
+		// Configure the informer before it starts, because SetTransform fails afterwards.
 		c.wireInformerBase(inf, r.GVR)
-		// Add a UID secondary index so appendRideAlong can resolve ownerReferences in O(refs) instead
-		// of scanning every cluster-scoped object.
 		if err := inf.AddIndexers(cache.Indexers{uidIndex: uidIndexFunc}); err != nil {
 			slog.Warn("store: add UID indexer failed", "gvr", r.GVR.String(), "err", err)
 		}
-		// The change handler is wired here — the single registration point for every informer, whether
-		// added at startup or by a later CRD reconcile — so every watched kind wakes SSE subscribers on
-		// change. A viewer connecting mid-sync thus watches the graph fill in progressively; the
-		// initial-population Add burst can't flood anyone, since notify() coalesces into a depth-1
-		// channel and the SSE layer debounces rebuilds over a fixed window.
+		// The initial burst of adds is harmless, because notify coalesces it.
 		if _, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
 			AddFunc:    func(any) { c.notify() },
 			UpdateFunc: func(any, any) { c.notify() },
@@ -276,17 +213,13 @@ func (c *Cache) registerLocked(r discovery.Resource) {
 		}); err != nil {
 			slog.Warn("store: add event handler failed", "gvr", r.GVR.String(), "err", err)
 		}
-		// Marked wired unconditionally: the setup calls above only error on an already-stopped informer
-		// (client-go), unreachable here since factory.ForResource yields a freshly-created, unstarted one.
+		// The calls above fail only on a started or stopped informer, and this one is new.
 		c.wired[r.GVR] = true
 	}
 	c.resources[r.GVR] = Resource{GVR: r.GVR, Kind: r.Kind, Namespaced: r.Namespaced, ShortNames: r.ShortNames, Informer: inf}
 }
 
-// wireInformerBase applies the setup every kd informer shares: strip cache-only dead weight before
-// objects enter the store (the biggest lever on resident memory), and throttle noisy reflector watch
-// errors (RBAC-denied watches, gone CRDs) to once per (GVR, hour). registerLocked layers the UID indexer
-// + change handler on top; the CRD meta-informer (startCRDWatcher) takes only this base.
+// wireInformerBase also serves the CRD informer, which needs no UID index or change handler.
 func (c *Cache) wireInformerBase(inf cache.SharedIndexInformer, gvr schema.GroupVersionResource) {
 	if err := inf.SetTransform(stripForCache); err != nil {
 		slog.Warn("store: set transform failed", "gvr", gvr.String(), "err", err)
@@ -296,16 +229,12 @@ func (c *Cache) wireInformerBase(inf cache.SharedIndexInformer, gvr schema.Group
 	})
 }
 
-// waitForSync blocks up to a soft deadline waiting for every started informer to sync. A
-// few unsyncable ones (RBAC denied) shouldn't hold up startup — they'll keep retrying in
-// the background and just be excluded from snapshots.
+// waitForSync has a deadline, because a kind that kd may not list never syncs.
 func (c *Cache) waitForSync(ctx context.Context) {
 	deadline, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	synced := c.factory.WaitForCacheSync(deadline.Done())
-	// Surface kinds that never synced before the deadline (RBAC-denied watches, a slow or down
-	// aggregated API) — their objects are simply absent from snapshots until they catch up, which
-	// is otherwise invisible now that startup no longer blocks on the sync.
+	// Startup does not wait for the sync, so only this log shows which kinds are missing.
 	var unsynced []string
 	for gvr, ok := range synced {
 		if !ok {
@@ -318,9 +247,8 @@ func (c *Cache) waitForSync(ctx context.Context) {
 	}
 }
 
-// WaitSettled blocks until the cache is ready to serve, or ctx is done, and reports which. Ready
-// means that every watched kind has completed its initial LIST or has failed one: a kind that kd may
-// not list never syncs, so waiting for it would delay every viewer and still not show it.
+// WaitSettled waits until every kind has finished or failed its first LIST. A kind that kd may not list
+// never syncs, so waiting for it would only delay viewers.
 func (c *Cache) WaitSettled(ctx context.Context) bool {
 	var settled []cache.InformerSynced
 	for _, r := range c.listResources() {
@@ -341,8 +269,6 @@ func (c *Cache) settled(r Resource) cache.InformerSynced {
 	}
 }
 
-// skipSet returns the resource-name set excluded from eager startup. Defaults minus
-// explicit EagerKinds, plus operator-supplied SkipKinds.
 func (c *Cache) skipSet() map[string]bool {
 	skip := make(map[string]bool, len(DefaultSkipKinds)+len(c.opts.SkipKinds))
 	for _, k := range DefaultSkipKinds {
@@ -357,9 +283,7 @@ func (c *Cache) skipSet() map[string]bool {
 	return skip
 }
 
-// recordWatchErr logs an informer watch error throttled to once per (GVR, hour), so an
-// always-failing kind doesn't flood the log. Shutdown noise (context.Canceled) is dropped
-// entirely — it isn't actionable for operators.
+// recordWatchErr logs one warning per kind and hour, because a denied kind fails forever.
 func (c *Cache) recordWatchErr(gvr schema.GroupVersionResource, err error) {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return
@@ -386,26 +310,18 @@ func (c *Cache) startCRDWatcher(ctx context.Context) {
 	if ok {
 		crdInf = r.Informer
 	} else if c.crdDiscovered {
-		// CRDs are excluded from the eager set by default (their LIST body easily reaches
-		// 10MB+ when clusters carry large OpenAPI schemas — Argo Workflow CRDs alone are ~1MB
-		// each), appearing as orphan cards in the topology without any edges. Starting the
-		// informer here, after the main sync, keeps that expensive download off the hot
-		// startup path.
 		inf := c.factory.ForResource(crdsGVR).Informer()
-		// Base wiring only — no UID indexer or change handler, and not added to c.resources: CRD objects
-		// stay invisible in topology snapshots (graph.Build never draws edges to them, so they'd appear
-		// only as orphan cards; operators can re-enable via --eager-kinds=customresourcedefinitions).
+		// Not in c.resources, so CRDs stay out of the snapshots.
 		c.wireInformerBase(inf, crdsGVR)
 		c.factory.Start(c.stopCh)
-		// Attaching a handler replays every cached CRD as an Add. Waiting for the initial LIST
-		// makes that one burst, which coalesces into a single reconcile that also picks up CRDs
-		// installed since the startup discovery.
+		// A new handler receives every cached CRD as an Add. After the first LIST, these coalesce into one
+		// reconcile, which also finds CRDs installed since startup.
 		deadline, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		cache.WaitForCacheSync(deadline.Done(), inf.HasSynced)
 		crdInf = inf
 	} else {
-		return // CRDs API not available (e.g. an older or stripped cluster)
+		return // the cluster has no CRD API
 	}
 
 	_, _ = crdInf.AddEventHandler(cache.ResourceEventHandlerFuncs{
@@ -429,16 +345,8 @@ func resourceVersion(obj any) string {
 	return ""
 }
 
-// removeResourcesForCRD drops the cached informer entry for a just-deleted CustomResourceDefinition
-// so snapshots stop surfacing its custom resources as ghost nodes. When a CRD is deleted its API
-// endpoint disappears, but the reflector's now-failing re-List never clears the indexer, so the
-// last-known CRs would otherwise linger in the topology and namespace health rollups until kd
-// restarts. Snapshots iterate c.resources, so deleting the entry is enough to make the ghosts vanish.
-//
-// Matching is by group + plural (the resource name); the cached preferred version may differ from
-// any single CRD spec version, so version is not compared. Tombstones (DeletedFinalStateUnknown,
-// delivered when the watch missed the live delete) are unwrapped first. `wired` is deliberately left
-// intact: the factory keeps the (now-404ing) informer, and a reinstall reuses it as-is.
+// removeResourcesForCRD stops snapshots from returning the custom resources of a deleted CRD, because the
+// failing watch never clears them from the indexer.
 func (c *Cache) removeResourcesForCRD(obj any) {
 	if tomb, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 		obj = tomb.Obj
@@ -450,30 +358,24 @@ func (c *Cache) removeResourcesForCRD(obj any) {
 	group, _, _ := unstructured.NestedString(u.Object, "spec", "group")
 	plural, _, _ := unstructured.NestedString(u.Object, "spec", "names", "plural")
 	if plural == "" {
-		return // not a CRD shape we recognize; nothing to remove
+		return
 	}
 	c.mu.Lock()
 	var removed bool
 	for gvr := range c.resources {
 		if gvr.Group == group && gvr.Resource == plural {
 			delete(c.resources, gvr)
-			delete(c.failedAt, gvr) // drop the watch-error throttle so a re-install starts clean
+			delete(c.failedAt, gvr)
 			removed = true
 		}
 	}
 	c.mu.Unlock()
-	// Wake SSE subscribers so the deleted CRD's custom resources leave live clients now. The next
-	// snapshot already omits them (snapshots iterate c.resources), but the live feed only re-snapshots
-	// on a change signal — and this informer's own deletes may never arrive (its watch just 404s), so
-	// without this the ghost nodes linger until some other watched kind churns. notify() takes c.mu,
-	// so it runs after the unlock.
+	// The deleted kind's watch only fails from now on, so nothing else would wake the subscribers.
 	if removed {
 		c.notify()
 	}
 }
 
-// triggerReconcile starts a reconcile goroutine if none is running; otherwise it marks one
-// pending so a final reconcile runs after the current one drains. Returns immediately.
 func (c *Cache) triggerReconcile(ctx context.Context) {
 	c.reconcileMu.Lock()
 	if c.reconcileRunning {
@@ -486,12 +388,9 @@ func (c *Cache) triggerReconcile(ctx context.Context) {
 	go c.reconcileLoop(ctx)
 }
 
-// reconcileDelay batches CRD bursts, and lets the API server publish a new kind: its discovery
-// follows the same CRD events as kd, so an immediate request can still miss the kind.
+// reconcileDelay batches CRD bursts and gives the API server time to publish a new kind in discovery.
 const reconcileDelay = time.Second
 
-// reconcileLoop runs reconciles serially until no more are pending. Each iteration reads
-// pending under the lock, clears it, waits, reconciles unlocked, then re-checks.
 func (c *Cache) reconcileLoop(ctx context.Context) {
 	for {
 		select {
@@ -520,15 +419,11 @@ func (c *Cache) reconcile(ctx context.Context) {
 		return
 	}
 	c.registerEager(resources)
-	// Start any newly-registered informers. The factory tracks startedInformers so this is
-	// a no-op for ones already running.
+	// The factory skips informers that already run.
 	c.factory.Start(c.stopCh)
 }
 
-// GetLive fetches one object straight from the apiserver, bypassing the trimmed cache. The
-// detail view uses it for kinds whose cached copy is intentionally stripped (a CRD loses its
-// OpenAPI schema to stripForCache) so the drawer can still render the complete manifest on
-// demand. Use the same discovered resource that authorized the request.
+// GetLive reads the complete object, for kinds that stripForCache trims.
 func (c *Cache) GetLive(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
 	ri := c.dynClient.Resource(gvr)
 	if namespace != "" && namespace != kube.ClusterScope {
@@ -537,12 +432,9 @@ func (c *Cache) GetLive(ctx context.Context, gvr schema.GroupVersionResource, na
 	return ri.Get(ctx, name, metav1.GetOptions{})
 }
 
-// Client exposes the underlying typed clientset for operations that bypass the cache, e.g.
-// log streaming.
 func (c *Cache) Client() kubernetes.Interface { return c.client }
 
-// MetricsClient exposes the metrics-server clientset for the live usage feed. It is nil when
-// metrics-server is unavailable; callers must treat nil as "metrics unavailable" (no-op).
+// MetricsClient may return nil.
 func (c *Cache) MetricsClient() metricsversioned.Interface { return c.metrics }
 
 var ErrAmbiguousKind = errors.New("ambiguous kind: specify Kind.group (Kind. for core)")
@@ -565,15 +457,12 @@ func (c *Cache) ResolveKind(key string) (schema.GroupVersionResource, error) {
 	return chosen, nil
 }
 
-// KindShortNames maps each registered kind to its preferred API short name (the first entry of
-// the SHORTNAMES the apiserver declares, e.g. ConfigMap→"cm", PodDisruptionBudget→"pdb"), so the
-// client can label cards with the same abbreviations kubectl uses — CRD-defined shorts included.
-// Kinds the API gives no short name are omitted. On a Kind collision (two GVRs share a Kind) the
-// lexicographically smallest group wins.
+// KindShortNames returns each kind's first API short name. If two groups share a kind, the smallest group
+// name wins, so that the result is stable.
 func (c *Cache) KindShortNames() map[string]string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	winningGroup := map[string]string{} // kind -> group that currently owns the entry
+	winningGroup := map[string]string{}
 	out := map[string]string{}
 	for _, r := range c.resources {
 		if len(r.ShortNames) == 0 || r.ShortNames[0] == "" {
@@ -588,9 +477,7 @@ func (c *Cache) KindShortNames() map[string]string {
 	return out
 }
 
-// WaitForNamespacesSync is WaitSettled for the namespaces informer alone: a namespace list needs only
-// that one LIST, so its caller can afford to wait longer for it than for every kind. It returns true
-// when namespaces are not watched, because there is nothing to wait for.
+// WaitForNamespacesSync is WaitSettled for namespaces alone, so that callers can wait longer for one LIST.
 func (c *Cache) WaitForNamespacesSync(ctx context.Context) bool {
 	c.mu.Lock()
 	r, ok := c.resources[namespacesGVR]
@@ -601,8 +488,6 @@ func (c *Cache) WaitForNamespacesSync(ctx context.Context) bool {
 	return cache.WaitForCacheSync(ctx.Done(), c.settled(r))
 }
 
-// ListNamespaces returns all cached namespace names, sorted. Returns nil if the
-// namespaces informer isn't available (e.g. RBAC denied).
 func (c *Cache) ListNamespaces() []string {
 	c.mu.Lock()
 	r, ok := c.resources[namespacesGVR]
@@ -620,10 +505,8 @@ func (c *Cache) ListNamespaces() []string {
 	return names
 }
 
-// Subscribe returns a channel that receives a signal whenever cached state changes, plus a
-// cancel function the subscriber must call to unsubscribe (e.g. when an SSE connection closes).
-// The channel is buffered to depth 1 and coalescing: bursts collapse into a single pending
-// signal, so subscribers see "something changed" rather than every event.
+// Subscribe returns a channel that signals cache changes, with bursts coalesced into one signal, and a
+// function that ends the subscription.
 func (c *Cache) Subscribe() (<-chan struct{}, func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -650,18 +533,17 @@ func (c *Cache) notify() {
 	for _, ch := range c.subs {
 		select {
 		case ch <- struct{}{}:
-		default: // a signal is already pending; coalesce
+		default:
 		}
 	}
 }
 
-// stop closes stopCh idempotently (closing a closed channel panics), tearing down every
-// informer goroutine. Shared by Shutdown and Start's ctx-mirror goroutine.
+// stop runs from Shutdown and from Start's context, maybe at the same time.
 func (c *Cache) stop() {
 	c.stopOnce.Do(func() { close(c.stopCh) })
 }
 
-// Shutdown stops every informer and waits for the goroutines. Safe to call multiple times.
+// Shutdown waits for the informer goroutines to end.
 func (c *Cache) Shutdown() {
 	c.stop()
 	c.factory.Shutdown()

@@ -9,20 +9,14 @@ import (
 	"sync"
 )
 
-// consoleHandler renders one slog record per line as
-//
-//	15:04:05 INFO  message key=value …
-//
-// with a dimmed time, a color-coded fixed-width level, and dimmed attr keys. It is deliberately
-// not a general-purpose handler: kd logs flat records, so group/attr handling is correct but
-// kept simple, and color is decided once at construction rather than per-record.
+// consoleHandler prints lines such as "15:04:05 INFO  message key=value".
 type consoleHandler struct {
-	mu    *sync.Mutex // shared across WithAttrs/WithGroup clones so writes stay serialized
+	mu    *sync.Mutex // shared by WithAttrs and WithGroup clones to serialize writes
 	w     io.Writer
 	level slog.Level
 	color bool
-	attrs string // pre-rendered " key=value" prefix accumulated via WithAttrs
-	group string // dotted prefix accumulated via WithGroup
+	attrs string // rendered " key=value" pairs
+	group string // dotted prefix
 }
 
 func (h *consoleHandler) Enabled(_ context.Context, l slog.Level) bool { return l >= h.level }
@@ -101,7 +95,7 @@ func (h *consoleHandler) paint(code, s string) string {
 	return code + s + ansiReset
 }
 
-// levelStyle returns a fixed-width (5-char) label and its color, so messages align in a column.
+// Labels are 5 characters wide so that messages align.
 func levelStyle(l slog.Level) (label, color string) {
 	switch {
 	case l >= slog.LevelError:

@@ -1,8 +1,5 @@
-# Healthy demo dataset for the README screenshots (docs/images/kd_*.png) and the live-debug
-# cluster. Fictional names only (shop/blog/team-a, api/web/cache) — never a real cluster's
-# resources. Apply via `just demo-up` (throwaway k3d cluster; recipe + rationale in
-# docs/live-debug.md). Screenshots: wait for `kubectl top pods -n shop` to return values first —
-# the Nodes view and the pod gauge need live metrics.
+# Healthy demo workloads for `just demo-up` and the README screenshots. Fictional names only.
+# Before a screenshot, wait until `kubectl top pods -n shop` returns values. See docs/live-debug.md.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -45,7 +42,7 @@ stringData:
   API_KEY: "demo-key-not-real"
   DB_PASSWORD: "demo-pass-not-real"
 ---
-# api: 1 replica, mounts the ConfigMap + Secret, container named "main" (kd defaults the log view to it)
+# kd shows the logs of the container named "main" by default.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -89,7 +86,6 @@ spec:
           configMap:
             name: api-config
 ---
-# web: 3 replicas
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -120,7 +116,6 @@ spec:
               cpu: "100m"
               memory: "256Mi"
 ---
-# cache: 1 replica
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -277,7 +272,7 @@ subjects:
     name: shop-api
     namespace: shop
 ---
-# Minimal occupants so blog/team-a appear populated in the sidebar
+# These only fill the other namespaces in the sidebar.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

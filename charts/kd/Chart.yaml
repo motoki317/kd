@@ -2,12 +2,9 @@ apiVersion: v2
 name: kd
 description: A read-only, ArgoCD-style Kubernetes topology dashboard behind a forward-auth proxy.
 type: application
-# Chart version: bump on any chart change (templates/values), then tag chart-vX.Y.Z to
-# release (CI verifies the tag matches). SemVer, independent of the app version below.
+# Bump on any chart change, then tag chart-vX.Y.Z to release.
 version: 0.3.11
-# The kd release whose image this chart deploys by default (the image.tag fallback). No 'v'
-# prefix: kd image tags are X.Y.Z (not vX.Y.Z), so this must match the published image tag.
-# Bump when a new kd version is released; override image.tag to pin a different build.
+# The default image tag. Image tags have no leading v.
 appVersion: "0.3.10"
 home: https://github.com/motoki317/kd
 sources:

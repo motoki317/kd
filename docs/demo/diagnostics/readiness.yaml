@@ -1,4 +1,4 @@
-# Running · not ready — the readiness probe fails forever; the Service shows 0/1 ready endpoints.
+# Running but not ready: the readiness probe always fails, and the Service shows 0/1 ready endpoints.
 apiVersion: v1
 kind: Namespace
 metadata:

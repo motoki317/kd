@@ -19,9 +19,8 @@ func TestResolve(t *testing.T) {
 			wantVersion: "v0.3.0-2-gabc1234", wantCommit: "abc1234fullsha",
 		},
 		{
-			name:   "vcs fallback, clean tree → short commit as version",
-			vcsRev: "0123456789abcdef0123456789abcdef01234567",
-			// truncated to 12 for the version stand-in; the commit keeps the full sha.
+			name:        "vcs fallback, clean tree → short commit as version",
+			vcsRev:      "0123456789abcdef0123456789abcdef01234567",
 			wantVersion: "0123456789ab", wantCommit: "0123456789abcdef0123456789abcdef01234567",
 		},
 		{
