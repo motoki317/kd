@@ -505,7 +505,7 @@ export default function App() {
             if (isNarrowScreen()) setSidebarHidden(true)
           }}
           loading={namespacesLoading()}
-          failed={namespacesError()}
+          failed={namespacesError() && sidebarNs.length === 0}
           onRetry={() => refetchNamespaces()}
           flash={nsFlash()}
           onJumpToTrouble={jumpToTrouble}

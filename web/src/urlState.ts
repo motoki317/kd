@@ -100,12 +100,13 @@ export function createUrlSync(deps: {
 }): void {
   const { ctx, contextsInfo, namespace, groupBy, relFilter, capResource, showOrphaned, kindFilter, selectedNode } = deps
   // Mirror ctx/namespace/view/selection back into the URL (replace, not push, so Back isn't spammed).
-  // ctx is included only when the switcher is enabled (kubeconfig mode); in-cluster keeps URLs clean.
+  // ctx is left out only once the server reports no switcher (in-cluster). While the contexts are
+  // unknown it stays, or a reload during an outage would open the default cluster.
   // Kind filter is included so a filtered view ("pods only") is shareable via URL.
   // Search and healthFilter are kept ephemeral — those are mid-investigation state, not view config.
   createEffect(() => {
     const p = new URLSearchParams()
-    if (ctx() && contextsInfo()?.enabled) p.set('ctx', ctx()!)
+    if (ctx() && contextsInfo()?.enabled !== false) p.set('ctx', ctx()!)
     if (namespace()) p.set('ns', namespace()!)
     // Grouping + relationships are view config worth sharing; omit when at the defaults to keep
     // URLs clean. The relationship list round-trips even when empty (an explicit `?rels=`) so a

@@ -5,7 +5,7 @@
 // A factory: App calls it inside its component body so the resources/effects run under its root.
 
 import { createEffect, createMemo, createResource, createSignal, onCleanup, untrack, type Accessor, type Setter } from 'solid-js'
-import { ApiError, fetchContexts, fetchKinds, streamNamespaces, type NamespaceInfo } from './api'
+import { ApiError, fetchContexts, fetchKinds, streamNamespaces, type ContextsResponse, type NamespaceInfo } from './api'
 import { createLiveHealth } from './liveHealth'
 import { setServerShortNames } from './names'
 import { decideNamespacePick, namespaceLabel, nextTroubled } from './ns'
@@ -25,7 +25,8 @@ export function createClusterSession(deps: {
   // touched; its cache-build failure lands after this initial fetch), so the stream-error path
   // refetches to pick up the diagnosis the offline empty-state shows.
   const [contextsRes, { refetch: refetchContexts }] = createResource(fetchContexts)
-  const contextsInfo = createMemo(() => (contextsRes.error ? null : contextsRes() ?? null))
+  // A failed refetch keeps the last answer: losing it would hide the switcher over a short outage.
+  const contextsInfo = createMemo<ContextsResponse | null>((prev) => (contextsRes.error ? prev : contextsRes() ?? prev), null)
   // The contexts list is kd's bootstrap: when IT fails, nothing downstream (ctx → namespaces →
   // subscribe) ever fires and the canvas would spin "connecting…" forever. A 401/403 is an
   // identity answer — kd's auth proxy sent no identity, or policy denies it — not an outage, so
@@ -67,8 +68,11 @@ export function createClusterSession(deps: {
     // (2) it mirrors how the graph resets to empty on a ctx switch (the sidebar list previously kept
     // churning the old list and intermittently stuck on it — the "switching contexts loads nothing"
     // bug). A synchronous reset-then-repopulate is the clean transition the graph already had.
-    setNsData(null)
-    setNsReceived(false)
+    // A manual reconnect to the SAME context keeps the list, which is stale at worst.
+    if (untrack(nsData)?.forCtx !== c) {
+      setNsData(null)
+      setNsReceived(false)
+    }
     setNsErrored(false)
     const close = streamNamespaces(c, {
       namespaces: (list) => {
@@ -80,10 +84,9 @@ export function createClusterSession(deps: {
     })
     onCleanup(close)
   })
-  // Guard reads through this memo: yields [] on error / before the first push, and drops the list the
-  // instant ctx changes (forCtx !== ctx()).
+  // Guard reads through this memo: yields [] before the first push, and drops the list the instant ctx
+  // changes (forCtx !== ctx()). A stream error keeps the last list on screen.
   const namespaceList = createMemo<NamespaceInfo[]>(() => {
-    if (nsErrored()) return []
     const v = nsData()
     return v && v.forCtx === ctx() ? v.list : []
   })
@@ -93,7 +96,6 @@ export function createClusterSession(deps: {
   // until the next generation supersedes it (see mergeNamespaceHealth).
   const [pollGen, setPollGen] = createSignal(0)
   createEffect(() => {
-    if (nsErrored()) return
     const v = nsData()
     if (v && v.forCtx === untrack(ctx)) setPollGen((g) => g + 1)
   })
@@ -138,9 +140,10 @@ export function createClusterSession(deps: {
   // canvas spun "connecting…" forever — no namespace means the subscribe effect never runs, so
   // connState never moves. Gated on a delivered (non-errored) push so the pre-stream state doesn't flash it.
   const noNamespaces = createMemo(() => nsReceived() && !nsErrored() && namespaceList().length === 0)
-  // A non-auth contexts failure (kd itself down/broken) reads offline, engaging the retry pill.
+  // A non-auth contexts failure (kd itself down/broken) reads offline, engaging the retry pill. Gated on
+  // bootstrap like the effect above: patches never restore 'live', so a late failure would stick.
   createEffect(() => {
-    if (contextsRes.error && !authFailed()) setConnState('offline')
+    if (contextsRes.error && !authFailed() && untrack(connState) === 'connecting') setConnState('offline')
   })
 
   // Bumped on a programmatic jump to a namespace (first-load auto-pick, the trouble badge) so the sidebar can
