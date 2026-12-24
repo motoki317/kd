@@ -201,6 +201,11 @@ func TestServiceMonitorScrapesEdges(t *testing.T) {
 			"namespaceSelector": map[string]any{"matchNames": []any{"other-ns"}},
 		},
 	}}
+	everything := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "operator.victoriametrics.com/v1beta1", "kind": "VMServiceScrape",
+		"metadata": map[string]any{"name": "everything", "namespace": "shop", "uid": "all-uid"},
+		"spec":     map[string]any{"endpoints": []any{map[string]any{"port": "http"}}},
+	}}
 	esSvc := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Service",
 		"metadata": map[string]any{"name": "es", "namespace": "shop", "uid": "es-uid", "labels": map[string]any{"app": "es"}},
@@ -209,7 +214,7 @@ func TestServiceMonitorScrapesEdges(t *testing.T) {
 		"apiVersion": "v1", "kind": "Service",
 		"metadata": map[string]any{"name": "web", "namespace": "shop", "uid": "web-uid", "labels": map[string]any{"app": "web"}},
 	}}
-	g := Build([]runtime.Object{sm, elsewhere, esSvc, webSvc})
+	g := Build([]runtime.Object{sm, elsewhere, everything, esSvc, webSvc})
 
 	if !hasEdge(g, EdgeScrapes, "ServiceMonitor", "es-mon", "Service", "es") {
 		t.Errorf("a ServiceMonitor should scrape the Service its selector matches; edges = %+v", g.Edges)
@@ -219,6 +224,11 @@ func TestServiceMonitorScrapesEdges(t *testing.T) {
 	}
 	if hasEdge(g, EdgeScrapes, "VMServiceScrape", "elsewhere", "Service", "es") {
 		t.Error("a scrape targeting only other namespaces must not link a local Service")
+	}
+	for _, svc := range []string{"es", "web"} {
+		if !hasEdge(g, EdgeScrapes, "VMServiceScrape", "everything", "Service", svc) {
+			t.Errorf("a scrape without a selector must link Service %q; edges = %+v", svc, g.Edges)
+		}
 	}
 }
 

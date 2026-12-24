@@ -16,10 +16,11 @@ describe('isNodeFaded precedence', () => {
     expect(isNodeFaded(node('s', 'Service', 'Healthy'), { ...ctx, matchIds: new Set(['s']) })).toBe(false)
   })
 
-  it('search wins over health + related once kind passes', () => {
+  it('combines search with health, and ignores the related nodes', () => {
     const ctx: FadeContext = { ...base, matchIds: new Set(['hit']), healthFilter: 'Degraded', relatedIds: new Set(['other']) }
-    expect(isNodeFaded(node('hit'), ctx)).toBe(false)
-    expect(isNodeFaded(node('miss'), ctx)).toBe(true)
+    expect(isNodeFaded(node('hit', 'Pod', 'Degraded'), ctx)).toBe(false)
+    expect(isNodeFaded(node('hit', 'Pod', 'Healthy'), ctx)).toBe(true)
+    expect(isNodeFaded(node('other', 'Pod', 'Degraded'), ctx)).toBe(true)
   })
 
   it('health filter applies when there is no search', () => {

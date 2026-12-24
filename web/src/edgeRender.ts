@@ -34,7 +34,6 @@ export function isDashedEdge(t: EdgeType): boolean {
 
 const EDGE_LABELS: Record<EdgeType, string> = {
   ownerReference: 'owns',
-  scheduledOn: 'runs on',
   selects: 'selects',
   routes: 'routes to',
   mounts: 'mounts',
