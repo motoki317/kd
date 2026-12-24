@@ -154,10 +154,10 @@ ingressRoute:
 # tracks the node's cores).
 resources:
   requests:
-    cpu: 50m
-    memory: 96Mi
+    cpu: 50m # @schema type:[string, number]
+    memory: 96Mi # @schema type:[string, number]
   limits:
-    memory: 256Mi
+    memory: 256Mi # @schema type:[string, number]
 
 # -- Pod-level security context. kd runs as non-root with a runtime-default seccomp profile.
 # runAsUser/runAsGroup MUST be stated numerically: the distroless base image declares a
@@ -184,14 +184,14 @@ securityContext:
 readinessProbe:
   httpGet:
     path: /healthz
-    port: http
+    port: http # @schema type:[string, integer]
   initialDelaySeconds: 3
 
 # -- Liveness probe.
 livenessProbe:
   httpGet:
     path: /healthz
-    port: http
+    port: http # @schema type:[string, integer]
   initialDelaySeconds: 10
 
 # -- Extra environment variables for the kd container.
