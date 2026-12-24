@@ -115,6 +115,15 @@ var fixtureObjs = []runtime.Object{
 	},
 }
 
+func namespaceNames(t *testing.T, srv *httptest.Server, user string) (names []string) {
+	t.Helper()
+	got := readEvent[struct{ Namespaces []struct{ Name string } }](t, srv, ctxPath+"/namespaces/stream", user, "namespaces")
+	for _, ns := range got.Namespaces {
+		names = append(names, ns.Name)
+	}
+	return names
+}
+
 func TestListNamespacesRBAC(t *testing.T) {
 	srv := newServer(t, `
 roles:
@@ -126,49 +135,11 @@ users:
   admin: [admin]
 `, fixtureObjs...)
 
-	resp, body := get(t, srv, ctxPath+"/namespaces", "dev")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	if got, want := namespaceNames(t, srv, "dev"), []string{api.ClusterScopeNamespace, "shop"}; !slices.Equal(got, want) {
+		t.Errorf("dev sees %v, want %v", got, want)
 	}
-	var out struct {
-		Namespaces []struct{ Name string } `json:"namespaces"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		t.Fatalf("unmarshal: %v\n%s", err, body)
-	}
-	names := map[string]bool{}
-	for _, n := range out.Namespaces {
-		names[n.Name] = true
-	}
-	if !names["shop"] {
-		t.Error("dev should see shop")
-	}
-	if names["secret-ns"] {
-		t.Error("dev should not see denied secret-ns")
-	}
-
-	_, adminBody := get(t, srv, ctxPath+"/namespaces", "admin")
-	if !strings.Contains(string(adminBody), "secret-ns") {
-		t.Error("admin should see secret-ns")
-	}
-}
-
-func TestGetGraph(t *testing.T) {
-	srv := newServer(t, "", fixtureObjs...)
-	resp, body := get(t, srv, ctxPath+"/namespaces/shop/graph", "alice")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200\n%s", resp.StatusCode, body)
-	}
-	var g graph.Graph
-	if err := json.Unmarshal(body, &g); err != nil {
-		t.Fatalf("unmarshal graph: %v\n%s", err, body)
-	}
-	var kinds []string
-	for _, n := range g.Nodes {
-		kinds = append(kinds, n.Kind)
-	}
-	if !contains(kinds, "Deployment") || !contains(kinds, "Pod") {
-		t.Errorf("graph kinds = %v, want Deployment and Pod", kinds)
+	if got := namespaceNames(t, srv, "admin"); !slices.Contains(got, "secret-ns") {
+		t.Errorf("admin sees %v, want secret-ns too", got)
 	}
 }
 
@@ -195,7 +166,7 @@ func TestGraphStreamWaitsForInitialSync(t *testing.T) {
 	}
 }
 
-func TestGetGraphForbidden(t *testing.T) {
+func TestGraphStreamForbidden(t *testing.T) {
 	srv := newServer(t, `
 roles:
   no-secret-ns:
@@ -204,7 +175,7 @@ roles:
 users:
   dev: [no-secret-ns]
 `, fixtureObjs...)
-	resp, _ := get(t, srv, ctxPath+"/namespaces/secret-ns/graph", "dev")
+	resp, _ := get(t, srv, ctxPath+"/namespaces/secret-ns/graph/stream", "dev")
 	if resp.StatusCode != http.StatusForbidden {
 		t.Errorf("status = %d, want 403", resp.StatusCode)
 	}
@@ -227,53 +198,9 @@ func TestResourceDetailRedactsSecret(t *testing.T) {
 
 func TestUnauthenticatedRejected(t *testing.T) {
 	srv := newServer(t, "", fixtureObjs...)
-	resp, _ := get(t, srv, ctxPath+"/namespaces", "")
+	resp, _ := get(t, srv, ctxPath+"/namespaces/stream", "")
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", resp.StatusCode)
-	}
-}
-
-func TestResourceEventsHandler(t *testing.T) {
-	objs := []runtime.Object{
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
-		&appsv1.Deployment{ObjectMeta: meta("shop", "web", "dep-uid")},
-		&appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
-			Namespace: "shop", Name: "web-rs", UID: "rs-uid",
-			OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: "web", UID: "dep-uid", Controller: ptr(true)}},
-		}, Spec: appsv1.ReplicaSetSpec{Replicas: ptr(int32(1))}, Status: appsv1.ReplicaSetStatus{Replicas: 1}},
-		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-			Namespace: "shop", Name: "web-a", UID: "pa",
-			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "web-rs", UID: "rs-uid", Controller: ptr(true)}},
-		}, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
-		&corev1.Event{
-			ObjectMeta:     metav1.ObjectMeta{Namespace: "shop", Name: "evt-1"},
-			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "web-a", UID: "pa"},
-			Reason:         "FailedScheduling", Type: corev1.EventTypeWarning, Message: "no nodes", Count: 1,
-			LastTimestamp: metav1.Now(),
-		},
-	}
-	srv := newServer(t, "", objs...)
-
-	resp, body := get(t, srv, ctxPath+"/namespaces/shop/resources/Deployment/web/events", "alice")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
-	}
-	var got struct {
-		Events []struct{ Reason string }
-	}
-	if err := json.Unmarshal(body, &got); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	reasons := make([]string, len(got.Events))
-	for i, e := range got.Events {
-		reasons[i] = e.Reason
-	}
-	if !contains(reasons, "FailedScheduling") {
-		t.Errorf("Deployment events = %v, want the pod's FailedScheduling (subtree aggregation)", reasons)
-	}
-
-	if resp, _ := get(t, srv, ctxPath+"/namespaces/shop/resources/Pod/nope/events", "alice"); resp.StatusCode != http.StatusNotFound {
-		t.Errorf("missing resource events status = %d, want 404", resp.StatusCode)
 	}
 }
 
@@ -303,19 +230,15 @@ func TestEventStreamSendsEvents(t *testing.T) {
 	}
 }
 
-func TestNamespacesStreamSendsSnapshot(t *testing.T) {
-	srv := newServer(t, "", fixtureObjs...)
-	got := readEvent[struct{ Namespaces []struct{ Name string } }](t, srv, ctxPath+"/namespaces/stream", "alice", "namespaces")
-	if !slices.ContainsFunc(got.Namespaces, func(ns struct{ Name string }) bool { return ns.Name == "shop" }) {
-		t.Errorf("namespaces = %+v, want shop", got.Namespaces)
-	}
-}
-
 func TestGraphStreamSendsSnapshot(t *testing.T) {
 	srv := newServer(t, "", fixtureObjs...)
 	stream := api.DialStream(t, srv, ctxPath+"/namespaces/shop/graph/stream", "alice")
-	if g := api.NextEvent[graph.Graph](stream, "snapshot"); len(g.Nodes) == 0 {
-		t.Error("the snapshot has no nodes")
+	var kinds []string
+	for _, n := range api.NextEvent[graph.Graph](stream, "snapshot").Nodes {
+		kinds = append(kinds, n.Kind)
+	}
+	if !slices.Contains(kinds, "Deployment") || !slices.Contains(kinds, "Pod") {
+		t.Errorf("graph kinds = %v, want Deployment and Pod", kinds)
 	}
 	api.NextEvent[graph.Summary](stream, "summary")
 }
@@ -641,18 +564,8 @@ func TestKindsHandler(t *testing.T) {
 
 func TestNamespacesIncludesClusterPseudoEntry(t *testing.T) {
 	srv := newServer(t, "", fixtureObjs...)
-	resp, body := get(t, srv, ctxPath+"/namespaces", "alice")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200\n%s", resp.StatusCode, body)
-	}
-	var out struct {
-		Namespaces []struct{ Name string } `json:"namespaces"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		t.Fatalf("unmarshal: %v\n%s", err, body)
-	}
-	if len(out.Namespaces) == 0 || out.Namespaces[0].Name != api.ClusterScopeNamespace {
-		t.Errorf("namespaces[0] = %+v, want pinned %q first", out.Namespaces, api.ClusterScopeNamespace)
+	if got := namespaceNames(t, srv, "alice"); got[0] != api.ClusterScopeNamespace {
+		t.Errorf("namespaces = %v, want %q first", got, api.ClusterScopeNamespace)
 	}
 }
 
@@ -667,20 +580,8 @@ roles:
 users:
   alice: [shop-only]
 `, fixtureObjs...)
-	resp, body := get(t, srv, ctxPath+"/namespaces", "alice")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200\n%s", resp.StatusCode, body)
-	}
-	var out struct {
-		Namespaces []struct{ Name string } `json:"namespaces"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		t.Fatalf("unmarshal: %v\n%s", err, body)
-	}
-	for _, ns := range out.Namespaces {
-		if ns.Name == api.ClusterScopeNamespace {
-			t.Errorf("namespaces should NOT include %q for a user without cluster-scope read", api.ClusterScopeNamespace)
-		}
+	if got := namespaceNames(t, srv, "alice"); !slices.Equal(got, []string{"shop"}) {
+		t.Errorf("namespaces = %v, want only shop", got)
 	}
 }
 
@@ -694,22 +595,10 @@ roles:
 users:
   carol: [cluster-viewer]
 `, fixtureObjs...)
-	resp, body := get(t, srv, ctxPath+"/namespaces", "carol")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200\n%s", resp.StatusCode, body)
+	if got := namespaceNames(t, srv, "carol"); !slices.Equal(got, []string{api.ClusterScopeNamespace}) {
+		t.Errorf("namespaces = %v, want only %q", got, api.ClusterScopeNamespace)
 	}
-	var out struct {
-		Namespaces []struct{ Name string } `json:"namespaces"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		t.Fatalf("unmarshal: %v\n%s", err, body)
-	}
-	if len(out.Namespaces) != 1 || out.Namespaces[0].Name != api.ClusterScopeNamespace {
-		t.Errorf("namespaces = %v, want exactly the %q entry", out.Namespaces, api.ClusterScopeNamespace)
-	}
-	if resp, _ := get(t, srv, ctxPath+"/namespaces/"+api.ClusterScopeNamespace+"/graph", "carol"); resp.StatusCode != http.StatusOK {
-		t.Errorf("cluster graph status = %d, want 200 (sidebar entry must not 403 on drill-in)", resp.StatusCode)
-	}
+	readEvent[any](t, srv, ctxPath+"/namespaces/"+api.ClusterScopeNamespace+"/graph/stream", "carol", "snapshot")
 }
 
 func TestClusterScopeGraph(t *testing.T) {
@@ -719,46 +608,22 @@ func TestClusterScopeGraph(t *testing.T) {
 		&corev1.Pod{ObjectMeta: meta("shop", "web-1", "p1"), Status: corev1.PodStatus{Phase: corev1.PodRunning}},
 	}
 	srv := newServer(t, "", objs...)
-	resp, body := get(t, srv, ctxPath+"/namespaces/"+api.ClusterScopeNamespace+"/graph?view=all", "alice")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200\n%s", resp.StatusCode, body)
-	}
-	var g graph.Graph
-	if err := json.Unmarshal(body, &g); err != nil {
-		t.Fatalf("unmarshal: %v\n%s", err, body)
-	}
-	var hasNode, hasPod bool
+	g := readEvent[graph.Graph](t, srv, ctxPath+"/namespaces/"+api.ClusterScopeNamespace+"/graph/stream", "alice", "snapshot")
+	var kinds []string
 	for _, n := range g.Nodes {
-		switch n.Kind {
-		case "Node":
-			hasNode = true
-		case "Pod":
-			hasPod = true
-		}
+		kinds = append(kinds, n.Kind)
 	}
-	if !hasNode {
-		t.Error("cluster snapshot should include the Node")
-	}
-	if hasPod {
-		t.Error("cluster snapshot should NOT include namespaced Pods")
+	if !slices.Contains(kinds, "Node") || slices.Contains(kinds, "Pod") {
+		t.Errorf("cluster snapshot has %v, want the Node without the namespaced Pod", kinds)
 	}
 }
 
 func TestUnknownContext404(t *testing.T) {
 	srv := newServer(t, "", fixtureObjs...)
-	resp, _ := get(t, srv, "/api/v1/contexts/missing/namespaces", "alice")
+	resp, _ := get(t, srv, "/api/v1/contexts/missing/namespaces/stream", "alice")
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", resp.StatusCode)
 	}
-}
-
-func contains(s []string, v string) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
 }
 
 // The browser sends the viewer's cookie with a WebSocket that another site opens.

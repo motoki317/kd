@@ -29,9 +29,6 @@
                 "policyReloadInterval": {
                     "type": "string"
                 },
-                "resync": {
-                    "type": "string"
-                },
                 "skipKinds": {
                     "type": "string"
                 },

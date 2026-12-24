@@ -33,31 +33,6 @@ type eventsResponse struct {
 }
 
 // Access to the resource is not enough: resourceEvents also drops events that the policy denies.
-func (a *API) handleResourceEvents(w http.ResponseWriter, r *http.Request) {
-	ns, name := r.PathValue("ns"), r.PathValue("name")
-	store, ok := a.resolveStore(w, r, "get")
-	if !ok {
-		return
-	}
-	kind, _, ok := resolveKind(w, r, store)
-	if !ok {
-		return
-	}
-	if _, ok := a.authorizeAny(w, r, ns, resourceClasses(kind.Kind, kind.Group), "get"); !ok {
-		return
-	}
-	events, found, err := resourceEvents(r.Context(), store, ns, kind.String(), name)
-	if !found {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	if err != nil {
-		http.Error(w, "failed to list events", http.StatusBadGateway)
-		return
-	}
-	writeJSON(w, eventsResponse{Events: events})
-}
-
 func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
 	store, ok := a.resolveStore(w, r, "get")

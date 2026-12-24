@@ -35,8 +35,6 @@ config:
   trustedProxies: "" # @schema type:string
   # -- How often kd checks the policy file for changes. A change needs no restart.
   policyReloadInterval: "10s"
-  # -- Informer resync period.
-  resync: "10m"
   # -- Comma-separated resource names (plural) that kd does not watch, in addition to the built-in exclusions
   # (see the chart README).
   skipKinds: "" # @schema type:string

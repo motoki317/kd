@@ -78,7 +78,6 @@ func run() error {
 	}
 
 	reg, inCluster, err := newRegistry(cfg.Kubeconfig, store.Options{
-		Resync:     cfg.Resync,
 		SkipKinds:  cfg.SkipKinds,
 		EagerKinds: cfg.EagerKinds,
 	})
