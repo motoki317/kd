@@ -642,30 +642,43 @@ func TestAPIServiceStatus(t *testing.T) {
 	}
 }
 
-// TestNodeClaimStatus: a Karpenter NodeClaim surfaces its resolved capacity type + instance type once
-// Ready, the Ready reason while it can't provision, and stays silent before Karpenter has written its
-// resolution labels.
-func TestNodeClaimStatus(t *testing.T) {
-	claim := func(labels map[string]any, status map[string]any) *unstructured.Unstructured {
-		obj := map[string]any{
-			"apiVersion": "karpenter.sh/v1",
-			"kind":       "NodeClaim",
-			"metadata":   map[string]any{"name": "default-x", "labels": labels},
-		}
-		if status != nil {
-			obj["status"] = status
-		}
-		return &unstructured.Unstructured{Object: obj}
+// TestNodeClaim: Karpenter keeps a NodeClaim's Ready condition Unknown until every lifecycle step is
+// True, and Ready only ever says "ReconcilingDependents"/"UnhealthyDependents" — so a launching claim is
+// Progressing, and its status names the step it is on. Once Ready it shows capacity and instance type.
+func TestNodeClaim(t *testing.T) {
+	step := func(typ, status, reason string) map[string]any {
+		return map[string]any{"type": typ, "status": status, "reason": reason}
 	}
-	ready := map[string]any{"conditions": conds(map[string]any{"type": "Ready", "status": "True", "reason": "Ready"})}
-	resolved := map[string]any{"karpenter.sh/capacity-type": "spot", "node.kubernetes.io/instance-type": "r5dn.large"}
-	if got, want := statusSummary(claim(resolved, ready)), "spot · r5dn.large"; got != want {
-		t.Errorf("ready NodeClaim = %q, want %q", got, want)
-	}
-	// Can't provision → the Ready=False reason is the triage signal.
-	stuck := map[string]any{"conditions": conds(map[string]any{"type": "Ready", "status": "False", "reason": "InsufficientCapacity"})}
-	if got, want := statusSummary(claim(nil, stuck)), "InsufficientCapacity"; got != want {
-		t.Errorf("stuck NodeClaim = %q, want %q", got, want)
+	launched, registered := step("Launched", "True", "Launched"), step("Registered", "True", "Registered")
+	notInitialized := step("Initialized", "Unknown", "AwaitingReconciliation")
+	pending := step("Ready", "Unknown", "ReconcilingDependents")
+	for name, tc := range map[string]struct {
+		conds      []any
+		wantHealth Health
+		wantStatus string
+	}{
+		"just created": {conds(step("Launched", "Unknown", "AwaitingReconciliation"),
+			step("Registered", "Unknown", "AwaitingReconciliation"), notInitialized, pending), HealthProgressing, "Launching"},
+		"launch retried": {conds(step("Launched", "Unknown", "LaunchFailed"),
+			step("Registered", "Unknown", "AwaitingReconciliation"), notInitialized, pending), HealthProgressing, "Launching · LaunchFailed"},
+		"waiting for the node": {conds(launched, step("Registered", "Unknown", "NodeNotFound"), notInitialized, pending),
+			HealthProgressing, "Registering · NodeNotFound"},
+		"node not ready": {conds(launched, registered, step("Initialized", "Unknown", "NodeNotReady"), pending),
+			HealthProgressing, "Initializing · NodeNotReady"},
+		"registration failed": {conds(launched, step("Registered", "False", "MultipleNodesFound"), notInitialized,
+			step("Ready", "False", "UnhealthyDependents")), HealthDegraded, "Registering · MultipleNodesFound"},
+		"ready": {conds(launched, registered, step("Initialized", "True", "Initialized"), step("Ready", "True", "Ready")),
+			HealthHealthy, "spot · r5dn.large"},
+	} {
+		// Karpenter writes the labels at launch, well before the claim is Ready.
+		u := cr("karpenter.sh/v1", "NodeClaim", map[string]any{"conditions": tc.conds})
+		u.SetLabels(map[string]string{"karpenter.sh/capacity-type": "spot", "node.kubernetes.io/instance-type": "r5dn.large"})
+		if got := health(u); got != tc.wantHealth {
+			t.Errorf("%s: health = %q, want %q", name, got, tc.wantHealth)
+		}
+		if got := statusSummary(u); got != tc.wantStatus {
+			t.Errorf("%s: status = %q, want %q", name, got, tc.wantStatus)
+		}
 	}
 }
 

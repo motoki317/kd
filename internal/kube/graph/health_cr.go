@@ -36,6 +36,8 @@ func crHealth(u *unstructured.Unstructured) Health {
 		return victoriaMetricsHealth(u)
 	case gvk.Group == "autoscaling":
 		return hpaHealth(u)
+	case gvk.Group == "karpenter.sh" && gvk.Kind == "NodeClaim":
+		return nodeClaimHealth(u)
 	default:
 		return crHealthFromConditions(u)
 	}
