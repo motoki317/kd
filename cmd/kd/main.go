@@ -70,6 +70,7 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	context.AfterFunc(ctx, stop) // a second signal ends the process without waiting for responses
 
 	if cfg.PprofAddr != "" {
 		// Separate listener bound to the default mux (where net/http/pprof registers in init),
@@ -115,13 +116,15 @@ func run() error {
 		TrustedProxies:  cfg.TrustedProxies,
 		DevUser:         devUser,
 	}
-	handler := server.New(authCfg, api.New(api.FromRegistry(reg), enforcer).Routes())
+	apiServer := api.New(api.FromRegistry(reg), enforcer)
+	handler := server.New(authCfg, apiServer.Routes())
 
 	srv := &http.Server{
 		Handler: handler,
 		// No WriteTimeout: SSE streams are long-lived. ReadHeaderTimeout guards slow-header DoS.
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	srv.RegisterOnShutdown(apiServer.CloseStreams)
 
 	// Bind before announcing so the banner's URLs are reachable the instant they're printed (and
 	// so a port conflict fails loudly here rather than after a misleading "ready").
@@ -129,13 +132,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
-	}()
 
 	if devUser != "" {
 		slog.Info("running in local mode, authentication disabled", "user", devUser)
@@ -155,8 +151,22 @@ func run() error {
 		slog.Info("cluster connected", "context", reg.Default(), "took", time.Since(connStart).Round(time.Millisecond))
 	}()
 
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	return serve(ctx, srv, ln)
+}
+
+func serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	select {
+	case err := <-served:
 		return err
+	case <-ctx.Done():
+	}
+	// Serve returns as soon as Shutdown starts, but in-flight responses last until Shutdown returns.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		slog.Warn("stopped before every response finished", "err", err)
 	}
 	return nil
 }
