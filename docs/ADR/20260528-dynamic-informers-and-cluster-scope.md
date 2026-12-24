@@ -64,7 +64,7 @@ cluster-scoped objects associated with the namespace — the ride-along policy t
 
 - referenced one hop from a namespaced object: a PVC's `volumeName` → PV, a RoleBinding's
   `roleRef` → ClusterRole, plus ownerReferences. (A Pod's `nodeName` → Node is deliberately
-  *excluded*: no relationship category draws the `scheduledOn` edge, so a rode-along Node only
+  *excluded*: no relationship category draws Pod→Node, so a rode-along Node only
   ever appears as a permanently-orphaned card — the pod↔node story lives in the Nodes view.)
 - a ClusterRoleBinding that grants a ClusterRole to a ServiceAccount **in** the namespace, plus
   a second hop to that ClusterRole. This is the one reference resolved in *reverse* (the

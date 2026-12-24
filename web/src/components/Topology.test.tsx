@@ -2194,28 +2194,6 @@ describe('Topology', () => {
     expect(faded(container)).toBe(2)
   })
 
-  it('pod→node is never spotlit — not even with the Disruption relationship on (it lives in the Nodes view)', () => {
-    // No relationship category draws scheduledOn.
-    const ns: KNode[] = [
-      { id: '1', kind: 'Pod', name: 'web', health: 'Healthy' },
-      { id: '2', kind: 'Node', name: 'host-1', health: 'Healthy' },
-      { id: '3', kind: 'Pod', name: 'other', health: 'Healthy' },
-    ]
-    const es: KEdge[] = [{ from: '1', to: '2', type: 'scheduledOn' }]
-
-    const ownership = render(() => (
-      <Topology nodes={ns} edges={es} search="" {...base} relFilter={new Set<RelCategory>(['ownership'])} selectedId="1" />
-    )).container
-    expect(faded(ownership)).toBe(2)
-    cleanup()
-
-    // The id of the Disruption category is 'scheduling'.
-    const disruption = render(() => (
-      <Topology nodes={ns} edges={es} search="" {...base} relFilter={new Set<RelCategory>(['scheduling'])} selectedId="1" />
-    )).container
-    expect(faded(disruption)).toBe(2)
-  })
-
   it('collapse pill: a bare selection shows no "N match" badge (empty search)', () => {
     // The selection lights all six Services, including the folded ones.
     const owner: KNode = { id: 'es', kind: 'Elasticsearch', name: 'main', health: 'Healthy' }

@@ -4,7 +4,6 @@ export type Health = 'Healthy' | 'Progressing' | 'Degraded' | 'Suspended' | 'Unk
 
 export type EdgeType =
   | 'ownerReference'
-  | 'scheduledOn'
   | 'selects'
   | 'routes'
   | 'mounts'
@@ -82,7 +81,7 @@ export interface KNode {
   scrapes?: string[] // target selector and endpoints
   // `allocatable` is a Node's schedulable part, and `capacityRes` its physical total. Usage can
   // exceed `allocatable`, because kubelet and the runtime use the reserved part. `requests` and
-  // `limits` are a Pod's sums, absent when no container sets them.
+  // `limits` are a Pod's totals, absent when neither the Pod nor a container sets them.
   allocatable?: Resources
   capacityRes?: Resources
   requests?: Resources
