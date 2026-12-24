@@ -141,7 +141,7 @@ export function layoutGraphWithOrphans(
   if (orphans.length === 0) return { ...rel, orphanGroups: [] }
   // Orphans have no edges between them (that is what makes them orphans), so the Kind layout's
   // cross-kind edges resolve to nothing — pass an empty edge set.
-  const section = layoutGraphByKind(orphans, [], expanded, prioritize)
+  const section = layoutGraphByKind(orphans, expanded, prioritize)
   // Stack the section below the trees; no leading gap when there are no trees (an all-orphan namespace
   // then opens flush at the top instead of with dead space above it).
   const dy = rel.nodes.length ? rel.height + ORPHAN_SECTION_GAP : 0

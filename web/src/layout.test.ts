@@ -748,7 +748,7 @@ describe('layoutGraphByKind', () => {
   ]
 
   it('groups nodes into one box per kind and positions every node', () => {
-    const l = layoutGraphByKind(allKindsNodes, [])
+    const l = layoutGraphByKind(allKindsNodes)
     expect(l.nodes).toHaveLength(allKindsNodes.length)
     for (const n of l.nodes) {
       expect(Number.isFinite(n.x)).toBe(true)
@@ -770,23 +770,8 @@ describe('layoutGraphByKind', () => {
     }
   })
 
-  it('draws cross-kind edges as straight lines between resolved node positions', () => {
-    // A Deployment owns a Pod across two kind boxes — the edge survives kind grouping so
-    // the ownership backbone is still visible in the All view.
-    const e: KEdge[] = [{ from: 'dep1', to: 'pod1', type: 'ownerReference' }]
-    const l = layoutGraphByKind(allKindsNodes, e)
-    expect(l.edges).toHaveLength(1)
-    expect(l.edges[0].points).toHaveLength(2)
-    const from = l.nodes.find((n) => n.id === 'dep1')!
-    const to = l.nodes.find((n) => n.id === 'pod1')!
-    expect(l.edges[0].points[0].x).toBeCloseTo(from.x, 5)
-    expect(l.edges[0].points[0].y).toBeCloseTo(from.y, 5)
-    expect(l.edges[0].points[1].x).toBeCloseTo(to.x, 5)
-    expect(l.edges[0].points[1].y).toBeCloseTo(to.y, 5)
-  })
-
   it('handles an empty graph', () => {
-    const l = layoutGraphByKind([], [])
+    const l = layoutGraphByKind([])
     expect(l.nodes).toEqual([])
     expect(l.edges).toEqual([])
   })
@@ -801,7 +786,7 @@ describe('layoutGraphByKind', () => {
       name: `r${i}`,
       health: 'Healthy' as const,
     }))
-    const l = layoutGraphByKind(many, [])
+    const l = layoutGraphByKind(many)
     const groups = kindGroups(l)
     expect(groups).toHaveLength(9)
     const sharesRow = groups.some((a) =>
@@ -825,7 +810,7 @@ describe('same-kind collapse (+N more)', () => {
     }))
 
   it('folds the MIDDLE behind one pill, keeping the first and the last two cards', () => {
-    const l = layoutGraphByKind(pods(12), [])
+    const l = layoutGraphByKind(pods(12))
     const realPods = l.nodes.filter((n) => n.kind === 'Pod' && !n.collapse)
     expect(realPods).toHaveLength(COLLAPSE_VISIBLE) // head (1) + tail (2) stay
     const pill = l.nodes.find((n) => n.collapse)!
@@ -840,7 +825,7 @@ describe('same-kind collapse (+N more)', () => {
   })
 
   it('expanding via its key shows all nodes and keeps the pill as a "show fewer" toggle', () => {
-    const l = layoutGraphByKind(pods(12), [], new Set(['kind:Pod']))
+    const l = layoutGraphByKind(pods(12), new Set(['kind:Pod']))
     expect(l.nodes.filter((n) => n.kind === 'Pod')).toHaveLength(12) // every card now shown
     const pill = l.nodes.find((n) => n.collapse)!
     expect(pill.collapse!.expanded).toBe(true) // pill persists to drive the re-collapse
@@ -848,13 +833,13 @@ describe('same-kind collapse (+N more)', () => {
   })
 
   it('does not collapse when it would hide fewer than 2 (4 pods → show all 4)', () => {
-    const l = layoutGraphByKind(pods(4), [])
+    const l = layoutGraphByKind(pods(4))
     expect(l.nodes.some((n) => n.collapse)).toBe(false)
     expect(l.nodes.filter((n) => n.kind === 'Pod')).toHaveLength(4)
   })
 
   it('hides the same middle set regardless of input order', () => {
-    const l = layoutGraphByKind([...pods(12)].reverse(), [])
+    const l = layoutGraphByKind([...pods(12)].reverse())
     const pill = l.nodes.find((n) => n.collapse)!
     expect(pill.collapse!.hidden.map((n) => n.id).sort()).toEqual(['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9'])
   })
@@ -869,7 +854,7 @@ describe('same-kind collapse (+N more)', () => {
       name: `web-${i}`,
       health: 'Healthy' as const,
     }))
-    const l = layoutGraphByKind(webPods, [])
+    const l = layoutGraphByKind(webPods)
     const visibleNames = l.nodes.filter((n) => n.kind === 'Pod' && !n.collapse).map((n) => n.name).sort()
     expect(visibleNames).toEqual(['web-0', 'web-10', 'web-11']) // numeric head + last two
     const pill = l.nodes.find((n) => n.collapse)!
@@ -882,10 +867,10 @@ describe('same-kind collapse (+N more)', () => {
     // The whole point of folding the middle: the visible cards an operator already sees must not jump
     // when they expand. The head (p0) and tail (p10,p11) of the collapsed view are still present and in
     // the same natural order once expanded — expanding only reveals the previously-hidden middle.
-    const collapsed = layoutGraphByKind(pods(12), [])
+    const collapsed = layoutGraphByKind(pods(12))
     const visibleBefore = collapsed.nodes.filter((n) => n.kind === 'Pod' && !n.collapse).map((n) => n.id).sort()
     expect(visibleBefore).toEqual(['p0', 'p10', 'p11'])
-    const expanded = layoutGraphByKind(pods(12), [], new Set(['kind:Pod']))
+    const expanded = layoutGraphByKind(pods(12), new Set(['kind:Pod']))
     const allShown = expanded.nodes.filter((n) => n.kind === 'Pod').map((n) => n.id)
     expect(allShown).toHaveLength(12) // every card now shown
     // Head + tail are a subset of the expanded set, so they never disappeared/moved out on expand.
@@ -899,7 +884,7 @@ describe('same-kind collapse (+N more)', () => {
     // box's visible representatives must become the matches — what the operator filtered for — not
     // arbitrary healthy siblings.
     const ps = pods(12).map((p, i) => (i >= 4 && i <= 6 ? { ...p, health: 'Degraded' as const } : p))
-    const l = layoutGraphByKind(ps, [], new Set(), (n) => n.health === 'Degraded')
+    const l = layoutGraphByKind(ps, new Set(), (n) => n.health === 'Degraded')
     const visible = l.nodes.filter((n) => n.kind === 'Pod' && !n.collapse)
     expect(visible.map((n) => n.id).sort()).toEqual(['p4', 'p5', 'p6']) // the matches, not p0/p10/p11
     const pill = l.nodes.find((n) => n.collapse)!
@@ -909,13 +894,13 @@ describe('same-kind collapse (+N more)', () => {
 
   it('triage filter falls back to name-ordinal head+tail when nothing matches', () => {
     // A box with no card to triage must not reshuffle — keep the stable natural-name fold.
-    const l = layoutGraphByKind(pods(12), [], new Set(), (n) => n.health === 'Degraded')
+    const l = layoutGraphByKind(pods(12), new Set(), (n) => n.health === 'Degraded')
     const visible = l.nodes.filter((n) => n.kind === 'Pod' && !n.collapse).map((n) => n.id).sort()
     expect(visible).toEqual(['p0', 'p10', 'p11'])
   })
 
   it('keeps the pill inside its kind box, with no phantom __collapse__ group', () => {
-    const l = layoutGraphByKind(pods(12), [])
+    const l = layoutGraphByKind(pods(12))
     const groups = kindGroups(l)
     expect(groups.map((g) => g.kind)).toEqual(['Pod'])
     const pill = l.nodes.find((n) => n.collapse)!
