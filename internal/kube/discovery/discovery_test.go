@@ -1,9 +1,11 @@
 package discovery
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"strings"
@@ -66,11 +68,21 @@ func TestFromClientFiltersAndSorts(t *testing.T) {
 func TestDiscoverKeepsPartialResults(t *testing.T) {
 	stub := &stubDiscovery{
 		resources: []*metav1.APIResourceList{{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "pods", Verbs: metav1.Verbs{"list", "watch"}}}}},
-		err:       &discovery.ErrGroupDiscoveryFailed{},
+		err: &discovery.ErrGroupDiscoveryFailed{Groups: map[schema.GroupVersion]error{
+			{Group: "broken.example", Version: "v1"}: errors.New("unavailable"),
+		}},
 	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
 	got, err := FromClient(stub).Discover(t.Context())
 	if err != nil || len(got) != 1 || got[0].GVR.Resource != "pods" {
 		t.Fatalf("Discover() = %v, %v; want pods despite group failure", got, err)
+	}
+	if !strings.Contains(logs.String(), "broken.example") {
+		t.Errorf("logs = %q, want the missing group", logs.String())
 	}
 }
 

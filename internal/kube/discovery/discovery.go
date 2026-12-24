@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -53,10 +54,10 @@ func (c clientDiscoverer) Discover(ctx context.Context) ([]Resource, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	// Partial discovery is normal on a cluster with broken or stale APIService aggregations
-	// (e.g. a metrics-server that's down). Return what we got rather than failing the whole
-	// startup; the caller logs the per-group errors.
-	if err != nil && !discovery.IsGroupDiscoveryFailedError(err) {
+	// A broken aggregated API is common and must not hide the kinds that did answer.
+	if discovery.IsGroupDiscoveryFailedError(err) {
+		slog.Warn("discovery: kinds of some API groups are missing", "err", err)
+	} else if err != nil {
 		return nil, fmt.Errorf("discovery: server preferred resources: %w", err)
 	}
 	var out []Resource
