@@ -13,16 +13,9 @@ const SYNTAX_MAX = 200_000
 interface IndexedRun extends MatchRun {
   matchIndex: number
 }
-// One rendered manifest line: its fold role, its leading-space depth (so the chevron steps right with
-// the field it folds), whether a collapsed ancestor hides it, and its search overlay. A hidden line
-// stays in the DOM (clipped to zero height) rather than removed, so a drag-select spanning a fold still
-// copies the collapsed YAML/JSON.
+// One manifest line: its leading-space depth (so the chevron steps right with the field it folds) and
+// its search overlay. It carries no fold state: a new object here rebuilds the line's highlighted spans.
 interface Row {
-  line: number
-  foldable: boolean
-  collapsed: boolean
-  hidden: boolean
-  hiddenCount: number
   indent: number
   runs: IndexedRun[]
 }
@@ -112,41 +105,29 @@ export default function ManifestPanel(props: {
     for (const r of computeFolds(lines().map((l) => l.text))) m.set(r.header, r)
     return m
   })
-  // Every source line becomes a row; a line inside a collapsed region's body is marked hidden (clipped
-  // to zero height by CSS) rather than dropped, so a drag-select across a fold still copies the
-  // collapsed text. An active query force-expands everything (eff is empty) so no hit hides behind a
-  // fold — the way the browser's own find reveals folded text. Each row's match index is precomputed
-  // (not a render-time counter a keyed <For> would not reset). Match indices only matter under a query,
-  // and a query un-hides every row, so assigning them across hidden rows too is consistent.
+  // Every source line becomes a row. Each row's match index is precomputed (not a render-time counter a
+  // keyed <For> would not reset).
   const rows = createMemo<Row[]>(() => {
     if (detail.error) return []
-    const ls = lines()
-    const fbh = foldByHeader()
     const q = manifestQuery()
-    const eff = q ? EMPTY_FOLDS : collapsed()
-    const out: Row[] = []
     let mi = 0
-    // The furthest line index still hidden by an active collapse. Regions nest by indent, so a single
-    // furthest-end marker covers nested folds (an inner region's end never exceeds its parent's).
-    let hiddenUntil = -1
-    for (let i = 0; i < ls.length; i++) {
-      const region = fbh.get(i)
-      const hidden = i <= hiddenUntil
-      const isCollapsed = !!region && eff.has(i)
-      if (isCollapsed && !hidden) hiddenUntil = Math.max(hiddenUntil, region.end)
-      const text = ls[i].text
-      const runs = mergeMatchRuns(ls[i].tokens, splitByMatch(text, q)).map((r) => ({ ...r, matchIndex: r.match ? mi++ : -1 }))
-      out.push({
-        line: i,
-        foldable: !!region,
-        collapsed: isCollapsed,
-        hidden,
-        hiddenCount: region?.hiddenCount ?? 0,
-        indent: text.length - text.trimStart().length,
-        runs,
-      })
+    return lines().map(({ text, tokens }) => ({
+      indent: text.length - text.trimStart().length,
+      runs: mergeMatchRuns(tokens, splitByMatch(text, q)).map((r) => ({ ...r, matchIndex: r.match ? mi++ : -1 })),
+    }))
+  })
+  // An active query force-expands everything so no hit hides behind a fold — the way the browser's own
+  // find reveals folded text.
+  const activeFolds = createMemo(() => (manifestQuery() ? EMPTY_FOLDS : collapsed()))
+  // A line inside a collapsed region's body is hidden (clipped to zero height by CSS) rather than
+  // dropped, so a drag-select across a fold still copies the collapsed text.
+  const hiddenLines = createMemo<ReadonlySet<number>>(() => {
+    const hidden = new Set<number>()
+    for (const header of activeFolds()) {
+      const end = foldByHeader().get(header)?.end ?? header
+      for (let i = header + 1; i <= end; i++) hidden.add(i)
     }
-    return out
+    return hidden
   })
   // Counted over the whole text: the find query never spans a newline, so per-line and whole-text
   // match totals are identical, and the count must stay stable regardless of what is folded.
@@ -262,31 +243,31 @@ export default function ManifestPanel(props: {
             {/* One row per visible line: a fold gutter + the syntax-colored line. A collapsed header
                 shows a "⋯ N lines" affordance in place of its hidden body. Search hits wrap their spans
                 in a <mark> whose index drives the "current" emphasis. */}
-            {/* <Index>, not <For>: rows() is one entry per source line with a stable length (a collapsed
-                region's body rows stay in the DOM, clipped, rather than being dropped), so keying by
-                POSITION reuses every .mf-row node and only updates each row's reactive props on a fold
-                toggle. A reference-keyed <For> rebuilt all rows on every toggle (rows() yields fresh
-                objects), which destroyed the scroll container's children and snapped scrollTop to the
-                top mid-scroll. Reusing the nodes holds the operator's scroll position and keeps focus on
-                the clicked chevron. The list is rebuilt only when lines() changes (new resource/format). */}
+            {/* <Index>, not <For>: rows() yields fresh objects on every find edit, and a
+                reference-keyed <For> would rebuild all rows, which destroys the scroll container's
+                children and snaps scrollTop to the top. Keying by POSITION reuses every .mf-row node. */}
             <Index each={rows()}>
-              {(row) => (
+              {(row, i) => {
+                const region = () => foldByHeader().get(i)
+                const isCollapsed = () => activeFolds().has(i)
+                const isHidden = () => hiddenLines().has(i)
+                return (
                 <div
                   class="mf-row"
-                  classList={{ 'mf-collapsed': row().collapsed, 'mf-hidden': row().hidden }}
-                  aria-hidden={row().hidden || undefined}
+                  classList={{ 'mf-collapsed': isCollapsed(), 'mf-hidden': isHidden() }}
+                  aria-hidden={isHidden() || undefined}
                   style={{ '--mf-indent': row().indent }}
                 >
                   <button
                     class="mf-fold"
-                    classList={{ 'mf-fold-leaf': !row().foldable }}
+                    classList={{ 'mf-fold-leaf': !region() }}
                     tabindex={-1}
-                    aria-hidden={!row().foldable}
-                    aria-label={row().collapsed ? 'Expand field' : 'Collapse field'}
-                    aria-expanded={row().foldable ? !row().collapsed : undefined}
-                    onClick={() => row().foldable && toggleFold(row().line)}
+                    aria-hidden={!region()}
+                    aria-label={isCollapsed() ? 'Expand field' : 'Collapse field'}
+                    aria-expanded={region() ? !isCollapsed() : undefined}
+                    onClick={() => region() && toggleFold(i)}
                   >
-                    {row().foldable ? (row().collapsed ? '▸' : '▾') : ''}
+                    {region() ? (isCollapsed() ? '▸' : '▾') : ''}
                   </button>
                   <span class="mf-line-content">
                     <For each={row().runs}>
@@ -300,14 +281,17 @@ export default function ManifestPanel(props: {
                         )
                       }
                     </For>
-                    <Show when={row().collapsed}>
-                      <button class="mf-more" tabindex={-1} title={`${row().hiddenCount} lines hidden`} onClick={() => toggleFold(row().line)}>
-                        {`⋯ ${row().hiddenCount} lines`}
-                      </button>
+                    <Show when={isCollapsed() && region()}>
+                      {(r) => (
+                        <button class="mf-more" tabindex={-1} title={`${r().hiddenCount} lines hidden`} onClick={() => toggleFold(i)}>
+                          {`⋯ ${r().hiddenCount} lines`}
+                        </button>
+                      )}
                     </Show>
                   </span>
                 </div>
-              )}
+                )
+              }}
             </Index>
           </pre>
         </Show>

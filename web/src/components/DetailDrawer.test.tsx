@@ -856,6 +856,23 @@ describe('DetailDrawer', () => {
     expect(container.querySelectorAll('.manifest-match.current')).toHaveLength(1)
   })
 
+  it('folding a manifest field hides its body and keeps the highlighted spans', async () => {
+    const { container } = render(() => <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />)
+    await vi.waitFor(() => expect(container.querySelector('pre.manifest')?.textContent).toContain('name: settings'))
+    const spans = () => [...container.querySelectorAll('.mf-line-content span')]
+    const rows = () => [...container.querySelectorAll('.mf-row')]
+    const before = spans()
+    expect(before.length).toBeGreaterThan(0)
+    const fold = rows()[1].querySelector('.mf-fold') as HTMLButtonElement // metadata:
+    fold.click()
+    expect(rows().map((r) => r.classList.contains('mf-hidden'))).toEqual([false, false, true, false])
+    expect(container.querySelector('.mf-more')?.textContent).toBe('⋯ 1 lines')
+    expect(spans().every((s, i) => s === before[i])).toBe(true)
+    fold.click()
+    expect(container.querySelector('.mf-hidden')).toBeNull()
+    expect(container.querySelector('.mf-more')).toBeNull()
+  })
+
   it('exposes the manifest YAML/JSON toggle as a radiogroup with roving tabindex', () => {
     // ConfigMap defaults to the Manifest tab, so the format toggle is rendered.
     const { container } = render(() => <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />)
