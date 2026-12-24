@@ -130,12 +130,30 @@ function watchedEventSource(
   }
   document.addEventListener('visibilitychange', onVisible)
 
-  connect()
-  arm(SSE_STALE_MS)
+  const start = () => {
+    connect()
+    arm(SSE_STALE_MS)
+  }
+  // Chrome keeps the page alive for the Back button after a navigation. Its open streams then use up
+  // the six HTTP/1.1 connections that a browser allows per host, and the next page cannot load.
+  const onPageHide = () => {
+    gen++
+    clearTimeout(timer)
+    es?.close()
+  }
+  const onPageShow = (e: PageTransitionEvent) => {
+    if (e.persisted) start()
+  }
+  window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('pageshow', onPageShow)
+
+  start()
   return () => {
     closed = true
     clearTimeout(timer)
     document.removeEventListener('visibilitychange', onVisible)
+    window.removeEventListener('pagehide', onPageHide)
+    window.removeEventListener('pageshow', onPageShow)
     es?.close()
   }
 }
@@ -230,14 +248,13 @@ export interface EventStreamHandlers {
 export function streamEvents(ctx: string, ns: string, kind: string, name: string, h: EventStreamHandlers): () => void {
   // A cluster-scoped resource has an empty namespace; substitute the scope sentinel so the URL
   // doesn't collapse to `namespaces//…` (which the server 307→404s) — same rule as logs/manifest.
-  const es = new EventSource(
+  return watchedEventSource(
     `${ctxBase(ctx)}/namespaces/${encodeURIComponent(ns || CLUSTER_SCOPE)}/resources/${kind}/${encodeURIComponent(name)}/events/stream`,
+    {
+      events: { events: (e) => h.events((JSON.parse(e.data) as { events?: EventEntry[] }).events ?? []) },
+      onError: h.error,
+    },
   )
-  es.addEventListener('events', (e) =>
-    h.events(((JSON.parse((e as MessageEvent).data) as { events?: EventEntry[] }).events) ?? []),
-  )
-  es.onerror = () => h.error?.()
-  return () => es.close()
 }
 
 // NamespaceSummary mirrors the server's graph.Summary: the namespace's worst health and the
