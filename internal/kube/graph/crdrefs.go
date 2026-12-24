@@ -114,6 +114,10 @@ func (b *edgeBuilder) curatedRefEdges(fromID string, u *unstructured.Unstructure
 		if kind, _, _ := unstructured.NestedString(u.Object, path...); kind != "" && !strings.HasPrefix(rule.toKind, kind+".") {
 			continue // names another kind, such as a ClusterIssuer that shares the Issuer's name
 		}
+		path[len(path)-1] = "clusterScope"
+		if clusterScoped, _, _ := unstructured.NestedBool(u.Object, path...); clusterScoped {
+			continue // Argo's flag for a ClusterWorkflowTemplate
+		}
 		b.link(fromID, EdgeRefers, rule.toKind, u.GetNamespace(), name)
 	}
 }
@@ -146,7 +150,11 @@ func (b *edgeBuilder) conventionRefEdges(fromID string, u *unstructured.Unstruct
 				if toKind == "" {
 					return // an untyped "name" alone is too ambiguous to link
 				}
-				if group, explicit := v["apiGroup"].(string); explicit {
+				group, explicit := v["apiGroup"].(string)
+				if !explicit {
+					group, explicit = v["group"].(string) // cert-manager and Gateway API
+				}
+				if explicit {
 					if group != "" {
 						toKind += "." + group
 					}

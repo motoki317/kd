@@ -380,3 +380,28 @@ func TestConventionRefRequiresUnambiguousGroup(t *testing.T) {
 		t.Fatalf("edges = %+v, want consumer -> first only", g.Edges)
 	}
 }
+
+func TestRefsToAnotherScopeOrGroupDoNotLinkByName(t *testing.T) {
+	object := func(apiVersion, kind, name string, spec map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": apiVersion, "kind": kind, "spec": spec,
+			"metadata": map[string]any{"name": name, "namespace": "ci", "uid": name + "-" + kind},
+		}}
+	}
+	for name, objs := range map[string][]runtime.Object{
+		"cluster-scoped workflow template": {
+			object("argoproj.io/v1alpha1", "WorkflowTemplate", "build", nil),
+			object("argoproj.io/v1alpha1", "Workflow", "adhoc", map[string]any{
+				"workflowTemplateRef": map[string]any{"name": "build", "clusterScope": true}}),
+		},
+		"group field": {
+			object("local.example/v1", "Issuer", "ca", nil),
+			object("widgets.example/v1", "Widget", "consumer", map[string]any{
+				"issuerRef": map[string]any{"group": "external.example", "kind": "Issuer", "name": "ca"}}),
+		},
+	} {
+		if g := Build(objs); len(g.Edges) != 0 {
+			t.Errorf("%s: edges = %+v, want none", name, g.Edges)
+		}
+	}
+}
