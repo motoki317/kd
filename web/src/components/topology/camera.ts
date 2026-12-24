@@ -2,24 +2,19 @@ import { createSignal, onCleanup, onSettled } from 'solid-js'
 import { NODE_HEIGHT, NODE_WIDTH } from '../../layout'
 import { boundingBox, clampPan, fitBox, fitBoxFloored, FIT_PADDING, zoomScaleBounds, type FitTransform } from '../../viewport'
 
-// Floor for the auto-fit scale. Below this, cards shrink past legibility (names fade out at the
-// 0.45 labels-hidden threshold), so a resource-dense view that can't fit at this scale opens
-// zoomed to the floor on its first resources instead of fitting everything into an unreadable speck.
+// Automatic fits stop here, because smaller cards are unreadable.
 export const MIN_FIT_SCALE = 0.55
 
-// The canvas camera: the pan/zoom transform and everything that moves it (gestures, momentum, animated
-// moves), kept inside the layout's bounds. The host decides WHEN to frame something; this decides how.
-// Must be called during component setup (it registers onSettled + onCleanup on the calling owner).
 export function createCamera(src: {
   layout: () => { width: number; height: number }
   svg: () => SVGSVGElement | undefined
-  // The control bar overlays the top of the canvas; fits and bounds use the area below it.
+  // Overlays the top of the canvas. Fits and bounds use the area below it.
   toolbar: () => HTMLElement | undefined
   // A primary press released without panning.
   onClick: (target: EventTarget | null) => void
 }) {
-  // A signal read lags its write until the flush, and one update can move the camera twice (a fit,
-  // then a reclamp), so every move starts from this plain value and the signal only draws it.
+  // One update can move the camera twice, and a signal read lags its write. So every move starts from
+  // this plain value.
   let view: FitTransform = { scale: 1, tx: 0, ty: 0 }
   const [drawn, setDrawn] = createSignal(view)
   const moveTo = (next: FitTransform) => {
@@ -32,22 +27,15 @@ export function createCamera(src: {
   let startY = 0
   let lastX = 0
   let lastY = 0
-  // Pointer velocity (px/ms), EMA-smoothed across recent moves, for the flick-to-coast momentum on
-  // drag release.
+  // px/ms, smoothed over recent moves.
   let vx = 0
   let vy = 0
   let lastMoveT = 0
-  // Two-finger pinch zoom (touch). Phones send no wheel events, so without this the graph simply
-  // could not be zoomed on a touch screen (the only zoom paths were wheel/trackpad and keyboard).
-  // Tracks live touch points by pointerId; at exactly two the gesture switches from pan to zoom.
-  // touch-action: none on the svg (index.css) keeps the browser from stealing these as native
-  // scroll/zoom and cancelling the pointer stream.
+  // Phones send no wheel events for a pinch. `touch-action: none` on the svg keeps the browser from
+  // taking the gesture.
   const pinchPts = new Map<number, { x: number; y: number }>()
   let pinchDist = 0
 
-  // Smoothly animate viewport (tx/ty/scale) to a target over ~360ms with easeOutCubic.
-  // Replaces the prior "snap-instantly" updates so namespace/view switches and selection focus
-  // changes glide instead of jumping — easier for a human to track what just changed.
   let animFrame = 0
   let cameraAnimating = false
   const cancelCameraAnimation = () => {
@@ -79,17 +67,12 @@ export function createCamera(src: {
     cameraAnimating = true
     animFrame = requestAnimationFrame(tick)
   }
-  // Move there at once, for the first frame and for viewport changes the user did not ask to watch.
   function snapTo(target: FitTransform) {
     moveTo({ scale: target.scale, ...clampTranslate(target.tx, target.ty, target.scale) })
   }
   const reclamp = () => snapTo(view)
   onCleanup(cancelCameraAnimation)
 
-  // computeFitFor: scale + translate that frames the given bounds into the SVG viewport with the
-  // given padding. Caps max scale so single-card selections don't zoom in to absurd sizes.
-  // computeFitFor reads the live viewport (the SVG rect + the overlaying toolbar's height) and
-  // delegates the framing geometry to the pure fitBox (viewport.ts), which the unit tests pin.
   function computeFitFor(
     minX: number,
     minY: number,
@@ -109,9 +92,6 @@ export function createCamera(src: {
     )
   }
 
-  // fitNodeSet: frames a set of cards. boundingBox + selectionMaxScale + fitBox are
-  // pure (viewport.ts); this just threads the live viewport in via computeFitFor. maxScale is a
-  // constant for fit-all or selectionMaxScale for a selection (it needs the box dims, hence the fn form).
   function fitNodeSet(
     nodes: { x: number; y: number; width: number; height: number }[],
     maxScale: number | ((w: number, h: number) => number),
@@ -122,18 +102,12 @@ export function createCamera(src: {
     return computeFitFor(bb.minX, bb.minY, bb.maxX, bb.maxY, ms, breathing)
   }
 
-  // fitLit frames a lit node set at the standard 1.4× cap, then eases it out by ×0.92 for the same
-  // breathing room the manual Fit leaves. Most callers animate straight to it; the automatic filter-fit
-  // first checks the returned scale against the legibility floor before committing.
+  // 0.92 leaves extra space around the matching cards.
   function fitLit(lit: { x: number; y: number; width: number; height: number }[]) {
     return fitNodeSet(lit, 1.4, 0.92)
   }
 
-  // Floored variants of the two above: like computeFitFor/fitNodeSet but they never zoom out past
-  // MIN_FIT_SCALE — instead of shrinking a huge graph to an unreadable speck they pin to the floor and
-  // frame around `focus` (the selected card for a selection, the top-left corner for a plain fit-all),
-  // keeping as much of the rest in view as legibility allows. The shared answer to the operator's "auto-
-  // fit zooms out too far, the text becomes unreadable". The pure math lives in viewport.ts (unit-tested).
+  // When the box does not fit at MIN_FIT_SCALE, `focus` stays in view.
   function computeFitFloored(
     minX: number,
     minY: number,
@@ -150,9 +124,6 @@ export function createCamera(src: {
     )
   }
 
-  // fitNodeSetFloored frames a node set with the floor applied, centring on `focus` (the selected card's
-  // centre) when the set is too big to fit legibly. focus defaults to the box centre so a caller that
-  // just wants a floored-and-centred frame can omit it.
   function fitNodeSetFloored(
     nodes: { x: number; y: number; width: number; height: number }[],
     maxScale: number | ((w: number, h: number) => number),
@@ -164,9 +135,6 @@ export function createCamera(src: {
     return computeFitFloored(bb.minX, bb.minY, bb.maxX, bb.maxY, { maxScale: ms, focus: f })
   }
 
-  // clampTranslate keeps an overflowing layout covering the visible frame below the toolbar and a
-  // fitting layout fully inside it. A prospective scale lets zoom and animated fits clamp before
-  // the camera moves.
   type CanvasView = { width: number; height: number; topInset: number }
   function currentView(viewport?: { width: number; height: number; topInset?: number }): CanvasView {
     const rect = viewport ?? src.svg()!.getBoundingClientRect()
@@ -197,7 +165,6 @@ export function createCamera(src: {
     )
   }
 
-  // Zoom toward a screen point, keeping the graph point under it fixed.
   function zoomAt(clientX: number, clientY: number, factor: number) {
     const rect = src.svg()!.getBoundingClientRect()
     const mx = clientX - rect.left
@@ -214,40 +181,28 @@ export function createCamera(src: {
     moveTo({ scale: s, ...c })
   }
 
-  // Wheel handling distinguishes three gestures, matching the conventions Mac users expect (see
-  // github.com/arto-app/Arto renderer/src/base-viewer-controller.ts for the same exp() smoothing):
-  //   1. Trackpad pinch — arrives as a wheel event with ctrlKey=true synthesized by macOS.
-  //   2. Cmd+scroll — explicit zoom intent on either pointer type.
-  //   3. Regular wheel with deltaMode=LINE/PAGE — a classic mouse wheel; users expect zoom.
-  //   4. Regular wheel with deltaMode=PIXEL — trackpad 2-finger scroll; users expect PAN.
-  // Zoom factor uses Math.exp(-Δ * k) so a single mouse-wheel click and a flurry of trackpad
-  // events both land at sensible cumulative zoom. k tuned smaller than Arto's 0.01 because kd's
-  // canvas is denser and a 1.1x factor per click was overshooting.
+  // A trackpad pinch arrives as a wheel event with ctrlKey set. LINE and PAGE deltas come from a mouse
+  // wheel, which zooms. PIXEL deltas come from a trackpad scroll, which pans.
   function onWheel(e: WheelEvent) {
     e.preventDefault()
-    cancelCameraAnimation() // direct wheel input owns the camera from this event onward
+    cancelCameraAnimation()
     const deltaScale = e.deltaMode === 0 ? 1 : e.deltaMode === 1 ? 10 : 20
     const isPinch = e.ctrlKey || e.metaKey
-    const isMouseWheel = e.deltaMode !== 0 // LINE/PAGE deltas come from classic mice
+    const isMouseWheel = e.deltaMode !== 0
     if (isPinch || isMouseWheel) {
-      const k = isPinch ? 0.012 : 0.006 // pinch is small-step; mouse wheel ticks are coarser
+      const k = isPinch ? 0.012 : 0.006 // a pinch sends many small events
       zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * deltaScale * k))
     } else {
-      // Trackpad 2-finger scroll: pan in both axes. Both deltas are in pixel units already.
-      // Clamp live so a flick can't scroll the graph entirely off-canvas.
       moveTo({ scale: view.scale, ...clampTranslate(view.tx - e.deltaX, view.ty - e.deltaY) })
     }
   }
 
-  // Pan only after the pointer moves past a small threshold, so a plain click still reaches a
-  // node's onClick (capturing the pointer on press would redirect the click to the SVG).
+  // Capturing the pointer on press would send a click on a node to the svg, so wait for real movement.
   function onPointerDown(e: PointerEvent) {
     if (e.pointerType === 'touch') {
       pinchPts.set(e.pointerId, { x: e.clientX, y: e.clientY })
       if (pinchPts.size >= 2) {
-        // Second finger landed: the gesture is now a zoom, not a pan — and not a click either,
-        // so the pan machinery stands down entirely. A third+ finger is tracked but ignored —
-        // the zoom keeps following the first two so it can't hijack an in-flight pinch.
+        // A third finger is ignored, so it cannot take over the pinch.
         if (pinchPts.size === 2) {
           const [a, b] = [...pinchPts.values()]
           pinchDist = Math.hypot(b.x - a.x, b.y - a.y)
@@ -264,7 +219,7 @@ export function createCamera(src: {
     startY = lastY = e.clientY
     vx = vy = 0
     lastMoveT = performance.now()
-    cancelCameraAnimation() // grabbing the canvas stops any in-flight coast
+    cancelCameraAnimation()
   }
   function onPointerMove(e: PointerEvent) {
     if (pinchPts.has(e.pointerId)) pinchPts.set(e.pointerId, { x: e.clientX, y: e.clientY })
@@ -290,9 +245,8 @@ export function createCamera(src: {
       const proposedTy = previousTy + (e.clientY - lastY)
       const c = clampTranslate(proposedTx, proposedTy)
       moveTo({ scale: view.scale, ...c })
-      // EMA-smooth the instantaneous velocity so one jittery sample doesn't dominate the flick.
-      // A clipped axis has hit its hard edge: discard its outward velocity so release cannot queue
-      // a no-op coast or pull a short inward reversal back toward the wall.
+      // A clipped axis drops its velocity. Otherwise a release coasts into the edge or slows a move away
+      // from it.
       const now = performance.now()
       const dt = Math.max(1, now - lastMoveT)
       vx = c.tx === proposedTx ? 0.6 * vx + 0.4 * ((c.tx - previousTx) / dt) : 0
@@ -303,19 +257,14 @@ export function createCamera(src: {
     lastY = e.clientY
   }
 
-  // Coast the canvas after a flick, decaying velocity until it's negligible. Gives the pan a
-  // physical "throw it and let it settle" feel instead of stopping dead. clampTranslate arrests
-  // outward motion at an edge.
   function startMomentum() {
-    // Cap the launch speed so an extreme flick can't fling the canvas across the screen — coasting
-    // should feel like a throw, not a loss of control.
     vx = Math.max(-2.5, Math.min(2.5, vx))
     vy = Math.max(-2.5, Math.min(2.5, vy))
     let lastT = performance.now()
     const tick = (now: number) => {
       const dt = Math.min(40, now - lastT)
       lastT = now
-      const decay = Math.exp(-dt * 0.008) // ~halve the speed every ~85ms → settles in well under a second
+      const decay = Math.exp(-dt * 0.008)
       vx *= decay
       vy *= decay
       const nx = view.tx + vx * dt
@@ -336,9 +285,8 @@ export function createCamera(src: {
   }
   function onPointerUp(e: PointerEvent) {
     if (pinchPts.delete(e.pointerId) && pinchDist > 0) {
-      // A pinch finger lifted. If one finger remains, hand it back to the pan path re-anchored at
-      // its CURRENT position — without this the leftover finger's first move yanked the canvas by
-      // the distance between the two fingers. No momentum: a pinch is not a flick.
+      // Continue as a pan from the finger that remains. Otherwise its next move jumps by the distance
+      // between the two fingers.
       pinchDist = 0
       const rest = [...pinchPts.values()][0]
       if (rest) {
@@ -359,8 +307,7 @@ export function createCamera(src: {
     } catch {
       /* not captured */
     }
-    // After a drag, only a deliberate flick coasts. 0.4 px/ms ≈ 400 px/s — above an ordinary
-    // reposition, so a careful drag stops exactly where released.
+    // About 400 px/s. A careful drag stays below it and stops where it is released.
     if (wasDragging) {
       if (Math.hypot(vx, vy) > 0.4) startMomentum()
       return
@@ -369,14 +316,9 @@ export function createCamera(src: {
     if (e.button === 0) src.onClick(e.target)
   }
 
-  // iOS Safari ignores `touch-action: none` for PINCH: a two-finger gesture is routed to its
-  // non-standard `gesture*` events and zooms the whole PAGE, so our pointer-based pinch never gets
-  // to zoom the canvas (the reported "pinch zooms the page, not the graph" bug). Prevent those
-  // WebKit-only gesture events on the canvas so the page stops hijacking the pinch; the pointer
-  // pinch handler then drives the canvas zoom on every platform. Scoped to the svg, NOT a
-  // viewport `user-scalable=no` — the latter would also kill accessibility zoom for the drawer/
-  // sidebar text. Delegated Solid handlers can't do this (touch/gesture listeners on the root are
-  // passive, so preventDefault is a no-op); attach natively, cancelable, on the element itself.
+  // iOS Safari ignores `touch-action: none` for a pinch and zooms the page, so cancel its gesture
+  // events. Solid's delegated listeners are passive and cannot do that. `user-scalable=no` would also
+  // block accessibility zoom of the text.
   onSettled(() => {
     const svg = src.svg()
     if (!svg) return

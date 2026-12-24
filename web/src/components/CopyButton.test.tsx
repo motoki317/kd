@@ -5,8 +5,7 @@ import CopyButton from './CopyButton'
 
 afterEach(cleanup)
 
-// Stub the clipboard so the tests assert what would be written. jsdom doesn't ship a working
-// navigator.clipboard, and we don't want the test runner to actually mutate the host clipboard.
+// jsdom has no navigator.clipboard.
 let written: string[] = []
 beforeEach(() => {
   written = []
@@ -54,15 +53,13 @@ describe('CopyButton', () => {
   it('has a stable aria-label and announces the copy via a polite live region', async () => {
     const { container } = render(() => <CopyButton text={() => 'plain'} title="Copy name" />)
     const btn = container.querySelector('.copy-btn') as HTMLButtonElement
-    // The accessible name stays the descriptive title, not the toggling "Copy"/"Copied" text.
     expect(btn.getAttribute('aria-label')).toBe('Copy name')
     const status = container.querySelector('[role="status"]')!
     expect(status.classList.contains('sr-only')).toBe(true)
-    expect(status.textContent).toBe('') // nothing announced until a copy happens
+    expect(status.textContent).toBe('')
     fireEvent.click(btn)
     await Promise.resolve()
     flush()
-    // After a successful copy the live region populates, so a screen reader hears the confirmation.
     expect(status.textContent).toBe('Copied to clipboard')
   })
 })

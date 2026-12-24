@@ -7,23 +7,12 @@ import { relativeAge, relativeUntil } from '../time'
 import type { Health, KNode } from '../types'
 import CopyButton from './CopyButton'
 
-// endpointHealth colors a Service's endpoint readout like everything else: no backends at all is a
-// Degraded misconfiguration (selector matches nothing), some-but-not-all ready is Progressing (a
-// rollout), and fully ready is Healthy.
 function endpointHealth(ep: { ready: number; total: number }): Health {
   if (ep.total === 0) return 'Degraded'
   if (ep.ready < ep.total) return 'Progressing'
   return 'Healthy'
 }
 
-// MetaChip is the drawer's "labelled fact" idiom: a dim `addr-label` next to a bright `<code>` value,
-// shared by every kind-spec block (PVC access/class, Job runtime, HPA scale, PDB policy, StorageClass)
-// so they read as one visual language (Repetition) and a new essence field is a one-liner instead of a
-// copy-pasted 4-line span. `class` appends a state modifier on the same `port-addr` element the bare
-// blocks used (e.g. `port-failed` for a degraded count, `port-caution` for an operationally critical 0).
-// `copy` adds the address-row's hover-reveal CopyButton for the labelled facts that are terminal-paste
-// targets (a Service selector → `kubectl get pods -l …`), matching the clusterIP/image rows' idiom. Most
-// facts (access modes, PDB policy) aren't pasted anywhere, so copy stays opt-in rather than universal.
 function MetaChip(props: { label: string; value: string | number; title: string; class?: string; copy?: boolean }) {
   return (
     <span class={['port-addr', props.class]} title={props.title}>
@@ -36,10 +25,6 @@ function MetaChip(props: { label: string; value: string | number; title: string;
   )
 }
 
-// KeyValRow renders one "key · value" string from the server as a chip row with the key bright and
-// the value dim + right-aligned (Contrast + Alignment — the same value/capacity treatment the node
-// bars use). Shared by the data-keys and quota rows so the split-at-"·" wire format lives in one
-// place; a row without the separator falls back to plain text.
 function KeyValRow(props: { row: string; title?: string }) {
   const sep = () => props.row.lastIndexOf(' · ')
   return (
@@ -52,32 +37,19 @@ function KeyValRow(props: { row: string; title?: string }) {
   )
 }
 
-// KindFacts is the drawer's per-kind "declarative essence" section — the spec facts each kind's
-// operators actually ask for (a Service's address/ports/selector, an Ingress's routes, a Role's
-// rules, a PDB's policy, a ConfigMap's keys…), each block a Show gated on the server-extracted
-// field. It is the presentation counterpart of the server's spec.go extractors: one chip/row idiom
-// (MetaChip / KeyValRow / route-row) per fact, so adding a kind's essence stays a one-block change
-// here + one extractor there (see the recipe in internal/kube/graph/spec.go).
 export default function KindFacts(props: { node: KNode }) {
   return (
     <>
-      {/* A Service's reachable address and port mappings — the network view's core question
-          ("what routes here, on which port?"), otherwise buried in the manifest. The address
-          is copyable for pasting into a curl/port-forward. */}
       <Show when={props.node.clusterIP || props.node.externalIP || (props.node.ports?.length ?? 0) > 0 || props.node.selector}>
         <div class="drawer-ports">
-          {/* "headless" is the server's sentinel for ClusterIP: None — jargon, not an address, so it
-              gets the "pending" external-IP treatment: an explanatory title and no copy affordance
-              (copying the literal word is meaningless; the pods themselves are the addresses). */}
+          {/* "headless" is not an address, so it has no copy button. */}
           <Show when={props.node.clusterIP}>
             <span
               class="port-addr"
               title={
                 props.node.clusterIP === 'headless'
                   ? 'Headless — no service IP; DNS returns the pod IPs directly'
-                  : // Type-neutral on purpose: this value is a cluster IP for a ClusterIP/NodePort/LB
-                    // service but the aliased EXTERNAL host for an ExternalName one — "reachable inside
-                    // the cluster" would misdescribe the latter. The hero's type line disambiguates.
+                  : // An ExternalName Service has a host name here, so do not say "cluster IP".
                     'Service address — what the service name resolves to'
               }
             >
@@ -87,13 +59,6 @@ export default function KindFacts(props: { node: KNode }) {
               </Show>
             </span>
           </Show>
-          {/* For a LoadBalancer/NodePort service the external address is the actual "reach it from
-              outside" answer the cluster IP can't give — surface it labelled, and copyable unless
-              it's still "pending" (no address assigned yet). "pending" is a placeholder, not an
-              address, so it wears the caution tint + an explanatory title: the usual reasons (the
-              provider is still provisioning, or this cluster has no LoadBalancer controller at all
-              — where it stays pending forever) are exactly what the operator drilling into an
-              unreachable Service needs to hear. */}
           <Show when={props.node.externalIP}>
             <span
               class={['port-addr port-ext', { 'port-caution': props.node.externalIP === 'pending' }]}
@@ -119,11 +84,6 @@ export default function KindFacts(props: { node: KNode }) {
               </span>
             )}
           </Show>
-          {/* The pod selector — the "why no endpoints" answer. A Service with 0 backends is the network
-              view's most common failure, and the selector (a typo'd label, a renamed workload) is what
-              an operator otherwise opens the manifest to find. Carries the caution tint exactly when it
-              matches nothing (total 0), so the eye lands on the suspect, matching the PDB "can disrupt 0"
-              idiom. The Service→Pod edges already show what it DOES match when it matches. */}
           <Show when={props.node.selector}>
             <MetaChip
               label="selector"
@@ -135,9 +95,7 @@ export default function KindFacts(props: { node: KNode }) {
           </Show>
         </div>
       </Show>
-      {/* A DaemonSet's node selector — "which nodes does this run on" is its defining fact, and a
-          selector matching no node is exactly why one shows a contented "0/0" with no pods anywhere.
-          Caution tint when nothing is scheduled, mirroring the Service selector's matches-nothing cue. */}
+      {/* A selector that matches no node gives the status "0/0". */}
       <Show when={props.node.nodeSelector}>
         <div class="drawer-ports">
           <MetaChip
@@ -149,9 +107,6 @@ export default function KindFacts(props: { node: KNode }) {
           />
         </div>
       </Show>
-      {/* A PVC/PV's access modes + storage class — the rest of its essence past the status's "Bound
-          10Gi": can more than one pod mount it (RWO vs RWX), and which provisioner/tier (gp3 vs
-          standard). Labelled chips (explicit over implicit), reusing the Service address row's idiom. */}
       <Show when={props.node.accessModes || props.node.storageClass}>
         <div class="drawer-ports">
           <Show when={props.node.accessModes}>
@@ -162,10 +117,6 @@ export default function KindFacts(props: { node: KNode }) {
           </Show>
         </div>
       </Show>
-      {/* A cert-manager Certificate's essence: which names it secures (the first question at a TLS
-          failure), which issuer signs it (the staging-vs-prod mix-up), and when it expires —
-          "expires in 84d", relative like the restart dates. An expired/failed cert alarms via its
-          Ready-condition health; these chips carry the facts, not the alarm. */}
       <Show when={props.node.certNames || props.node.certIssuer || props.node.certExpiry}>
         <div class="drawer-ports">
           <Show when={props.node.certNames}>
@@ -173,9 +124,7 @@ export default function KindFacts(props: { node: KNode }) {
           </Show>
           <Show when={props.node.certExpiry}>
             {(() => {
-              // A live cert expires in the future ("in 84d"); a renewal-failed cert is already past
-              // its notAfter, where "in 0s" reads as nonsense on the red card. Flip to "expired Nd
-              // ago" with the caution tint so the debugging moment (a TLS error) names the cause.
+              // After a failed renewal the date is in the past, where "in 0s" makes no sense.
               const expired = () => new Date(props.node.certExpiry!).getTime() < useNow().getTime()
               return (
                 <MetaChip
@@ -192,9 +141,7 @@ export default function KindFacts(props: { node: KNode }) {
           </Show>
         </div>
       </Show>
-      {/* A cert-manager Issuer/ClusterIssuer's backing CA — "what actually signs my certs?". The
-          ACME staging endpoint issues UNTRUSTED certs (the #1 cert-manager mistake), so a staging
-          issuer wears the caution tint to make the prod-vs-staging distinction unmissable. */}
+      {/* Certificates from the ACME staging endpoint are untrusted, and using it is a common mistake. */}
       <Show when={props.node.issuerConfig}>
         <div class="drawer-ports">
           <MetaChip
@@ -205,10 +152,7 @@ export default function KindFacts(props: { node: KNode }) {
           />
         </div>
       </Show>
-      {/* A Job/CronJob's runtime progress the status line omits: when a CronJob last fired ("did it
-          actually run?"), how many pods/jobs are running now, and a Job's failed count — burning retries
-          the "succeeded/total" status hides (a Job at "0/1" with 5 failures looks merely pending). The
-          failed chip carries the degraded colour so it reads as trouble, matching the health vocabulary. */}
+      {/* The status of a Job shows only succeeded/total, so failed Pods need their own chip. */}
       <Show when={props.node.lastRun || (props.node.active ?? 0) > 0 || (props.node.failed ?? 0) > 0}>
         <div class="drawer-ports">
           <Show when={props.node.lastRun}>
@@ -222,16 +166,9 @@ export default function KindFacts(props: { node: KNode }) {
           </Show>
         </div>
       </Show>
-      {/* An HPA's scale state: how many replicas it's running (with a → arrow mid-scale), the
-          min–max bounds it works within — "is it at the ceiling?" — and the metric driving the
-          decision ("cpu 72% / 80%", current / target): how close to the trigger is it, and is the
-          signal even arriving ("—" current = metrics not sampled). Labelled chips beside the
-          status, reusing the address-row idiom. The HPA→target edge already shows what it scales. */}
       <Show when={props.node.scaleReplicas || props.node.scaleRange || props.node.scaleMetrics}>
         <div class="drawer-ports">
           <Show when={props.node.scaleReplicas}>
-            {/* "· at max" = ScalingLimited/TooManyReplicas: demand exceeds the ceiling while
-                everything still reads green — caution-tint it so the saturation is explicit. */}
             <MetaChip
               label="replicas"
               value={props.node.scaleReplicas!}
@@ -251,10 +188,6 @@ export default function KindFacts(props: { node: KNode }) {
           </Show>
         </div>
       </Show>
-      {/* An ArgoCD Application's deploy destination + synced revision: kd's graph is namespace-
-          scoped, so without the dest chip an Application card gives no pointer from the argocd
-          namespace to where its workloads (and their trouble) actually live; the revision answers
-          "what's deployed". The status line already pairs health with OutOfSync. */}
       <Show when={props.node.appDest || props.node.appRevision}>
         <div class="drawer-ports">
           <Show when={props.node.appDest}>
@@ -265,10 +198,6 @@ export default function KindFacts(props: { node: KNode }) {
           </Show>
         </div>
       </Show>
-      {/* A PodDisruptionBudget's configured policy (min N / max N) and how many voluntary evictions it
-          allows right now. "can disrupt 0" is the operationally critical state — a node drain/upgrade
-          blocks here — so it carries the caution colour to draw the eye (the status's "healthy" count
-          can't say this). The PDB→pods edge already shows what it guards. */}
       <Show when={props.node.pdbPolicy || props.node.disruptions}>
         <div class="drawer-ports">
           <Show when={props.node.pdbPolicy}>
@@ -284,19 +213,12 @@ export default function KindFacts(props: { node: KNode }) {
           </Show>
         </div>
       </Show>
-      {/* A Node's scheduling taints — the answer to "why won't a pod land here without a matching
-          toleration", otherwise manifest-only. A NoSchedule/NoExecute taint blocks scheduling, so it
-          carries the caution colour like the PDB "can disrupt 0" state (explicit over implicit). */}
       <Show when={props.node.taints}>
         <div class="drawer-ports">
           <MetaChip label="taints" value={props.node.taints!} title="A pod needs a matching toleration to run on this node" class="port-caution" />
         </div>
       </Show>
-      {/* A StorageClass's policy details. The provisioner (+ default marker) is the hero status now —
-          so it reads as the headline, not one chip among equals (Contrast) — leaving the reclaim
-          policy (does deleting a PVC destroy the data — Delete vs Retain), binding mode, and whether
-          PVCs can grow as the supporting chips. The `provisioner` field still gates the block (it marks
-          a StorageClass). */}
+      {/* Only a StorageClass has `provisioner`, and the hero already shows it. */}
       <Show when={props.node.provisioner}>
         <div class="drawer-ports">
           <Show when={props.node.reclaimPolicy}>
@@ -310,18 +232,11 @@ export default function KindFacts(props: { node: KNode }) {
           </Show>
         </div>
       </Show>
-      {/* An Ingress/HTTPRoute/IngressRoute routing table (match → backend) — the network view's entry
-          point, so it should say where external traffic goes without opening the manifest. */}
       <Show when={(props.node.routes?.length ?? 0) > 0}>
         <div class="drawer-routes">
           <For each={props.node.routes}>{(r) => <code class="route-row">{r}</code>}</For>
         </div>
       </Show>
-      {/* A Role/ClusterRole's grants ("resources: verbs") — the whole point of the resource,
-          surfaced for the RBAC view instead of buried in the manifest. A rule granting the `*` verb
-          can do ANYTHING to its resources (the cluster-admin shape), so it carries a caution tint and
-          an explicit "wildcard" tag — the over-privilege an auditor scans for, made to look different
-          (contrast) rather than hiding as one more identical row. */}
       <Show when={(props.node.rules?.length ?? 0) > 0}>
         <div class="drawer-routes">
           <For each={props.node.rules}>
@@ -339,26 +254,17 @@ export default function KindFacts(props: { node: KNode }) {
           </For>
         </div>
       </Show>
-      {/* A NetworkPolicy's essence for "why can't A reach B": which pods it targets and, per governed
-          direction, whether it denies all or allows N rule-sets — otherwise buried in the manifest.
-          Same route-row idiom as Role rules / Ingress routes (repetition). */}
       <Show when={(props.node.netpol?.length ?? 0) > 0}>
         <div class="drawer-routes">
           <For each={props.node.netpol}>{(r) => <code class="route-row">{r}</code>}</For>
         </div>
       </Show>
-      {/* A ServiceMonitor/VMServiceScrape's scrape target: which services it selects and each
-          endpoint's port/path/interval — the "what does this scrape, how often" answer for a metrics
-          gap, otherwise buried in the manifest. Same route-row idiom (repetition). */}
       <Show when={(props.node.scrapes?.length ?? 0) > 0}>
         <div class="drawer-routes">
           <For each={props.node.scrapes}>{(r) => <code class="route-row">{r}</code>}</For>
         </div>
       </Show>
-      {/* A binding's target role and grantees: User/Group subjects have no node, so this is the
-          only place they're visible — the "who got access" answer for an RBAC audit. Each row
-          prepends the kind's icon so Role/CR vs User/Group/SA reads at a glance, matching the
-          card / drawer / owner-chip pattern. */}
+      {/* User and Group subjects have no card, so this is the only place that shows them. */}
       <Show when={props.node.roleRef || (props.node.subjects?.length ?? 0) > 0}>
         <div class="drawer-routes">
           <Show when={props.node.roleRef}>
@@ -382,10 +288,7 @@ export default function KindFacts(props: { node: KNode }) {
           </For>
         </div>
       </Show>
-      {/* A ConfigMap/Secret's data keys ("key · size") — the "what does this hold?" answer, the
-          declarative essence the manifest otherwise buries (mirrors routes/rules for Ingress/Role). A
-          Secret leads with its type (the operationally-important classifier: tls vs dockerconfigjson vs
-          Opaque). NEVER values — only key names + sizes, strictly less than the RBAC-gated Manifest tab. */}
+      {/* Only key names and sizes. kd never shows Secret values, and the Manifest tab blanks them too. */}
       <Show when={props.node.secretType || (props.node.dataKeys?.length ?? 0) > 0}>
         <div class="drawer-routes">
           <Show when={props.node.secretType}>
@@ -397,9 +300,6 @@ export default function KindFacts(props: { node: KNode }) {
           <For each={props.node.dataKeys}>{(k) => <KeyValRow row={k} />}</For>
         </div>
       </Show>
-      {/* A ResourceQuota's consumption ("resource · used / hard") — the only fact an operator wants
-          from a quota: how much room is left. Reuses the data-key row idiom (name bright, numbers
-          dim) so quota rows read like every other key/value chip. */}
       <Show when={(props.node.quotaUsage?.length ?? 0) > 0}>
         <div class="drawer-routes">
           <For each={props.node.quotaUsage}>

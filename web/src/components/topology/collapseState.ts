@@ -1,9 +1,6 @@
 import { createEffect, createSignal, type Setter } from 'solid-js'
 import type { PositionedNode } from '../../layout'
 
-// Per-cluster expansion state for the "+N older" collapse (ephemeral: a Set of expanded keys,
-// empty = everything collapsed, resets on reload). Keyed by the layout's stable collapse key
-// ("kind:Pod", "host:<node>", …) so toggling one cluster never disturbs another.
 export function createExpandedClusters() {
   const [expandedClusters, setExpandedClusters] = createSignal<ReadonlySet<string>>(new Set())
   const toggleCluster = (key: string) =>
@@ -15,12 +12,8 @@ export function createExpandedClusters() {
   return { expandedClusters, setExpandedClusters, toggleCluster }
 }
 
-// Auto-expand the fold hiding a navigated-to selection. Enter-cycle, ↑↓ stepping, and deep-links
-// all walk the FULL node set (troubled-first), so a target is often a node folded behind a "+N more"
-// pill: the drawer opens but the node isn't rendered, so there's no on-canvas .selected marker and
-// the operator can't see where it lives. When the selection isn't currently visible, find the single
-// pill whose fold covers it and expand just that one — revealing the node with its marker. Scoped to
-// the EXACT selected node (not its related() subtree) so selecting a hub never unfolds every sibling.
+// Keyboard navigation and deep links can select a node inside a fold. Expand only the fold that
+// holds it, so that selecting a hub does not unfold every sibling.
 export function autoExpandSelection(src: {
   selectedId: () => string | null
   layoutNodes: () => PositionedNode[]
@@ -30,7 +23,7 @@ export function autoExpandSelection(src: {
     () => {
       const id = src.selectedId()
       const nodes = src.layoutNodes()
-      if (!id || nodes.some((n) => n.id === id && !n.collapse)) return // nothing selected, or already on canvas
+      if (!id || nodes.some((n) => n.id === id && !n.collapse)) return
       return nodes.find(
         ({ collapse }) =>
           collapse?.hidden.some((h) => h.id === id) || collapse?.hiddenDescendants?.some((h) => h.id === id),
