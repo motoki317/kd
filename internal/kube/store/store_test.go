@@ -5,7 +5,9 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -542,6 +544,58 @@ func TestStoreCRDDeleteAndReinstall(t *testing.T) {
 	if !awaitSignal(ch) {
 		t.Fatal("a change after a CRD reinstall did not wake the subscriber")
 	}
+}
+
+type discoverFunc func() []discovery.Resource
+
+func (f discoverFunc) Discover(context.Context) ([]discovery.Resource, error) { return f(), nil }
+
+// Discovery lists a new CRD's kind only some time after the API server marks the CRD Established,
+// which is an update to a CRD kd has already seen.
+func TestStoreWatchesKindOnceCRDIsEstablished(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		crds := discovery.Resource{GVR: crdsGVR, Kind: "CustomResourceDefinition"}
+		widgets := discovery.Resource{GVR: schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"}, Kind: "Widget", Namespaced: true}
+		var published atomic.Bool
+		disc := discoverFunc(func() []discovery.Resource {
+			if published.Load() {
+				return []discovery.Resource{crds, widgets}
+			}
+			return []discovery.Resource{crds}
+		})
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+			map[schema.GroupVersionResource]string{crdsGVR: "CustomResourceDefinitionList", widgets.GVR: "WidgetList"},
+			uns("example.com/v1", "Widget", "alpha", "gear", "gear-uid", nil))
+		c := New(fake.NewSimpleClientset(), dyn, nil, Options{Discoverer: disc})
+		if err := c.Start(t.Context()); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		defer c.Shutdown()
+		time.Sleep(time.Minute)
+
+		obj := crd("example.com", "widgets")
+		if _, err := dyn.Resource(crdsGVR).Create(t.Context(), obj, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		if snapshotHasName(c, "alpha", "gear") {
+			t.Fatal("widgets were watched before discovery listed them")
+		}
+
+		established := obj.DeepCopy()
+		established.SetResourceVersion("2")
+		established.Object["status"] = map[string]any{
+			"conditions": []any{map[string]any{"type": "Established", "status": "True"}},
+		}
+		if _, err := dyn.Resource(crdsGVR).Update(t.Context(), established, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(500*time.Millisecond, func() { published.Store(true) })
+		time.Sleep(time.Minute)
+		if !snapshotHasName(c, "alpha", "gear") {
+			t.Error("the new kind's object is missing after its CRD became Established")
+		}
+	})
 }
 
 func TestStoreSkipKindsExcludesFromEager(t *testing.T) {

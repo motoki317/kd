@@ -68,7 +68,7 @@ KUBECONFIG=/tmp/kd-demo.kubeconfig ./kd -dev-user dev -addr :8099   # background
   (`Kind/ns/name` cross-namespace). URL-encode an ARN-style context name.
 - SSE settles ~6 s after open; a remote context's FIRST informer sync takes ~15–25 s (it shows
   `pending` in `/api/v1/contexts` until touched — trigger it by requesting its namespaces).
-- kd refreshes discovery when a CRD is added or deleted, not on updates. It needs list and watch access to CRDs to see those events, and to the new resource to cache its instances.
+- kd refreshes discovery about a second after a CRD is added or updated, and drops the kind when its CRD is deleted. It needs list and watch access to CRDs to see those events, and to the new resource to cache its instances.
 
 ## Driving the UI (agent-browser)
 
