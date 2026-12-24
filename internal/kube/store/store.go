@@ -121,7 +121,8 @@ type Cache struct {
 	// stopCh is the lifetime of the informer goroutines: closed on Shutdown (or via the
 	// caller's context done in Start). Held so the CRD watcher can Start newly-added
 	// dynamic informers with the same lifetime as the originals.
-	stopCh chan struct{}
+	stopCh   chan struct{}
+	stopOnce sync.Once
 
 	// crdDiscovered is true when the CRD GVR appeared in the initial discovery response,
 	// regardless of whether it was eager-loaded. startCRDWatcher uses it to distinguish
@@ -198,7 +199,7 @@ func (c *Cache) Start(ctx context.Context) error {
 	// A failed discovery must not leave a watcher blocked on the registry’s process-lifetime context.
 	go func() {
 		<-ctx.Done()
-		c.stop() // idempotent close so manual Shutdown + ctx-cancel both work
+		c.stop()
 	}()
 
 	c.factory.Start(c.stopCh)
@@ -657,11 +658,7 @@ func (c *Cache) notify() {
 // stop closes stopCh idempotently (closing a closed channel panics), tearing down every
 // informer goroutine. Shared by Shutdown and Start's ctx-mirror goroutine.
 func (c *Cache) stop() {
-	select {
-	case <-c.stopCh:
-	default:
-		close(c.stopCh)
-	}
+	c.stopOnce.Do(func() { close(c.stopCh) })
 }
 
 // Shutdown stops every informer and waits for the goroutines. Safe to call multiple times.
