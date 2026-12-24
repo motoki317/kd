@@ -30,6 +30,8 @@ sequenceDiagram
 
 Your proxy must remove any `X-Forwarded-User` header from the client and then set its own. Otherwise, a user can pretend to be someone else.
 
+kd sends live data over WebSocket. Your proxy must allow WebSocket connections and keep the browser's `Host` header. Traefik does both by default, but nginx needs [extra settings](https://nginx.org/en/docs/http/websocket.html).
+
 With Traefik, create a `values.yaml` that sets `config.trustedProxies` and names your forward-auth middleware:
 
 ```yaml

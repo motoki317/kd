@@ -53,32 +53,14 @@ type API struct {
 	debounce time.Duration
 	// namespacesRefresh limits how often the health rollup reads every visible namespace.
 	namespacesRefresh time.Duration
-
-	closing      context.Context
-	closeStreams context.CancelFunc
 }
 
 func New(contexts Contexts, enforcer *rbac.Enforcer) *API {
-	closing, closeStreams := context.WithCancel(context.Background())
 	return &API{
 		contexts:          contexts,
 		enforcer:          enforcer,
 		debounce:          300 * time.Millisecond,
 		namespacesRefresh: 15 * time.Second,
-		closing:           closing,
-		closeStreams:      closeStreams,
-	}
-}
-
-// CloseStreams ends every SSE stream; otherwise each would last as long as its viewer.
-func (a *API) CloseStreams() { a.closeStreams() }
-
-func (a *API) stream(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		defer context.AfterFunc(a.closing, cancel)()
-		next(w, r.WithContext(ctx))
 	}
 }
 
@@ -97,14 +79,14 @@ func (a *API) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/contexts", a.handleContexts)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces", a.handleNamespaces)
-	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/stream", a.stream(a.handleNamespacesStream))
+	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/stream", a.handleNamespacesStream)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/kinds", a.handleKinds)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/graph", a.handleGraph)
-	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/graph/stream", a.stream(a.handleGraphStream))
+	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/graph/stream", a.handleGraphStream)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}", a.handleResource)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}/events", a.handleResourceEvents)
-	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}/events/stream", a.stream(a.handleResourceEventStream))
-	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}/log/stream", a.stream(a.handleResourceLogStream))
+	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}/events/stream", a.handleResourceEventStream)
+	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}/log/stream", a.handleResourceLogStream)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()

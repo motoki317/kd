@@ -92,7 +92,7 @@
             # Without proxyVendor, a new import of an already required module changes vendorHash but not
             # go.mod, so the kd-nix-build hook would not run.
             proxyVendor = true;
-            vendorHash = "sha256-5xdXn36BI5ytmlIzceOYbAUJa/jCxKglFS/BKq6Kdd4=";
+            vendorHash = "sha256-pXhdq9J7oXiNtKkECdUxHXIMbe+jOfC6OQ/hA+jT99Q=";
             subPackages = [ "cmd/kd" ];
             tags = [ "embed_web" ];
             ldflags = [

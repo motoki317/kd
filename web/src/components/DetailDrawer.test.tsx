@@ -1,35 +1,16 @@
-import { fireEvent, cleanup, render } from '../testing'
+import { cleanup, FakeWebSocket, fireEvent, render } from '../testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSignal, createStore, flush, Loading, reconcile } from 'solid-js'
 import DetailDrawer from './DetailDrawer'
 import type { KNode } from '../types'
 
-// Replaces the events and log streams. A test finds a stream by its URL and emits frames on it.
-let eventSources: FakeEventSource[] = []
-class FakeEventSource {
-  url: string
-  onerror: (() => void) | null = null
-  listeners: Record<string, ((e: MessageEvent) => void)[]> = {}
-  constructor(url: string) {
-    this.url = url
-    eventSources.push(this)
-  }
-  addEventListener(name: string, fn: (e: MessageEvent) => void) {
-    ;(this.listeners[name] ||= []).push(fn)
-  }
-  emit(name: string, payload: unknown) {
-    const ev = new MessageEvent(name, { data: JSON.stringify(payload) })
-    for (const fn of this.listeners[name] ?? []) fn(ev)
-    flush()
-  }
-  close() {}
-}
-const eventStream = () => eventSources.find((es) => es.url.includes('/events/stream'))!
-const emitEvents = (list: unknown[]) => eventStream().emit('events', { events: list })
+const sockets = FakeWebSocket.all
+const eventStream = () => sockets.find((es) => es.url.pathname.endsWith('/events/stream'))!
+const emitEvents = (list: unknown[]) => eventStream().deliver('events', { events: list })
 
 beforeEach(() => {
-  eventSources = []
-  vi.stubGlobal('EventSource', FakeEventSource)
+  sockets.length = 0
+  vi.stubGlobal('WebSocket', FakeWebSocket)
   vi.stubGlobal('fetch', () =>
     Promise.resolve(new Response('kind: ConfigMap\nmetadata:\n  name: settings\n', { status: 200 })),
   )
@@ -90,16 +71,16 @@ describe('DetailDrawer', () => {
     render(() => <DetailDrawer ctx="test-ctx" node={node()} onClose={() => {}} />)
     await vi.waitFor(() => expect(manifestFetches.length).toBeGreaterThanOrEqual(1))
     const initial = manifestFetches.length
-    const streams = eventSources.length
+    const streams = sockets.length
     setNode({ ...configMap })
     flush()
     await new Promise((r) => setTimeout(r, 0))
     expect(manifestFetches.length).toBe(initial)
-    expect(eventSources.length).toBe(streams)
+    expect(sockets.length).toBe(streams)
     setNode({ ...configMap, id: 'cm2', name: 'other' })
     flush()
     await vi.waitFor(() => expect(manifestFetches.length).toBe(initial + 1))
-    expect(eventSources.length).toBe(streams + 1)
+    expect(sockets.length).toBe(streams + 1)
   })
 
   it('shows Events/Manifest tabs (no Logs) for a non-loggable resource', () => {
@@ -431,7 +412,7 @@ describe('DetailDrawer', () => {
     const { container } = render(() => <DetailDrawer ctx="test-ctx" node={node} onClose={() => {}} />)
     expect(container.querySelector('.logs-container')).toBeNull()
     const drawer = container.querySelector('aside.drawer')
-    const logStreams = () => eventSources.filter((es) => es.url.includes('/log/stream'))
+    const logStreams = () => sockets.filter((es) => es.url.pathname.endsWith('/log/stream'))
     expect(logStreams()).toHaveLength(1)
     const stream = logStreams()[0]
     expect(new URL(stream.url, window.location.origin).searchParams.get('container')).toBe('app')
@@ -492,8 +473,7 @@ describe('DetailDrawer', () => {
     const { container, findByText } = render(() => (
       <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />
     ))
-    eventStream().onerror?.()
-    flush()
+    eventStream().drop()
     await findByText("Couldn't load events.")
     expect(container.querySelector('.drawer')).toBeTruthy()
   })
@@ -554,7 +534,7 @@ describe('DetailDrawer', () => {
     await vi.waitFor(() => expect(urls.some((u) => u.includes('/resources/Node/worker-1'))).toBe(true))
     expect(urls.every((u) => !u.includes('/namespaces//'))).toBe(true)
     expect(urls.some((u) => u.includes('/namespaces/__cluster__/resources/Node/worker-1'))).toBe(true)
-    expect(eventStream().url).toContain('/namespaces/__cluster__/resources/Node/worker-1/events/stream')
+    expect(eventStream().url.pathname).toContain('/namespaces/__cluster__/resources/Node/worker-1/events/stream')
   })
 
   it('keeps the active tab across selections when the new resource has it', () => {

@@ -1,41 +1,30 @@
-import { cleanup, fireEvent, render } from '../testing'
+import { cleanup, FakeWebSocket, fireEvent, render } from '../testing'
 import { createSignal, flush } from 'solid-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LogViewer from './LogViewer'
 import { LOG_BUFFER_CAPACITY } from '../logResume'
 
-let eventSources: NoopEventSource[] = []
-class NoopEventSource {
-  url: string
-  closed = false
-  onerror: (() => void) | null = null
-  listeners: Record<string, ((e: MessageEvent) => void)[]> = {}
-  constructor(url: string | URL) {
-    this.url = String(url)
-    eventSources.push(this)
-  }
-  addEventListener(name: string, fn: (e: MessageEvent) => void) {
-    ;(this.listeners[name] ||= []).push(fn)
-  }
-  deliver(name: string, payload?: unknown) {
-    const ev = new MessageEvent(name, { data: JSON.stringify(payload) })
-    for (const fn of this.listeners[name] ?? []) fn(ev)
-    flush()
-  }
-  emit(name: string, payload?: unknown) {
-    this.deliver(name, payload)
+class LogSocket extends FakeWebSocket {
+  emit(event: string, data?: unknown) {
+    this.deliver(event, data)
     commit()
   }
-  close() { this.closed = true }
 }
+const sockets = FakeWebSocket.all as LogSocket[]
 // The viewer commits lines on a timer. emit() runs that timer, and deliver() does not.
 const commit = () => {
   vi.advanceTimersByTime(100)
   flush()
 }
+const reconnect = (socket: LogSocket) => {
+  socket.drop()
+  vi.advanceTimersByTime(4_000)
+  sockets.at(-1)!.open()
+  return sockets.at(-1)!
+}
 beforeEach(() => {
-  eventSources = []
-  vi.stubGlobal('EventSource', NoopEventSource)
+  sockets.length = 0
+  vi.stubGlobal('WebSocket', LogSocket)
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 })
 afterEach(() => {
@@ -69,7 +58,7 @@ describe('LogViewer', () => {
     const select = container.querySelector('.logs-container') as HTMLSelectElement
     expect(select.querySelector('option')?.value).toBe('__all__')
     expect(select.value).toBe('__all__')
-    const params = new URL(eventSources.at(-1)!.url, window.location.origin).searchParams
+    const params = sockets.at(-1)!.url.searchParams
     expect(params.get('container')).toBe('__all__')
     expect(params.get('timestamps')).toBe('true')
     expect(params.get('follow')).toBe('true')
@@ -92,18 +81,18 @@ describe('LogViewer', () => {
     const select = container.querySelector('.logs-container') as HTMLSelectElement
     expect(select.value).toBe('main')
     expect([...select.querySelectorAll('option')].map(o => o.value)).toContain('__all__')
-    expect(new URL(eventSources.at(-1)!.url, window.location.origin).searchParams.get('container')).toBe('main')
+    expect(sockets.at(-1)!.url.searchParams.get('container')).toBe('main')
   })
 
   it('turns "waiting for log output…" into a terminal notice when the tailed resource is deleted', () => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
     expect(container.querySelector('.logs-waiting')?.textContent).toContain('waiting for log output')
-    eventSources.at(-1)!.emit('gone', {})
+    sockets.at(-1)!.emit('gone', {})
     expect(container.querySelector('.logs-waiting')?.textContent).toContain('log stream ended — the resource was deleted')
-    eventSources.at(-1)!.emit('log', { pod: 'web-1', line: 'back from the dead' })
+    sockets.at(-1)!.emit('log', { pod: 'web-1', line: 'back from the dead' })
     expect(container.querySelector('.logs-waiting')).toBeNull()
     expect(container.textContent).toContain('back from the dead')
-    eventSources.at(-1)!.emit('gone', {})
+    sockets.at(-1)!.emit('gone', {})
     expect(container.querySelector('.logs-waiting')?.textContent).toContain('log stream ended')
     expect(container.textContent).toContain('back from the dead')
   })
@@ -150,7 +139,7 @@ describe('LogViewer', () => {
       ['setup-b', 'setup-a'], ['app', 'worker'], ['debug-b', 'debug-a'],
     ])
     fireEvent.change(select, { target: { value: 'debug-a' } })
-    expect(eventSources.at(-1)!.url).toContain('container=debug-a')
+    expect(sockets.at(-1)!.url.search).toContain('container=debug-a')
   })
 
   it('keeps the selected worker stream when an ephemeral join replaces the flat picker options', () => {
@@ -162,19 +151,19 @@ describe('LogViewer', () => {
     expect(select.querySelectorAll('optgroup')).toHaveLength(0)
     fireEvent.change(select, { target: { value: 'worker' } })
     expect(select.value).toBe('worker')
-    const stream = eventSources.at(-1)!
-    const connections = eventSources.length
+    const stream = sockets.at(-1)!
+    const connections = sockets.length
     expect(new URL(stream.url, window.location.origin).searchParams.get('container')).toBe('worker')
     setEphemeral(['debugger'])
     flush()
     expect([...select.querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['App containers', 'Ephemeral containers'])
     expect([...select.querySelectorAll('option')].map((o) => o.value)).toEqual(['__all__', 'app', 'worker', 'debugger'])
     expect(select.value).toBe('worker')
-    expect(eventSources).toHaveLength(connections)
-    expect(eventSources.at(-1)).toBe(stream)
+    expect(sockets).toHaveLength(connections)
+    expect(sockets.at(-1)).toBe(stream)
     fireEvent.change(select, { target: { value: '__all__' } })
-    expect(eventSources).toHaveLength(connections + 1)
-    expect(new URL(eventSources.at(-1)!.url, window.location.origin).searchParams.get('container')).toBe('__all__')
+    expect(sockets).toHaveLength(connections + 1)
+    expect(sockets.at(-1)!.url.searchParams.get('container')).toBe('__all__')
   })
 
   it('shows a picker with an ephemeral optgroup when a debug container joins a one-container pod without reconnecting the app stream', () => {
@@ -189,7 +178,7 @@ describe('LogViewer', () => {
     expect([...select.querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['App containers', 'Ephemeral containers'])
     expect([...select.querySelectorAll('option')].map((o) => o.value)).toEqual(['__all__', 'app', 'debugger'])
     expect(select.value).toBe('app')
-    expect(eventSources).toHaveLength(1)
+    expect(sockets).toHaveLength(1)
   })
 
   it('resets the container choice when the same pod name is selected in another namespace', () => {
@@ -201,24 +190,24 @@ describe('LogViewer', () => {
     fireEvent.change(select(), { target: { value: 'metrics' } })
     setNs('team-a')
     flush()
-    const url = new URL(eventSources.at(-1)!.url, window.location.origin)
+    const url = sockets.at(-1)!.url
     expect(url.pathname).toContain('/namespaces/team-a/')
     expect(url.searchParams.get('container')).toBe('__all__')
     expect(select().value).toBe('__all__')
-    expect(eventSources).toHaveLength(3) // mount, pick, switch: the reset must not reconnect twice
+    expect(sockets).toHaveLength(3) // mount, pick, switch: the reset must not reconnect twice
   })
 
   it('requests timestamps without showing the time column or restarting when toggled', () => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
-    const es = eventSources.at(-1)!
-    expect(new URL(es.url, window.location.origin).searchParams.get('timestamps')).toBe('true')
-    es.emit('open')
+    const es = sockets.at(-1)!
+    expect(es.url.searchParams.get('timestamps')).toBe('true')
+    es.open()
     es.emit('log', { pod: 'web-1', container: 'app', time: '2021-05-21T12:00:00.799799345Z', line: 'hello' })
     expect(container.querySelector('.log-time')).toBeNull()
     ;(container.querySelector('.logs-ts') as HTMLButtonElement).click()
     flush()
     expect(container.querySelector('.log-time')?.getAttribute('title')).toBe('2021-05-21T12:00:00.799799345Z')
-    expect(eventSources).toHaveLength(1)
+    expect(sockets).toHaveLength(1)
     ;(container.querySelector('.logs-ts') as HTMLButtonElement).click()
     flush()
     expect(container.querySelector('.log-time')).toBeNull()
@@ -227,7 +216,7 @@ describe('LogViewer', () => {
 
   it('commits waiting lines together, in order, trimmed to the buffer', () => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
-    const es = eventSources.at(-1)!
+    const es = sockets.at(-1)!
     for (let i = 0; i < LOG_BUFFER_CAPACITY + 2; i++) es.deliver('log', { pod: 'web-1', line: `line ${i}` })
     const shown = () => [...container.querySelectorAll('.log-line')].map((l) => l.textContent)
     expect(shown()).toHaveLength(0)
@@ -237,7 +226,7 @@ describe('LogViewer', () => {
 
   it('shows the waiting lines, not an empty notice, when a previous dump finishes', () => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={1} />)
-    const es = eventSources.at(-1)!
+    const es = sockets.at(-1)!
     es.deliver('log', { pod: 'web-1', line: 'panic: boom' })
     es.deliver('done')
     expect(container.querySelector('.logs-waiting')).toBeNull()
@@ -247,24 +236,12 @@ describe('LogViewer', () => {
   it('drops waiting lines when the resource changes', () => {
     const [name, setName] = createSignal('web-1')
     const { container } = render(() => <LogViewer ctx="test-ctx" namespace="shop" kind="Pod" name={name()} aggregated={false} containers={['app']} restarts={0} />)
-    eventSources.at(-1)!.deliver('log', { pod: 'web-1', line: 'from web-1' })
+    sockets.at(-1)!.deliver('log', { pod: 'web-1', line: 'from web-1' })
     setName('web-2')
     flush()
-    eventSources.at(-1)!.deliver('log', { pod: 'web-2', line: 'from web-2' })
+    sockets.at(-1)!.deliver('log', { pod: 'web-2', line: 'from web-2' })
     commit()
     expect([...container.querySelectorAll('.log-line')].map((l) => l.textContent)).toEqual(['from web-2'])
-  })
-
-  it('does not repeat a line that was waiting when the stream reconnected', () => {
-    const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
-    const es = eventSources.at(-1)!
-    const log = { pod: 'web-1', container: 'app', time: '2021-05-21T12:00:00.799799345Z', line: 'once' }
-    es.deliver('open')
-    es.deliver('log', log)
-    es.deliver('open')
-    es.deliver('log', log)
-    commit()
-    expect(container.querySelectorAll('.log-line')).toHaveLength(1)
   })
 
   it.each([
@@ -275,11 +252,11 @@ describe('LogViewer', () => {
   ])('drops replay and keeps gap lines in $mode', ({ containers, aggregated, previous }) => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={aggregated} containers={containers} restarts={1} status="Running" />)
     if (previous) fireEvent.click(container.querySelector('.logs-prev')!)
-    const es = eventSources.at(-1)!
-    const params = new URL(es.url, window.location.origin).searchParams
+    let es = sockets.at(-1)!
+    const params = es.url.searchParams
     expect(params.get('timestamps')).toBe('true')
     expect(params.get('follow')).toBe(previous ? 'false' : 'true')
-    es.emit('open')
+    es.open()
     const older = '2021-05-21T12:00:00.799799344Z'
     const last = '2021-05-21T12:00:00.799799345Z'
     const newer = '2021-05-21T12:00:00.799799346Z'
@@ -289,10 +266,11 @@ describe('LogViewer', () => {
       { pod: 'web-1', container: 'app', time: last, line: 'burst' },
     ]
     tail.forEach(log => es.emit('log', log))
-    es.onerror?.()
-    flush()
+    es.drop()
     expect(container.querySelector('.logs-error')?.textContent).toBe('stream interrupted')
-    es.emit('open')
+    vi.advanceTimersByTime(4_000)
+    es = sockets.at(-1)!
+    es.open()
     expect(container.querySelector('.logs-error')).toBeNull()
     expect(container.querySelectorAll('.log-line')).toHaveLength(3)
     ;[...tail, tail[2], { ...tail[2], line: 'gap at boundary' }, { ...tail[2], time: newer }].forEach(log => es.emit('log', log))
@@ -303,9 +281,7 @@ describe('LogViewer', () => {
     }))
       .toEqual(['earlier', 'burst', 'burst', 'burst', 'gap at boundary', 'burst'])
     if (containers.length === 1) expect(container.querySelector('.log-time')).toBeNull()
-    es.onerror?.()
-    flush()
-    es.emit('open')
+    es = reconnect(es)
     es.emit('log', { ...tail[2], line: 'gap at boundary' })
     es.emit('log', { ...tail[2], time: newer })
     expect(container.querySelectorAll('.log-line')).toHaveLength(6)
@@ -315,11 +291,11 @@ describe('LogViewer', () => {
   it.each(['ctx', 'namespace', 'kind', 'name', 'container', 'previous'])('starts fresh resume state when %s changes', (field) => {
     const [target, setTarget] = createSignal({ ctx: 'test-ctx', ...base })
     const { container } = render(() => <LogViewer {...target()} aggregated={false} containers={['wait', 'main']} restarts={1} status="Running" />)
-    const es = eventSources.at(-1)!
+    let es = sockets.at(-1)!
     const log = { pod: 'web-1', container: 'main', time: '2021-05-21T12:00:00.799799345Z', line: 'burst' }
-    es.emit('open')
+    es.open()
     es.emit('log', log)
-    es.emit('open')
+    es = reconnect(es)
     es.emit('log', log)
     expect(container.querySelectorAll('.log-line')).toHaveLength(1)
     if (field === 'container') fireEvent.change(container.querySelector('.logs-container')!, { target: { value: 'wait' } })
@@ -328,9 +304,9 @@ describe('LogViewer', () => {
     flush()
     expect(es.closed).toBe(true)
     expect(container.querySelectorAll('.log-line')).toHaveLength(0)
-    const fresh = eventSources.at(-1)!
+    const fresh = sockets.at(-1)!
     expect(fresh).not.toBe(es)
-    fresh.emit('open')
+    fresh.open()
     fresh.emit('log', log)
     expect(container.querySelectorAll('.log-line')).toHaveLength(1)
   })
@@ -375,8 +351,7 @@ describe('LogViewer', () => {
     const { findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Pending" />
     ))
-    eventSources[0].onerror?.()
-    flush()
+    sockets[0].drop()
     await findByText('no logs yet')
   })
 
@@ -385,7 +360,7 @@ describe('LogViewer', () => {
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={3} status="Running" />
     ))
     expect(container.querySelector('.logs-waiting')?.textContent).toBe('waiting for log output…')
-    eventSources[0].emit('done', {})
+    sockets[0].emit('done', {})
     await findByText('no previous logs for this container')
   })
 
@@ -393,8 +368,7 @@ describe('LogViewer', () => {
     const { findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
-    eventSources[0].onerror?.()
-    flush()
+    sockets[0].drop()
     await findByText('stream interrupted')
   })
 
@@ -423,7 +397,7 @@ describe('LogViewer', () => {
     ))
     expect(container.querySelector('.logs-waiting')?.textContent).toBe('waiting for log output…')
     // Both are INFO lines in klog format.
-    const es = eventSources[0]
+    const es = sockets[0]
     es.emit('log', { line: 'I0521 12:00:00.000000 1 main.go:1] starting' })
     es.emit('log', { line: 'I0521 12:00:01.000000 1 main.go:2] ready' })
     await findByText('starting', { exact: false })
@@ -444,7 +418,7 @@ describe('LogViewer', () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app', 'sidecar']} restarts={0} status="Running" />
     ))
-    const es = eventSources[0]
+    const es = sockets[0]
     // Old lines arrive grouped by container, not in order of time.
     es.emit('log', { container: 'sidecar', time: '2021-05-21T12:00:02Z', line: 'proxy up' })
     es.emit('log', { container: 'app', time: '2021-05-21T12:00:01Z', line: 'app boot' })
@@ -470,7 +444,7 @@ describe('LogViewer', () => {
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app', 'worker']}
         initContainers={['init-migrate', 'proxy']} ephemeralContainers={ephemeral()} restarts={0} status="Running" />
     ))
-    const es = eventSources.at(-1)!
+    const es = sockets.at(-1)!
     const history = [
       { container: 'app', time: '2021-05-21T12:00:00.000000002Z', line: 'app boot' },
       { container: 'proxy', time: '2021-05-21T12:00:00.000000004Z', line: 'proxy up' },
@@ -495,10 +469,10 @@ describe('LogViewer', () => {
     es.emit('log', followed)
     assertOrder([init, ...history, followed])
 
-    const streams = eventSources.length
+    const streams = sockets.length
     setEphemeral(['debugger'])
     flush()
-    expect(eventSources).toHaveLength(streams)
+    expect(sockets).toHaveLength(streams)
     expect([...container.querySelectorAll<HTMLOptionElement>('optgroup[label="Ephemeral containers"] option')].map(o => o.value)).toEqual(['debugger'])
     const debug = { container: 'debugger', time: '2021-05-21T12:00:00.000000005Z', line: 'debug inspection' }
     es.emit('log', debug)
@@ -513,7 +487,7 @@ describe('LogViewer', () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" namespace="shop" kind="Deployment" name="web" aggregated={true} containers={['app']} restarts={0} status="Running" />
     ))
-    const es = eventSources[0]
+    const es = sockets[0]
     es.emit('log', { pod: 'pod-b', time: '2021-05-21T12:00:02Z', line: 'pod b ready' })
     es.emit('log', { pod: 'pod-a', time: '2021-05-21T12:00:01Z', line: 'pod a boot' })
     es.emit('log', { pod: 'pod-a', time: '2021-05-21T12:00:03Z', line: 'pod a ready' })
@@ -525,7 +499,7 @@ describe('LogViewer', () => {
       'pod a ready',
     ])
     expect(lines.map((l) => l.querySelector('.log-pod')?.textContent)).toEqual(['pod-a', 'pod-b', 'pod-a'])
-    expect(new URL(es.url, window.location.origin).searchParams.get('timestamps')).toBe('true')
+    expect(es.url.searchParams.get('timestamps')).toBe('true')
     expect(container.querySelector('.logs-ts')?.getAttribute('aria-pressed')).toBe('false')
     expect(container.querySelector('.log-time')).toBeNull()
   })
@@ -534,7 +508,7 @@ describe('LogViewer', () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app', 'sidecar']} restarts={0} status="Running" />
     ))
-    const es = eventSources[0]
+    const es = sockets[0]
     es.emit('log', { container: 'app', time: '2021-05-21T12:00:01Z', line: 'app boot' })
     await findByText('app boot', { exact: false })
     const toggle = container.querySelector('.logs-ts') as HTMLButtonElement
@@ -549,7 +523,7 @@ describe('LogViewer', () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
-    const es = eventSources[0]
+    const es = sockets[0]
     es.emit('log', { line: 'E0521 12:00:00.000000 1 main.go:1] boom' }) // klog error
     es.emit('log', { line: 'I0521 12:00:01.000000 1 main.go:2] ready' }) // klog info
     await findByText('boom', { exact: false })
@@ -564,7 +538,7 @@ describe('LogViewer', () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
-    const es = eventSources[0]
+    const es = sockets[0]
     es.emit('log', { line: '{"@timestamp":"2026-06-05T13:57:56.364Z","log.level":"INFO","message":"node started","node":"es-0"}' })
     es.emit('log', { line: 'plain stdout line, not json' })
     await findByText('node started', { exact: false })
@@ -580,7 +554,7 @@ describe('LogViewer', () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
-    const es = eventSources[0]
+    const es = sockets[0]
     es.emit('log', { line: 'hello' }) // the button appears only when there are lines
     await findByText('hello', { exact: false })
     const caseBtn = container.querySelector('.logs-case') as HTMLButtonElement
@@ -600,7 +574,7 @@ describe('LogViewer', () => {
     Object.defineProperty(pre, 'clientHeight', { value: 200 })
     Object.defineProperty(pre, 'scrollHeight', { get: () => height })
     Object.defineProperty(pre, 'scrollTop', { get: () => top, set: (v: number) => (top = Math.min(v, height - 200)) })
-    const es = eventSources.at(-1)!
+    const es = sockets.at(-1)!
     es.emit('log', { line: 'first' })
     pre.dispatchEvent(new Event('scroll')) // the viewer's own scroll
     expect(top).toBe(800)
@@ -625,7 +599,7 @@ describe('LogViewer', () => {
     const { container } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
-    const es = eventSources[0]
+    const es = sockets[0]
     es.emit('log', { line: 'first' })
     expect(container.querySelector('.logs-jump')).toBeNull()
     // The viewer also assigns scrollTop, so the property must be writable.
@@ -648,7 +622,7 @@ describe('LogViewer', () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" namespace="shop" kind="Deployment" name="web" aggregated={true} containers={['app']} restarts={0} status="Running" />
     ))
-    const es = eventSources[0]
+    const es = sockets[0]
     es.emit('log', { pod: 'web-aaa', line: 'from aaa' })
     es.emit('log', { pod: 'web-bbb', line: 'from bbb' })
     await findByText('from aaa')
@@ -668,7 +642,7 @@ describe('LogViewer', () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
-    eventSources[0].emit('log', { pod: 'web-1', line: 'solo line' })
+    sockets[0].emit('log', { pod: 'web-1', line: 'solo line' })
     await findByText('solo line')
     expect(container.querySelectorAll('.logs-pod-chip').length).toBe(0)
   })
@@ -678,7 +652,7 @@ describe('LogViewer', () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
-    const es = eventSources[0]
+    const es = sockets[0]
     es.emit('log', { line: 'I0521 1 main.go:1] starting up' })
     await findByText(/starting up/)
     expect(container.querySelector('.logs-errjump')).toBeNull()
@@ -703,7 +677,7 @@ describe('LogViewer', () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
-    const es = eventSources[0]
+    const es = sockets[0]
     es.emit('log', { line: 'I0521 1 main.go:1] all good' })
     es.emit('log', { line: 'E0521 1 main.go:2] boom' })
     await findByText(/boom/)
@@ -717,7 +691,7 @@ describe('LogViewer', () => {
     const { container, findByPlaceholderText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
-    eventSources[0].emit('log', { line: 'ERROR connect to db ConneCT again' })
+    sockets[0].emit('log', { line: 'ERROR connect to db ConneCT again' })
     const filter = (await findByPlaceholderText(/filter…/)) as HTMLInputElement
     filter.value = 'connect'
     filter.dispatchEvent(new Event('input', { bubbles: true }))

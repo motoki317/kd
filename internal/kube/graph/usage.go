@@ -22,7 +22,7 @@ type ContainerUsage struct {
 	MemBytes int64  `json:"memBytes,omitempty"`
 }
 
-// Usage is the SSE `usage` payload, keyed by the UID of a Pod or Node.
+// Usage is keyed by the UID of a Pod or Node.
 type Usage struct {
 	Items map[string]ResourceUsage `json:"items"`
 }

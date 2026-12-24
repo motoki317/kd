@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"io"
@@ -13,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"k8s.io/client-go/kubernetes"
 	metricsversioned "k8s.io/metrics/pkg/client/clientset/versioned"
 
@@ -41,6 +42,51 @@ import (
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestStream is a client of one event stream.
+type TestStream struct {
+	t    *testing.T
+	ctx  context.Context
+	conn *websocket.Conn
+}
+
+func DialStream(t *testing.T, srv *httptest.Server, path, user string) *TestStream {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	t.Cleanup(cancel)
+	conn, _, err := websocket.Dial(ctx, srv.URL+path, &websocket.DialOptions{HTTPHeader: http.Header{"X-Forwarded-User": {user}}})
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	conn.SetReadLimit(-1)
+	return &TestStream{t, ctx, conn}
+}
+
+func (s *TestStream) Next() (event string, data json.RawMessage) {
+	s.t.Helper()
+	var msg struct {
+		Event string
+		Data  json.RawMessage
+	}
+	if err := wsjson.Read(s.ctx, s.conn, &msg); err != nil {
+		s.t.Fatalf("read the stream: %v", err)
+	}
+	return msg.Event, msg.Data
+}
+
+// NextEvent skips events with other names.
+func NextEvent[T any](s *TestStream, want string) (out T) {
+	s.t.Helper()
+	event, data := s.Next()
+	for event != want {
+		event, data = s.Next()
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		s.t.Fatalf("decode %s: %v", want, err)
+	}
+	return out
+}
 
 // openGraphStream returns next, which reads the data of the next event with the given name, and pods,
 // which changes the namespace.
@@ -71,32 +117,15 @@ func openGraphStream(t *testing.T, metrics http.HandlerFunc) (next func(event st
 	a := New(FromRegistry(reg), rbac.NewEnforcer(p))
 	a.debounce = 10 * time.Millisecond
 	srv := httptest.NewServer(auth.Config{UserHeader: "X-Forwarded-User"}.Middleware(a.Routes()))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		srv.URL+"/api/v1/contexts/"+registry.InClusterContext+"/namespaces/shop/graph/stream", nil)
-	if err != nil {
-		t.Fatalf("create graph stream request: %v", err)
-	}
-	req.Header.Set("X-Forwarded-User", "alice")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("open graph stream: %v", err)
-	}
 	t.Cleanup(func() {
 		cancel()
-		_ = resp.Body.Close()
 		srv.Close()
 		metricsSrv.Close()
 	})
-	sc := bufio.NewScanner(resp.Body)
+	stream := DialStream(t, srv, "/api/v1/contexts/"+registry.InClusterContext+"/namespaces/shop/graph/stream", "alice")
 	return func(event string) string {
 		t.Helper()
-		for sc.Scan() {
-			if sc.Text() == "event: "+event && sc.Scan() {
-				return strings.TrimPrefix(sc.Text(), "data: ")
-			}
-		}
-		t.Fatalf("stream ended before a %s event: %v", event, sc.Err())
-		return ""
+		return string(NextEvent[json.RawMessage](stream, event))
 	}, pods
 }
 
@@ -174,14 +203,15 @@ func TestGraphStreamPatchesReuseMetricsSample(t *testing.T) {
 // changingStore reports a cache change whose namespace health is the same as before.
 type changingStore struct {
 	Store
-	changes chan struct{}
+	changes     chan struct{}
+	unsubscribe func()
 }
 
 func (s changingStore) ListNamespaces() []string                   { return []string{"shop"} }
 func (s changingStore) WaitForNamespacesSync(context.Context) bool { return true }
 func (s changingStore) WaitSettled(context.Context) bool           { return true }
 func (s changingStore) SnapshotNamespace(string) []runtime.Object  { return nil }
-func (s changingStore) Subscribe() (<-chan struct{}, func())       { return s.changes, func() {} }
+func (s changingStore) Subscribe() (<-chan struct{}, func())       { return s.changes, s.unsubscribe }
 
 type singleContext struct {
 	Contexts
@@ -196,37 +226,34 @@ func TestNamespacesStreamResendsUnchangedListAfterCacheChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse policy: %v", err)
 	}
-	store := changingStore{changes: make(chan struct{}, 1)}
+	store := changingStore{changes: make(chan struct{}, 1), unsubscribe: func() {}}
 	a := New(singleContext{store: store}, rbac.NewEnforcer(p))
 	a.namespacesRefresh = 10 * time.Millisecond
 	srv := httptest.NewServer(auth.Config{UserHeader: "X-Forwarded-User"}.Middleware(a.Routes()))
 	t.Cleanup(srv.Close)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/contexts/test/namespaces/stream", nil)
-	if err != nil {
-		t.Fatalf("create namespaces stream request: %v", err)
-	}
-	req.Header.Set("X-Forwarded-User", "alice")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("open namespaces stream: %v", err)
-	}
-	defer resp.Body.Close()
+	stream := DialStream(t, srv, "/api/v1/contexts/test/namespaces/stream", "alice")
+	NextEvent[any](stream, "namespaces")
+	store.changes <- struct{}{}
+	NextEvent[any](stream, "namespaces")
+}
 
-	lists := 0
-	sc := bufio.NewScanner(resp.Body)
-	for lists < 2 && sc.Scan() {
-		if sc.Text() == "event: namespaces" {
-			lists++
-			if lists == 1 {
-				store.changes <- struct{}{}
-			}
-		}
+func TestStreamEndsWhenTheClientLeaves(t *testing.T) {
+	p, err := rbac.Parse(nil)
+	if err != nil {
+		t.Fatalf("parse policy: %v", err)
 	}
-	if lists != 2 {
-		t.Errorf("namespaces events = %d, want 2: the initial list and one after the cache change", lists)
+	unsubscribed := make(chan struct{})
+	store := changingStore{unsubscribe: func() { close(unsubscribed) }}
+	srv := httptest.NewServer(auth.Config{UserHeader: "X-Forwarded-User"}.Middleware(New(singleContext{store: store}, rbac.NewEnforcer(p)).Routes()))
+	t.Cleanup(srv.Close)
+	stream := DialStream(t, srv, "/api/v1/contexts/test/namespaces/stream", "alice")
+	NextEvent[any](stream, "namespaces")
+	_ = stream.conn.CloseNow()
+	select {
+	case <-unsubscribed:
+	case <-stream.ctx.Done():
+		t.Error("the stream kept its subscription")
 	}
 }
 
@@ -308,61 +335,28 @@ func TestFollowLogStreamPicksUpNewPods(t *testing.T) {
 	srv := httptest.NewServer(auth.Config{UserHeader: "X-Forwarded-User"}.Middleware(New(FromRegistry(reg), rbac.NewEnforcer(p)).Routes()))
 	t.Cleanup(srv.Close)
 
-	reqCtx, reqCancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer reqCancel()
-	req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, srv.URL+"/api/v1/contexts/"+registry.InClusterContext+"/namespaces/shop/resources/Deployment/web/log/stream", nil)
-	req.Header.Set("X-Forwarded-User", "alice")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("log stream request: %v", err)
+	stream := DialStream(t, srv, "/api/v1/contexts/"+registry.InClusterContext+"/namespaces/shop/resources/Deployment/web/log/stream", "alice")
+	if line := NextEvent[logLine](stream, "log"); line.Pod != "web-a" {
+		t.Fatalf("first line is from %s, want web-a", line.Pod)
 	}
-	defer resp.Body.Close()
-
-	createdB := false
-	sawA, sawB := false, false
-	sc := bufio.NewScanner(resp.Body)
-	for sc.Scan() {
-		line := sc.Text()
-		if !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-		var ll struct{ Pod string }
-		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ll) != nil {
-			continue
-		}
-		switch ll.Pod {
-		case "web-a":
-			sawA = true
-			if !createdB {
-				createdB = true
-				// The dynamic fake feeds the informer, and the typed fake serves the logs.
-				webB := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web-b", UID: "pb", OwnerReferences: rsOwner}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
-				if _, err := client.CoreV1().Pods("shop").Create(ctx, webB, metav1.CreateOptions{}); err != nil {
-					t.Fatalf("create web-b (typed): %v", err)
-				}
-				webBU := &unstructured.Unstructured{Object: map[string]any{
-					"apiVersion": "v1", "kind": "Pod",
-					"metadata": map[string]any{
-						"namespace": "shop", "name": "web-b", "uid": "pb",
-						"ownerReferences": []any{map[string]any{"kind": "ReplicaSet", "name": "web-rs", "uid": "rs-uid", "controller": true, "apiVersion": "apps/v1"}},
-					},
-					"status": map[string]any{"phase": "Running"},
-				}}
-				podGVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
-				if _, err := dyn.Resource(podGVR).Namespace("shop").Create(ctx, webBU, metav1.CreateOptions{}); err != nil {
-					t.Fatalf("create web-b (dynamic): %v", err)
-				}
-			}
-		case "web-b":
-			sawB = true
-		}
-		if sawA && sawB {
-			reqCancel()
-			break
-		}
+	// The dynamic fake feeds the informer, and the typed fake serves the logs.
+	webB := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web-b", UID: "pb", OwnerReferences: rsOwner}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	if _, err := client.CoreV1().Pods("shop").Create(ctx, webB, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create web-b (typed): %v", err)
 	}
-	if !sawA || !sawB {
-		t.Errorf("follow stream saw web-a=%v web-b=%v, want both (pod created mid-stream must join)", sawA, sawB)
+	webBU := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{
+			"namespace": "shop", "name": "web-b", "uid": "pb",
+			"ownerReferences": []any{map[string]any{"kind": "ReplicaSet", "name": "web-rs", "uid": "rs-uid", "controller": true, "apiVersion": "apps/v1"}},
+		},
+		"status": map[string]any{"phase": "Running"},
+	}}
+	podGVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
+	if _, err := dyn.Resource(podGVR).Namespace("shop").Create(ctx, webBU, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create web-b (dynamic): %v", err)
+	}
+	for NextEvent[logLine](stream, "log").Pod != "web-b" {
 	}
 }
 
@@ -623,24 +617,6 @@ func TestAuthorizedLogSourcePodsCachesNamespacePermission(t *testing.T) {
 	}
 	if calls["team-a"] != 1 || calls["team-b"] != 1 || len(calls) != 2 {
 		t.Errorf("permission checks = %v, want one per pod namespace", calls)
-	}
-}
-
-// EventSource ignores comments and events without data.
-func TestWriteHeartbeatEmitsDispatchablePing(t *testing.T) {
-	rec := httptest.NewRecorder()
-	if !writeHeartbeat(rec) {
-		t.Fatal("writeHeartbeat reported failure")
-	}
-	got := rec.Body.String()
-	if !strings.Contains(got, "event: ping\n") {
-		t.Errorf("heartbeat missing `event: ping` line: %q", got)
-	}
-	if !strings.Contains(got, "\ndata: {}\n") {
-		t.Errorf("heartbeat lacks a non-empty `data:` line, so EventSource would not dispatch it: %q", got)
-	}
-	if strings.HasPrefix(strings.TrimSpace(got), ":") {
-		t.Errorf("heartbeat is an SSE comment, which EventSource never surfaces to JS: %q", got)
 	}
 }
 

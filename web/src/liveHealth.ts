@@ -14,8 +14,7 @@ export function createLiveHealth(deps: {
   const { ctx, namespaceList, pollGen } = deps
   const [liveByNs, setLiveByNs] = createStore<Record<string, LiveHealth>>({})
 
-  // EventSource.close() does not cancel events that are already queued. A late event from the
-  // previous context must not overwrite a namespace of the same name.
+  // A late event from the previous context must not overwrite a namespace of the same name.
   const recordSummary = (eventCtx: string, ns: string, summary: NamespaceSummary) => {
     if (eventCtx !== ctx()) return
     setLiveByNs((live) => {

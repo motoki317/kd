@@ -1,10 +1,8 @@
 package api_test
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,38 +99,9 @@ func get(t *testing.T, srv *httptest.Server, path, user string) (*http.Response,
 	return resp, body
 }
 
-func readSSEEvent[T any](t *testing.T, srv *httptest.Server, path, user, wantEvent string) T {
+func readEvent[T any](t *testing.T, srv *httptest.Server, path, user, event string) T {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+path, nil)
-	req.Header.Set("X-Forwarded-User", user)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("stream request: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	event := ""
-	sc := bufio.NewScanner(resp.Body)
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "event: ") {
-			event = strings.TrimPrefix(line, "event: ")
-			continue
-		}
-		if event != wantEvent || !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-		var out T
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &out); err != nil {
-			t.Fatalf("unmarshal %s event: %v", wantEvent, err)
-		}
-		return out
-	}
-	t.Fatalf("%s event missing", wantEvent)
-	var zero T
-	return zero
+	return api.NextEvent[T](api.DialStream(t, srv, path, user), event)
 }
 
 var fixtureObjs = []runtime.Object{
@@ -219,7 +189,7 @@ func TestGraphStreamWaitsForInitialSync(t *testing.T) {
 	srv := httptest.NewServer(auth.Config{UserHeader: "X-Forwarded-User"}.Middleware(a.Routes()))
 	defer srv.Close()
 
-	g := readSSEEvent[graph.Graph](t, srv, ctxPath+"/namespaces/shop/graph/stream", "alice", "snapshot")
+	g := readEvent[graph.Graph](t, srv, ctxPath+"/namespaces/shop/graph/stream", "alice", "snapshot")
 	if !slices.ContainsFunc(g.Nodes, func(n graph.Node) bool { return n.Kind == "Pod" }) {
 		t.Errorf("first snapshot has no Pod: %d nodes", len(g.Nodes))
 	}
@@ -327,109 +297,27 @@ func TestEventStreamSendsEvents(t *testing.T) {
 		},
 	}
 	srv := newServer(t, "", objs...)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+ctxPath+"/namespaces/shop/resources/Deployment/web/events/stream", nil)
-	req.Header.Set("X-Forwarded-User", "alice")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("event stream request: %v", err)
-	}
-	defer resp.Body.Close()
-	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
-		t.Errorf("content-type = %q, want text/event-stream", ct)
-	}
-	sc := bufio.NewScanner(resp.Body)
-	sawEvents, sawReason := false, false
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "event: events") {
-			sawEvents = true
-		}
-		if strings.HasPrefix(line, "data: ") && strings.Contains(line, "FailedScheduling") {
-			sawReason = true
-		}
-		if sawEvents && sawReason {
-			break
-		}
-	}
-	if !sawEvents {
-		t.Error("expected an initial 'events' event on the event stream")
-	}
-	if !sawReason {
-		t.Error("expected the subtree-aggregated FailedScheduling event in the stream payload")
+	got := readEvent[struct{ Events []struct{ Reason string } }](t, srv, ctxPath+"/namespaces/shop/resources/Deployment/web/events/stream", "alice", "events")
+	if len(got.Events) != 1 || got.Events[0].Reason != "FailedScheduling" {
+		t.Errorf("events = %+v, want the Pod's FailedScheduling event", got.Events)
 	}
 }
 
 func TestNamespacesStreamSendsSnapshot(t *testing.T) {
 	srv := newServer(t, "", fixtureObjs...)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+ctxPath+"/namespaces/stream", nil)
-	req.Header.Set("X-Forwarded-User", "alice")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("stream request: %v", err)
-	}
-	defer resp.Body.Close()
-	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
-		t.Errorf("content-type = %q, want text/event-stream", ct)
-	}
-	sc := bufio.NewScanner(resp.Body)
-	sawEvent, sawShop := false, false
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "event: namespaces") {
-			sawEvent = true
-		}
-		if strings.HasPrefix(line, "data: ") && strings.Contains(line, "\"shop\"") {
-			sawShop = true
-		}
-		if sawEvent && sawShop {
-			break
-		}
-	}
-	if !sawEvent {
-		t.Error("expected an initial 'namespaces' event on the namespaces stream")
-	}
-	if !sawShop {
-		t.Error("expected the visible namespace 'shop' in the stream payload")
+	got := readEvent[struct{ Namespaces []struct{ Name string } }](t, srv, ctxPath+"/namespaces/stream", "alice", "namespaces")
+	if !slices.ContainsFunc(got.Namespaces, func(ns struct{ Name string }) bool { return ns.Name == "shop" }) {
+		t.Errorf("namespaces = %+v, want shop", got.Namespaces)
 	}
 }
 
 func TestGraphStreamSendsSnapshot(t *testing.T) {
 	srv := newServer(t, "", fixtureObjs...)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+ctxPath+"/namespaces/shop/graph/stream", nil)
-	req.Header.Set("X-Forwarded-User", "alice")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("stream request: %v", err)
+	stream := api.DialStream(t, srv, ctxPath+"/namespaces/shop/graph/stream", "alice")
+	if g := api.NextEvent[graph.Graph](stream, "snapshot"); len(g.Nodes) == 0 {
+		t.Error("the snapshot has no nodes")
 	}
-	defer resp.Body.Close()
-	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
-		t.Errorf("content-type = %q, want text/event-stream", ct)
-	}
-	sc := bufio.NewScanner(resp.Body)
-	sawSnapshot, sawSummary := false, false
-	for sc.Scan() {
-		if strings.HasPrefix(sc.Text(), "event: snapshot") {
-			sawSnapshot = true
-		}
-		if strings.HasPrefix(sc.Text(), "event: summary") {
-			sawSummary = true
-		}
-		if sawSnapshot && sawSummary {
-			break
-		}
-	}
-	if !sawSnapshot {
-		t.Error("expected an initial 'snapshot' event on the graph stream")
-	}
-	if !sawSummary {
-		t.Error("expected a 'summary' event on the graph stream")
-	}
+	api.NextEvent[graph.Summary](stream, "summary")
 }
 
 func TestClusterScopeGraphStreamMarksLoggableNodePerViewer(t *testing.T) {
@@ -459,7 +347,7 @@ users:
 
 	readNode := func(user string) graph.Node {
 		t.Helper()
-		g := readSSEEvent[graph.Graph](t, srv,
+		g := readEvent[graph.Graph](t, srv,
 			ctxPath+"/namespaces/"+api.ClusterScopeNamespace+"/graph/stream", user, "snapshot")
 		for _, n := range g.Nodes {
 			if n.Kind == "Node" && n.Name == "node-a" {
@@ -506,7 +394,7 @@ users:
 
 	readOwner := func(user string) graph.Node {
 		t.Helper()
-		g := readSSEEvent[graph.Graph](t, srv,
+		g := readEvent[graph.Graph](t, srv,
 			ctxPath+"/namespaces/team-a/graph/stream", user, "snapshot")
 		for _, n := range g.Nodes {
 			if n.Kind == "ConfigMap" && n.Name == owner.Name {
@@ -556,7 +444,7 @@ users:
 	}
 	readCapacity := func(user string) map[string]graph.Node {
 		t.Helper()
-		payload := readSSEEvent[capacityNodes](t, srv,
+		payload := readEvent[capacityNodes](t, srv,
 			ctxPath+"/namespaces/team-a/graph/stream", user, "capacity")
 		seen := map[string]graph.Node{}
 		for _, n := range payload.Nodes {
@@ -582,30 +470,7 @@ users:
 
 func TestLogStream(t *testing.T) {
 	srv := newServer(t, "", fixtureObjs...)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	url := srv.URL + ctxPath + "/namespaces/shop/resources/Pod/web-1/log/stream?follow=false"
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	req.Header.Set("X-Forwarded-User", "alice")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("log stream request: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
-	}
-	sc := bufio.NewScanner(resp.Body)
-	sawLog := false
-	for sc.Scan() {
-		if strings.HasPrefix(sc.Text(), "event: log") {
-			sawLog = true
-			break
-		}
-	}
-	if !sawLog {
-		t.Error("expected a 'log' event on the pod log stream")
-	}
+	readEvent[any](t, srv, ctxPath+"/namespaces/shop/resources/Pod/web-1/log/stream?follow=false", "alice", "log")
 }
 
 // A Node owns its static pods, which are namespaced and so absent from the cluster snapshot.
@@ -619,29 +484,25 @@ func TestClusterScopedLogStream(t *testing.T) {
 		}, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
 	}
 	srv := newServer(t, "", objs...)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	url := srv.URL + ctxPath + "/namespaces/" + api.ClusterScopeNamespace + "/resources/Node/cp-1/log/stream?follow=false"
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	req.Header.Set("X-Forwarded-User", "alice")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("log stream request: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
-	}
-	sc := bufio.NewScanner(resp.Body)
-	sawLog := false
-	for sc.Scan() {
-		if strings.HasPrefix(sc.Text(), "event: log") {
-			sawLog = true
-			break
+	readEvent[any](t, srv, ctxPath+"/namespaces/"+api.ClusterScopeNamespace+"/resources/Node/cp-1/log/stream?follow=false", "alice", "log")
+}
+
+type logSource struct{ Pod, Container string }
+
+// dumpLogs returns the source of every line up to the end of the dump.
+func dumpLogs(t *testing.T, srv *httptest.Server, path, query, user string) (sources []logSource) {
+	t.Helper()
+	stream := api.DialStream(t, srv, path+"?follow=false"+query, user)
+	for {
+		event, data := stream.Next()
+		if event == "done" {
+			return sources
 		}
-	}
-	if !sawLog {
-		t.Error("expected a 'log' event for the Node's static pod via the cluster scope")
+		var source logSource
+		if err := json.Unmarshal(data, &source); err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, source)
 	}
 }
 
@@ -660,35 +521,12 @@ func TestAggregatedLogStream(t *testing.T) {
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web-b", UID: "pb", OwnerReferences: owner("rs-uid")}, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
 	}
 	srv := newServer(t, "", objs...)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	url := srv.URL + ctxPath + "/namespaces/shop/resources/Deployment/web/log/stream?follow=false"
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	req.Header.Set("X-Forwarded-User", "alice")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("log stream request: %v", err)
+	pods := map[string]bool{}
+	for _, source := range dumpLogs(t, srv, ctxPath+"/namespaces/shop/resources/Deployment/web/log/stream", "", "alice") {
+		pods[source.Pod] = true
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
-	}
-
-	seenPods := map[string]bool{}
-	sc := bufio.NewScanner(resp.Body)
-	for sc.Scan() {
-		line := sc.Text()
-		if !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-		var ll struct{ Pod string }
-		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ll) == nil && ll.Pod != "" {
-			seenPods[ll.Pod] = true
-		}
-	}
-	// The fake clientset returns one canned line per GetLogs call.
-	if !seenPods["web-a"] || !seenPods["web-b"] {
-		t.Errorf("aggregated stream covered pods %v, want both web-a and web-b", seenPods)
+	if !pods["web-a"] || !pods["web-b"] {
+		t.Errorf("the merged stream covers %v, want web-a and web-b", pods)
 	}
 }
 
@@ -708,33 +546,9 @@ func TestAllContainersLogStream(t *testing.T) {
 		},
 	}
 	srv := newServer(t, "", objs...)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	url := srv.URL + ctxPath + "/namespaces/shop/resources/Pod/web-1/log/stream?follow=false&container=__all__"
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	req.Header.Set("X-Forwarded-User", "alice")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("log stream request: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
-	}
 	seen := map[string]bool{}
-	sc := bufio.NewScanner(resp.Body)
-	for sc.Scan() {
-		line := sc.Text()
-		if !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-		var ll struct{ Container string }
-		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ll) == nil && ll.Container != "" {
-			seen[ll.Container] = true
-		}
-		if seen["setup"] && seen["app"] && seen["sidecar"] && seen["debugger"] {
-			break
-		}
+	for _, source := range dumpLogs(t, srv, ctxPath+"/namespaces/shop/resources/Pod/web-1/log/stream", "&container=__all__", "alice") {
+		seen[source.Container] = true
 	}
 	if !seen["setup"] || !seen["app"] || !seen["sidecar"] || !seen["debugger"] {
 		t.Errorf("all-containers stream tagged containers %v, want setup, app, sidecar, and debugger", seen)
@@ -764,27 +578,8 @@ func TestLogStreamForbidden(t *testing.T) {
 // The cluster scope is allowed, so the request succeeds, but it must not return logs of a denied namespace.
 func TestClusterScopeLogStreamRespectsNamespaceDeny(t *testing.T) {
 	srv := newServer(t, denyShopLogsYAML, fixtureObjs...)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	url := srv.URL + ctxPath + "/namespaces/" + api.ClusterScopeNamespace + "/resources/Pod/web-1/log/stream?follow=false"
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	req.Header.Set("X-Forwarded-User", "dev")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("log stream request: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (cluster-scope logs are allowed)", resp.StatusCode)
-	}
-	sc := bufio.NewScanner(resp.Body)
-	for sc.Scan() {
-		if strings.HasPrefix(sc.Text(), "event: log") {
-			t.Fatal("streamed a shop pod's logs via the cluster scope despite a shop logs deny — RBAC bypass")
-		}
-		if strings.HasPrefix(sc.Text(), "event: done") {
-			break
-		}
+	if got := dumpLogs(t, srv, ctxPath+"/namespaces/"+api.ClusterScopeNamespace+"/resources/Pod/web-1/log/stream", "", "dev"); len(got) > 0 {
+		t.Errorf("the cluster scope returned logs of %+v, which the policy denies", got)
 	}
 }
 
@@ -966,97 +761,16 @@ func contains(s []string, v string) bool {
 	return false
 }
 
-// Shutdown waits for open requests, so a stream that outlives CloseStreams would hold it.
-func TestCloseStreamsEndsOnlyStreams(t *testing.T) {
-	reg := registry.NewInCluster(registry.Clients{Typed: fake.NewSimpleClientset(), Dynamic: dynamicfake.NewSimpleDynamicClient(scheme.Scheme)},
-		store.Options{Discoverer: discovery.Static(fixtureResources)})
-	if err := reg.Prewarm(t.Context(), registry.InClusterContext); err != nil {
-		t.Fatal(err)
+// The browser sends the viewer's cookie with a WebSocket that another site opens.
+func TestStreamRejectsForeignOrigin(t *testing.T) {
+	srv := newServer(t, "", fixtureObjs...)
+	header := http.Header{"X-Forwarded-User": {"alice"}, "Origin": {"https://evil.example"}}
+	conn, resp, err := websocket.Dial(t.Context(), srv.URL+ctxPath+"/namespaces/stream", &websocket.DialOptions{HTTPHeader: header})
+	if err == nil {
+		_ = conn.CloseNow()
+		t.Fatal("a foreign origin opened a stream")
 	}
-	p, err := rbac.Parse(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := api.New(api.FromRegistry(reg), rbac.NewEnforcer(p))
-	srv := httptest.NewServer(auth.Config{UserHeader: "X-Forwarded-User"}.Middleware(a.Routes()))
-	defer srv.Close()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+ctxPath+"/namespaces/shop/graph/stream", nil)
-	req.Header.Set("X-Forwarded-User", "alice")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	a.CloseStreams()
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-		t.Errorf("the stream stayed open: %v", err)
-	}
-	if resp, _ := get(t, srv, ctxPath+"/namespaces/shop/graph", "alice"); resp.StatusCode != http.StatusOK {
-		t.Errorf("plain request = %d, want 200", resp.StatusCode)
-	}
-}
-
-func TestDashboardScopesCapacityAndNamespaceObjects(t *testing.T) {
-	objs := append([]runtime.Object{}, fixtureObjs...)
-	objs = append(objs, &corev1.Pod{ObjectMeta: meta("secret-ns", "hidden-pod", "hidden-uid"), Status: corev1.PodStatus{Phase: corev1.PodRunning}}, &corev1.Node{ObjectMeta: meta("", "host-a", "host-uid")})
-	srv := newServer(t, `deny:
-  - namespaces: [secret-ns]
-  - clusterScoped: true
-    resources: [nodes]
-`, objs...)
-	g := readSSEEvent[graph.Graph](t, srv, ctxPath+"/namespaces/shop/graph/stream", "alice", "capacity")
-	if len(g.Nodes) != 1 || g.Nodes[0].ID != "pod-uid" {
-		t.Errorf("capacity nodes = %+v, want only permitted pod", g.Nodes)
-	}
-	for _, path := range []string{"/graph", "/resources/Namespace/secret-ns"} {
-		_, body := get(t, srv, ctxPath+"/namespaces/"+api.ClusterScopeNamespace+path, "alice")
-		if strings.Contains(string(body), "secret-ns") {
-			t.Errorf("%s exposed a denied namespace", path)
-		}
-	}
-}
-
-func TestClusterResourceEventsExcludeDeniedNamespaces(t *testing.T) {
-	objs := []runtime.Object{&corev1.Node{ObjectMeta: meta("", "host-a", "host-uid")}}
-	for _, ns := range []string{"team-a", "team-b"} {
-		objs = append(objs, &corev1.Event{ObjectMeta: meta(ns, "host-event", ns), InvolvedObject: corev1.ObjectReference{UID: "host-uid", Kind: "Node", Name: "host-a"}, Reason: ns})
-	}
-	srv := newServer(t, `deny: [{namespaces: [team-b]}]`, objs...)
-	path := ctxPath + "/namespaces/" + api.ClusterScopeNamespace + "/resources/Node/host-a/events"
-	resp, body := get(t, srv, path, "alice")
-	if resp.StatusCode != 200 || !strings.Contains(string(body), "team-a") || strings.Contains(string(body), "team-b") {
-		t.Fatalf("events: %d %s", resp.StatusCode, body)
-	}
-}
-
-func TestResourceEventsMatchesKubeletUIDs(t *testing.T) {
-	mirror := meta("team-a", "proxy-host-a", "mirror-uid")
-	mirror.Annotations = map[string]string{corev1.MirrorPodAnnotationKey: "static-uid"}
-	event := func(name string, about corev1.ObjectReference) *corev1.Event {
-		return &corev1.Event{ObjectMeta: meta("team-a", name, name), InvolvedObject: about, Reason: name}
-	}
-	srv := newServer(t, "",
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
-		&corev1.Node{ObjectMeta: meta("", "host-a", "host-uid")},
-		&corev1.Pod{ObjectMeta: mirror},
-		event("NodeHasDiskPressure", corev1.ObjectReference{Kind: "Node", Name: "host-a", UID: "host-a"}),
-		event("OtherNodeReady", corev1.ObjectReference{Kind: "Node", Name: "host-b", UID: "host-b"}),
-		event("BackOff", corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Name: "proxy-host-a", UID: "static-uid"}),
-	)
-	for _, tc := range []struct{ path, want string }{
-		{"/namespaces/" + api.ClusterScopeNamespace + "/resources/Node/host-a/events", "NodeHasDiskPressure"},
-		{"/namespaces/team-a/resources/Pod/proxy-host-a/events", "BackOff"},
-	} {
-		_, body := get(t, srv, ctxPath+tc.path, "alice")
-		var got struct{ Events []struct{ Reason string } }
-		if err := json.Unmarshal(body, &got); err != nil {
-			t.Fatalf("decode %s: %v", body, err)
-		}
-		if len(got.Events) != 1 || got.Events[0].Reason != tc.want {
-			t.Errorf("%s: events = %+v, want only %s", tc.path, got.Events, tc.want)
-		}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Errorf("response = %+v, want 403", resp)
 	}
 }

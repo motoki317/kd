@@ -3,6 +3,7 @@ module github.com/motoki317/kd
 go 1.27.0
 
 require (
+	github.com/coder/websocket v1.8.17
 	golang.org/x/term v0.49.0
 	k8s.io/api v0.38.0
 	k8s.io/apimachinery v0.38.0

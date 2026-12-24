@@ -1,8 +1,11 @@
 ---
 date: "2026-05-27"
 author: "@motoki317"
-status: "accepted"
+status: "superseded"
 ---
+
+> Superseded by [Event streams over WebSocket](./20261224-event-streams-over-websocket.md): SSE
+> connections used up the six connections that a browser allows per host.
 
 # Context
 

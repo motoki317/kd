@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/coder/websocket"
 )
 
 func readBody(t *testing.T, resp *http.Response) string {
@@ -43,7 +45,6 @@ func TestGzipMiddleware(t *testing.T) {
 		{"font passes through", "gzip", "font/woff2", 200, jsonBody, ""},
 		{"svg is compressible", "gzip", "image/svg+xml", 200, jsonBody, "gzip"},
 		{"non-200 stays raw", "gzip", "application/json", 206, jsonBody, ""},
-		{"event-stream is compressible", "gzip", "text/event-stream", 200, jsonBody, "gzip"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,51 +80,16 @@ func TestGzipMiddleware(t *testing.T) {
 	}
 }
 
-func TestGzipFlusher(t *testing.T) {
-	h := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		f, ok := w.(http.Flusher)
-		if !ok {
-			t.Errorf("wrapped writer is not an http.Flusher")
-			return
+func TestGzipAllowsWebSocket(t *testing.T) {
+	srv := httptest.NewServer(gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if conn, err := websocket.Accept(w, r, nil); err == nil {
+			_ = conn.CloseNow()
 		}
-		_, _ = io.WriteString(w, "event: a\ndata: 1\n\n")
-		f.Flush()
-		_, _ = io.WriteString(w, "event: b\ndata: 2\n\n")
-		f.Flush()
-	}))
-	req := httptest.NewRequest("GET", "/stream", nil)
-	req.Header.Set("Accept-Encoding", "gzip")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	resp := rec.Result()
-	if resp.Header.Get("Content-Encoding") != "gzip" {
-		t.Fatalf("stream was not gzipped")
+	})))
+	defer srv.Close()
+	conn, _, err := websocket.Dial(t.Context(), srv.URL, &websocket.DialOptions{HTTPHeader: http.Header{"Accept-Encoding": {"gzip"}}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	body := readBody(t, resp)
-	if !strings.Contains(body, "event: a") || !strings.Contains(body, "event: b") {
-		t.Errorf("decoded stream missing events: %q", body)
-	}
-}
-
-// The log handler flushes before its first line.
-func TestGzipFlushBeforeWrite(t *testing.T) {
-	h := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		f := w.(http.Flusher)
-		f.Flush()
-		_, _ = io.WriteString(w, "event: log\ndata: hello\n\n")
-		f.Flush()
-	}))
-	req := httptest.NewRequest("GET", "/stream", nil)
-	req.Header.Set("Accept-Encoding", "gzip")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	resp := rec.Result()
-	if resp.Header.Get("Content-Encoding") != "gzip" {
-		t.Fatalf("flush-before-write did not negotiate gzip: Content-Encoding=%q", resp.Header.Get("Content-Encoding"))
-	}
-	if body := readBody(t, resp); !strings.Contains(body, "event: log") {
-		t.Errorf("decoded stream missing event (header/body encoding mismatch?): %q", body)
-	}
+	_ = conn.CloseNow()
 }

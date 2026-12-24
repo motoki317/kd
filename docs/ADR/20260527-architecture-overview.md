@@ -22,7 +22,7 @@ A **server/client split**, shipped as a **single Go binary** that embeds the bui
 - **Server: Go.** It connects to the Kubernetes API with `client-go`, runs **informers**
   per watched resource type to maintain an **in-memory cache** of cluster state, computes
   the **relationship graph** (see resource-relationship-graph ADR), and exposes an HTTP
-  API (REST + SSE) plus pod log streaming. It owns authentication (proxy-header trust) and
+  API (REST + event streams) plus pod log streaming. It owns authentication (proxy-header trust) and
   authorization (declarative policy.csv).
 - **Client: Solid.js + Vite + TypeScript.** It renders the 2D topology, detail panels, and
   log viewer. Built assets are embedded into the Go binary via `go:embed` so deployment is
@@ -40,7 +40,7 @@ internal/
   auth/              # proxy-header identity extraction
   rbac/              # policy.csv loading + enforcement (Casbin)
   kube/              # client-go informers, store, graph builder
-  api/               # HTTP handlers (REST, SSE, logs)
+  api/               # HTTP handlers (REST, event streams, logs)
   server/            # router, middleware, embedded asset serving
 web/                 # Solid.js + Vite client
 docs/{ADR,plans}/

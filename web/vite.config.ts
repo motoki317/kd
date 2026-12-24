@@ -14,10 +14,8 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: 'http://localhost:9123',
-        changeOrigin: true,
-        configure: (proxy) => {
-          proxy.on('proxyReq', (proxyReq) => proxyReq.setHeader('X-Forwarded-User', 'dev'))
-        },
+        ws: true,
+        headers: { 'X-Forwarded-User': 'dev' },
       },
     },
   },
