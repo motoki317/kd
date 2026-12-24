@@ -270,6 +270,44 @@ describe('layoutGraph', () => {
     expect(expanded.nodes.filter((n) => n.collapse)).toHaveLength(1) // still just one toggle
   })
 
+  it('keeps a resource that a visible card still uses when its other users fold', () => {
+    const sts: KNode = { id: 'sts', kind: 'StatefulSet', name: 'web', health: 'Healthy' }
+    const cm: KNode = { id: 'cm', kind: 'ConfigMap', name: 'web-config', health: 'Healthy' }
+    const pods: KNode[] = Array.from({ length: 6 }, (_, i) => ({ id: `p${i}`, kind: 'Pod', name: `web-${i}`, health: 'Healthy' }))
+    const claims: KNode[] = pods.map((_, i) => ({ id: `pvc${i}`, kind: 'PersistentVolumeClaim', name: `data-web-${i}`, health: 'Healthy' }))
+    const e: KEdge[] = pods.flatMap((p, i) => [
+      { from: 'sts', to: p.id, type: 'ownerReference' as const },
+      { from: p.id, to: 'cm', type: 'mounts' as const },
+      { from: p.id, to: `pvc${i}`, type: 'mounts' as const },
+    ])
+    const l = layoutGraphWithOrphans([sts, cm, ...pods, ...claims], [], e)
+    const pill = l.nodes.find((n) => n.collapse)!.collapse!
+    const visiblePods = l.nodes.filter((n) => n.kind === 'Pod').map((n) => n.id)
+    expect(visiblePods).toHaveLength(COLLAPSE_VISIBLE)
+    expect(l.edges.filter((x) => x.to === 'cm').map((x) => x.from).sort()).toEqual(visiblePods.sort())
+    // Only what the hidden pods alone use folds with them, so the kind counts stay honest.
+    expect(pill.hiddenDescendants!.map((n) => n.id).sort()).toEqual(['pvc1', 'pvc2', 'pvc3'])
+  })
+
+  // The server does not order edges by depth, so a child's own fold can be met before its parent's.
+  it.each(['parent-first', 'child-first'])('draws no pill for a fold inside a hidden sibling (%s edges)', (order) => {
+    const owner: KNode = { id: 'owner', kind: 'Application', name: 'shop', health: 'Healthy' }
+    const deps: KNode[] = Array.from({ length: 6 }, (_, i) => ({ id: `d${i}`, kind: 'Deployment', name: `web-${i}`, health: 'Healthy' }))
+    const rss: KNode[] = deps.flatMap((d) =>
+      Array.from({ length: 6 }, (_, i) => ({ id: `${d.id}-rs${i}`, kind: 'ReplicaSet', name: `${d.name}-${i}`, health: 'Healthy' as const })),
+    )
+    const pods: KNode[] = deps.map((d) => ({ id: `${d.id}-pod`, kind: 'Pod', name: `${d.name}-0-x`, health: 'Healthy' }))
+    const e: KEdge[] = [
+      ...deps.map((d) => ({ from: 'owner', to: d.id, type: 'ownerReference' as const })),
+      ...rss.map((r) => ({ from: r.id.split('-')[0], to: r.id, type: 'ownerReference' as const })),
+      ...deps.map((d) => ({ from: `${d.id}-rs0`, to: `${d.id}-pod`, type: 'ownerReference' as const })),
+    ]
+    const l = layoutGraphWithOrphans([owner, ...deps, ...rss, ...pods], [], order === 'parent-first' ? e : e.toReversed())
+    const pills = l.nodes.filter((n) => n.collapse)
+    expect(pills).toHaveLength(1 + COLLAPSE_VISIBLE) // the Deployments', and one per visible Deployment
+    for (const p of pills) expect(l.edges.some((x) => x.to === p.id)).toBe(true)
+  })
+
   it('does NOT fold a fan-IN hub: its many parents stay aligned in the leftmost depth column', () => {
     // The Volumes "weird grouping" fix: a shared target (one Secret mounted by 12 Pods) must not fold
     // its degree-1 PARENTS behind a pill. Folding a subset of the Pod kind — while other Pods in the
