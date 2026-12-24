@@ -78,13 +78,10 @@ func (a registryAdapter) Get(ctx context.Context, name string) (Store, error) {
 func (a *API) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/contexts", a.handleContexts)
-	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces", a.handleNamespaces)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/stream", a.handleNamespacesStream)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/kinds", a.handleKinds)
-	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/graph", a.handleGraph)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/graph/stream", a.handleGraphStream)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}", a.handleResource)
-	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}/events", a.handleResourceEvents)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}/events/stream", a.handleResourceEventStream)
 	mux.HandleFunc("GET /api/v1/contexts/{ctx}/namespaces/{ns}/resources/{kind}/{name}/log/stream", a.handleResourceLogStream)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -190,16 +187,6 @@ type namespaceEntry struct {
 	NonReady int `json:"nonReady,omitempty"`
 }
 
-func (a *API) handleNamespaces(w http.ResponseWriter, r *http.Request) {
-	store, ok := a.resolveStore(w, r, "list")
-	if !ok {
-		return
-	}
-	waitForNamespaceSync(r.Context(), store)
-	waitForSettledCache(r.Context(), store)
-	writeJSON(w, namespacesResponse{Namespaces: a.namespaceEntries(store)})
-}
-
 func waitForNamespaceSync(ctx context.Context, store Store) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -218,7 +205,7 @@ func (a *API) namespaceEntries(store *viewerStore) []namespaceEntry {
 	id := store.id
 	visible := a.enforcer.VisibleNamespaces(id.User, id.Groups, store.ListNamespaces())
 	out := make([]namespaceEntry, 0, len(visible)+1)
-	// This must be the check of handleGraph, so that the entry appears only if opening it succeeds.
+	// This must be the check of handleGraphStream, so that the entry appears only if opening it succeeds.
 	if a.enforcer.Enforce(id.User, id.Groups, kube.ClusterScope, "pods", "list") {
 		cs := graph.SummarizeCluster(store.SnapshotNamespace(ClusterScopeNamespace))
 		out = append(out, namespaceEntry{Name: ClusterScopeNamespace, Health: string(cs.Health), NonReady: cs.NonReady})
@@ -241,20 +228,6 @@ func (a *API) handleKinds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, kindsResponse{ShortNames: store.KindShortNames()})
-}
-
-func (a *API) handleGraph(w http.ResponseWriter, r *http.Request) {
-	ns := r.PathValue("ns")
-	if _, ok := a.authorize(w, r, ns, "pods", "list"); !ok {
-		return
-	}
-	store, ok := a.resolveStore(w, r, "list")
-	if !ok {
-		return
-	}
-	// The client filters and groups the full graph itself.
-	g := graph.Build(store.SnapshotNamespace(ns))
-	writeJSON(w, g)
 }
 
 func (a *API) handleResource(w http.ResponseWriter, r *http.Request) {

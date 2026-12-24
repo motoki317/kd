@@ -17,8 +17,8 @@ func TestLoadDefaults(t *testing.T) {
 	if c.Addr != "" || c.UserHeader != DefaultUserHeader || c.PolicyPath != "" {
 		t.Errorf("defaults = addr %q, user-header %q, policy %q", c.Addr, c.UserHeader, c.PolicyPath)
 	}
-	if c.PolicyReloadInterval != 10*time.Second || c.Resync != 10*time.Minute {
-		t.Errorf("default durations = reload %v, resync %v", c.PolicyReloadInterval, c.Resync)
+	if c.PolicyReloadInterval != 10*time.Second {
+		t.Errorf("default reload interval = %v, want 10s", c.PolicyReloadInterval)
 	}
 }
 
@@ -127,44 +127,20 @@ func TestEnvOr(t *testing.T) {
 	}
 }
 
-func TestLoadDurationOverridesAreIndependent(t *testing.T) {
-	t.Setenv("KD_POLICY_RELOAD_INTERVAL", "bad")
-	t.Setenv("KD_RESYNC", "bad")
-	for _, tc := range []struct {
-		args []string
-		key  string
-	}{{nil, "KD_POLICY_RELOAD_INTERVAL"}, {[]string{"-policy-reload-interval=5s"}, "KD_RESYNC"}} {
-		if _, err := Load(tc.args); err == nil || !strings.Contains(err.Error(), tc.key) {
-			t.Errorf("Load(%v): want error for %s, got %v", tc.args, tc.key, err)
-		}
+func TestLoadPolicyReloadIntervalEnv(t *testing.T) {
+	const key = "KD_POLICY_RELOAD_INTERVAL"
+	t.Setenv(key, "90s")
+	if c, err := Load(nil); err != nil || c.PolicyReloadInterval != 90*time.Second {
+		t.Errorf("valid env: interval=%v err=%v", c.PolicyReloadInterval, err)
 	}
-}
-
-func TestLoadDurationEnv(t *testing.T) {
-	for _, tc := range []struct {
-		key, flag string
-		value     func(Config) time.Duration
-	}{
-		{"KD_RESYNC", "-resync", func(c Config) time.Duration { return c.Resync }},
-		{"KD_POLICY_RELOAD_INTERVAL", "-policy-reload-interval", func(c Config) time.Duration { return c.PolicyReloadInterval }},
-	} {
-		t.Run(tc.key, func(t *testing.T) {
-			t.Setenv(tc.key, "90s")
-			c, err := Load(nil)
-			if err != nil || tc.value(c) != 90*time.Second {
-				t.Fatalf("valid env: duration=%v err=%v", tc.value(c), err)
-			}
-			for _, bad := range []string{"10", ""} {
-				t.Setenv(tc.key, bad)
-				if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), tc.key) {
-					t.Errorf("%s=%q: want error naming the variable, got %v", tc.key, bad, err)
-				}
-			}
-			c, err = Load([]string{tc.flag, "2s"})
-			if err != nil || tc.value(c) != 2*time.Second {
-				t.Errorf("flag override: duration=%v err=%v", tc.value(c), err)
-			}
-		})
+	for _, bad := range []string{"10", ""} {
+		t.Setenv(key, bad)
+		if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("%s=%q: want error naming the variable, got %v", key, bad, err)
+		}
+		if c, err := Load([]string{"-policy-reload-interval", "2s"}); err != nil || c.PolicyReloadInterval != 2*time.Second {
+			t.Errorf("flag override: interval=%v err=%v", c.PolicyReloadInterval, err)
+		}
 	}
 }
 
@@ -243,9 +219,9 @@ func TestLoadPolicyReloadInterval(t *testing.T) {
 			t.Errorf("Load(%v) rejected an unused policy reload interval: %v", args, err)
 		}
 	}
-	c, err := Load([]string{"-policy-reload-interval", "1ns", "-resync", "0"})
-	if err != nil || c.PolicyReloadInterval != time.Nanosecond || c.Resync != 0 {
-		t.Errorf("positive reload interval with zero resync: reload=%v resync=%v err=%v", c.PolicyReloadInterval, c.Resync, err)
+	c, err := Load([]string{"-policy-reload-interval", "1ns"})
+	if err != nil || c.PolicyReloadInterval != time.Nanosecond {
+		t.Errorf("positive reload interval: reload=%v err=%v", c.PolicyReloadInterval, err)
 	}
 }
 

@@ -34,7 +34,6 @@ type Config struct {
 	PolicyReloadInterval time.Duration
 
 	Kubeconfig string
-	Resync     time.Duration
 	SkipKinds  []string
 	EagerKinds []string
 
@@ -47,24 +46,14 @@ type Config struct {
 func Load(args []string) (Config, error) {
 	fs := flag.NewFlagSet("kd", flag.ContinueOnError)
 	var (
-		c              Config
-		trustedProxies string
-		skipKinds      string
-		eagerKinds     string
-		logLevel       string
-		logFormat      string
+		c                    Config
+		trustedProxies       string
+		skipKinds            string
+		eagerKinds           string
+		logLevel             string
+		logFormat            string
+		policyReloadInterval string
 	)
-	invalidDurationEnv := make(map[string]error)
-	durationVar := func(p *time.Duration, name, env string, fallback time.Duration, usage string) {
-		if raw, ok := os.LookupEnv(env); ok {
-			if d, err := time.ParseDuration(raw); err != nil {
-				invalidDurationEnv[name] = fmt.Errorf("config: %s: %w", env, err)
-			} else {
-				fallback = d
-			}
-		}
-		fs.DurationVar(p, name, fallback, usage)
-	}
 	fs.BoolVar(&c.Version, "version", false, "print the build version and commit, then exit")
 	fs.StringVar(&c.Addr, "addr", envOr("KD_ADDR", ""), "HTTP listen address (default 127.0.0.1:9123 in dev mode, otherwise :9123)")
 	fs.StringVar(&c.UserHeader, "user-header", envOr("KD_USER_HEADER", DefaultUserHeader), "request header carrying the authenticated username")
@@ -73,9 +62,8 @@ func Load(args []string) (Config, error) {
 	fs.StringVar(&trustedProxies, "trusted-proxies", envOr("KD_TRUSTED_PROXIES", ""), "comma-separated CIDRs allowed to assert the identity header (empty = trust all)")
 	fs.StringVar(&c.DevUser, "dev-user", envOr("KD_DEV_USER", ""), "inject a fixed identity and skip header/proxy checks (local dev)")
 	fs.StringVar(&c.PolicyPath, "policy", envOr("KD_POLICY", ""), "path to the policy.yaml authorization file (empty = every authenticated user may read everything)")
-	durationVar(&c.PolicyReloadInterval, "policy-reload-interval", "KD_POLICY_RELOAD_INTERVAL", 10*time.Second, "how often to poll the policy file for changes")
+	fs.StringVar(&policyReloadInterval, "policy-reload-interval", envOr("KD_POLICY_RELOAD_INTERVAL", "10s"), "how often to poll the policy file for changes")
 	fs.StringVar(&c.Kubeconfig, "kubeconfig", "", "path to one kubeconfig (empty = KUBECONFIG file list, then in-cluster, then ~/.kube/config)")
-	durationVar(&c.Resync, "resync", "KD_RESYNC", 10*time.Minute, "informer resync period")
 	fs.StringVar(&skipKinds, "skip-kinds", envOr("KD_SKIP_KINDS", ""), "comma-separated extra resource names to skip from eager informer startup, on top of the built-in defaults ("+strings.Join(store.DefaultSkipKinds, ", ")+")")
 	fs.StringVar(&eagerKinds, "eager-kinds", envOr("KD_EAGER_KINDS", ""), "comma-separated resource names to force-include in eager startup, overriding both --skip-kinds and the built-in defaults")
 	fs.StringVar(&c.PprofAddr, "pprof-addr", envOr("KD_PPROF_ADDR", ""), "if set, serve net/http/pprof on this address for diagnostics (empty = disabled)")
@@ -86,15 +74,17 @@ func Load(args []string) (Config, error) {
 		return Config{}, err
 	}
 
+	var err error
+	if c.PolicyReloadInterval, err = time.ParseDuration(policyReloadInterval); err != nil {
+		return Config{}, fmt.Errorf("config: --policy-reload-interval or KD_POLICY_RELOAD_INTERVAL: %w", err)
+	}
 	if !c.Version && c.PolicyPath != "" && c.PolicyReloadInterval <= 0 {
 		return Config{}, fmt.Errorf("config: policy-reload-interval must be positive, got %s", c.PolicyReloadInterval)
 	}
 
-	prefixes, err := parsePrefixes(trustedProxies)
-	if err != nil {
+	if c.TrustedProxies, err = parsePrefixes(trustedProxies); err != nil {
 		return Config{}, err
 	}
-	c.TrustedProxies = prefixes
 	c.SkipKinds = splitCSV(skipKinds)
 	c.EagerKinds = splitCSV(eagerKinds)
 	if c.LogLevel, err = clilog.ParseLevel(logLevel); err != nil {
@@ -102,16 +92,6 @@ func Load(args []string) (Config, error) {
 	}
 	if c.LogFormat, err = clilog.ParseFormat(logFormat); err != nil {
 		return Config{}, err
-	}
-	fs.Visit(func(f *flag.Flag) { delete(invalidDurationEnv, f.Name) })
-	var envErr error
-	fs.VisitAll(func(f *flag.Flag) {
-		if envErr == nil {
-			envErr = invalidDurationEnv[f.Name]
-		}
-	})
-	if envErr != nil {
-		return Config{}, envErr
 	}
 	return c, nil
 }

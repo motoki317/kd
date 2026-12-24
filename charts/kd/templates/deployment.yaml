@@ -53,8 +53,6 @@ spec:
               value: {{ .Values.config.trustedProxies | quote }}
             - name: KD_POLICY_RELOAD_INTERVAL
               value: {{ .Values.config.policyReloadInterval | quote }}
-            - name: KD_RESYNC
-              value: {{ .Values.config.resync | quote }}
             - name: KD_SKIP_KINDS
               value: {{ .Values.config.skipKinds | quote }}
             - name: KD_EAGER_KINDS

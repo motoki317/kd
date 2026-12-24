@@ -72,7 +72,6 @@ var (
 )
 
 type Options struct {
-	Resync time.Duration
 	// SkipKinds lists resource names ("pods"), not kinds, to skip on top of DefaultSkipKinds.
 	SkipKinds []string
 	// EagerKinds overrides both SkipKinds and DefaultSkipKinds.
@@ -125,15 +124,12 @@ func New(client kubernetes.Interface, dynClient dynamic.Interface, metrics metri
 	if disc == nil {
 		disc = discovery.FromClient(client.Discovery())
 	}
-	if opts.Resync == 0 {
-		opts.Resync = 10 * time.Minute
-	}
 	return &Cache{
 		client:    client,
 		dynClient: dynClient,
 		metrics:   metrics,
 		disc:      disc,
-		factory:   dynamicinformer.NewDynamicSharedInformerFactory(dynClient, opts.Resync),
+		factory:   dynamicinformer.NewDynamicSharedInformerFactory(dynClient, 0),
 		opts:      opts,
 		stopCh:    make(chan struct{}),
 		resources: map[schema.GroupVersionResource]Resource{},
@@ -329,7 +325,7 @@ func (c *Cache) startCRDWatcher(ctx context.Context) {
 		// Discovery omits a CRD until it is Established and follows its served versions, and both
 		// arrive as updates.
 		UpdateFunc: func(old, updated any) {
-			// The resync replays unchanged objects as updates.
+			// After a lost watch, the new list replays unchanged objects as updates.
 			if resourceVersion(old) != resourceVersion(updated) {
 				c.triggerReconcile(ctx)
 			}

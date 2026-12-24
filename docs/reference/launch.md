@@ -40,4 +40,3 @@ kd loads every kind that it can list, except a [built-in list](../../internal/ku
 | --- | --- | --- | --- |
 | `--skip-kinds` | `KD_SKIP_KINDS` | unset | Comma-separated kinds to exclude in addition to the built-in list, such as `workflows,configmaps` |
 | `--eager-kinds` | `KD_EAGER_KINDS` | unset | Comma-separated kinds to load even if `--skip-kinds` or the built-in list excludes them |
-| `--resync` | `KD_RESYNC` | `10m` | Informer resync period |
