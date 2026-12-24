@@ -206,6 +206,8 @@ export interface GraphStreamHandlers {
   summary?: (s: NamespaceSummary) => void
   // All Nodes and Pods of the cluster, independent of the namespace graph.
   capacity?: (c: Capacity) => void
+  // The server cannot reach the cluster API, so the graph can be out of date.
+  apiDown?: (down: boolean) => void
   error?: () => void
 }
 
@@ -216,6 +218,7 @@ export function streamGraph(ctx: string, ns: string, h: GraphStreamHandlers): ()
       patch: h.patch,
       summary: (s: NamespaceSummary) => h.summary?.(s),
       capacity: (c: Capacity) => h.capacity?.(c),
+      ping: (p: { apiDown?: boolean }) => h.apiDown?.(p.apiDown ?? false),
     },
     onError: () => h.error?.(),
   })

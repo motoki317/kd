@@ -92,6 +92,7 @@ export function createGraphSubscription(deps: {
       },
       summary: (s) => recordSummary(c, ns, s),
       capacity: (c) => setCapacity(c),
+      apiDown: (down) => setConnState(down ? 'stale' : 'live'),
       error: () => {
         // The server learns the context's error only now, so fetch it for the offline message. Only
         // on the transition, because the stream retries again and again.

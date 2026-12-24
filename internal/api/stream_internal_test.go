@@ -211,6 +211,9 @@ func (s changingStore) ListNamespaces() []string                   { return []st
 func (s changingStore) WaitForNamespacesSync(context.Context) bool { return true }
 func (s changingStore) WaitSettled(context.Context) bool           { return true }
 func (s changingStore) SnapshotNamespace(string) []runtime.Object  { return nil }
+func (s changingStore) APIDown() bool                              { return true }
+func (s changingStore) MetricsClient() metricsversioned.Interface  { return nil }
+func (s changingStore) SnapshotNodesAndPods() []runtime.Object     { return nil }
 func (s changingStore) Subscribe() (<-chan struct{}, func())       { return s.changes, s.unsubscribe }
 
 type singleContext struct {
@@ -236,6 +239,19 @@ func TestNamespacesStreamResendsUnchangedListAfterCacheChange(t *testing.T) {
 	NextEvent[any](stream, "namespaces")
 	store.changes <- struct{}{}
 	NextEvent[any](stream, "namespaces")
+}
+
+func TestGraphStreamReportsUnreachableAPI(t *testing.T) {
+	p, err := rbac.Parse(nil)
+	if err != nil {
+		t.Fatalf("parse policy: %v", err)
+	}
+	srv := httptest.NewServer(auth.Config{UserHeader: "X-Forwarded-User"}.Middleware(New(singleContext{store: changingStore{unsubscribe: func() {}}}, rbac.NewEnforcer(p)).Routes()))
+	t.Cleanup(srv.Close)
+	stream := DialStream(t, srv, "/api/v1/contexts/test/namespaces/shop/graph/stream", "alice")
+	if !NextEvent[graphPing](stream, "ping").APIDown {
+		t.Error("the first ping does not report the outage")
+	}
 }
 
 func TestStreamEndsWhenTheClientLeaves(t *testing.T) {

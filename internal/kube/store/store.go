@@ -10,11 +10,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	clientdiscovery "k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/kubernetes"
@@ -107,6 +110,8 @@ type Cache struct {
 	reconcileRunning bool
 	reconcilePending bool
 
+	apiDown atomic.Bool
+
 	subs    map[int]chan struct{}
 	nextSub int
 }
@@ -154,6 +159,7 @@ func (c *Cache) Start(ctx context.Context) error {
 	}()
 
 	c.factory.Start(c.stopCh)
+	go c.probeAPI(5 * time.Second)
 
 	// The CRD watcher must wait: during the sync, each existing CRD would trigger a reconcile.
 	go func() {
@@ -163,6 +169,42 @@ func (c *Cache) Start(ctx context.Context) error {
 
 	return nil
 }
+
+// probeAPI exists because informers retry a lost watch silently and keep the old objects.
+func (c *Cache) probeAPI(interval time.Duration) {
+	server := clientdiscovery.ToServerVersionInterfaceWithContext(c.client.Discovery())
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	failures := 0
+	for {
+		select {
+		case <-c.stopCh:
+			return
+		case <-ticker.C:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), interval)
+		_, err := server.ServerVersionWithContext(ctx)
+		cancel()
+		if err == nil || apierrors.IsForbidden(err) {
+			failures = 0
+		} else {
+			failures++
+		}
+		// One failure can be a restart of one of several API servers.
+		down := failures >= 2
+		if c.apiDown.Swap(down) == down {
+			continue
+		}
+		if down {
+			slog.Warn("store: the cluster API does not answer", "err", err)
+		} else {
+			slog.Info("store: the cluster API answers again")
+		}
+	}
+}
+
+// APIDown reports that snapshots can be out of date.
+func (c *Cache) APIDown() bool { return c.apiDown.Load() }
 
 func (c *Cache) registerEager(resources []discovery.Resource) {
 	skip := c.skipSet()

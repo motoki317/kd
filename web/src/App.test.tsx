@@ -127,6 +127,20 @@ it('pings the live dot on the first data after a reconnect', async () => {
   clock.mockRestore()
 })
 
+it('says that the cluster is unreachable and keeps the last graph', async () => {
+  const { container } = await openLink('ns=shop&orphans=1')
+  const pill = () => container.querySelector('.conn')?.textContent
+  streams.graph!.snapshot({ nodes: [pod('shop', 'api')], edges: [] })
+  streams.graph!.apiDown!(true)
+  flush()
+  expect(pill()).toBe('cluster unreachable')
+  expect(container.querySelector('.topology')?.textContent).toContain('api')
+
+  streams.graph!.apiDown!(false)
+  flush()
+  expect(pill()).toBe('live')
+})
+
 it('keeps the selection when the arrow keys move inside a toolbar', async () => {
   const { container, getByRole } = await openLink('ns=shop&orphans=1')
   streams.graph!.snapshot({ nodes: [pod('shop', 'api'), pod('shop', 'web')], edges: [] })
