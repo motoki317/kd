@@ -1,83 +1,43 @@
-# Launch commands
+# Flags
 
-## Release archive
+You can set each flag except `--version` as an environment variable instead. If both are set, the flag wins. For the Helm chart, see [Change other settings](../../charts/kd/README.md#change-other-settings).
 
-The [app releases](https://github.com/motoki317/kd/releases) include a binary with the dashboard embedded for Linux and macOS on amd64 and arm64. See [Run kd locally](../quickstart.md).
+## Server
 
-## Nix
+| Flag | Variable | Default | Meaning |
+| --- | --- | --- | --- |
+| `--addr` | `KD_ADDR` | `127.0.0.1:9123` without a login, `:9123` behind a login proxy | Address to listen on. Without a login, `:9123` lets anyone who can reach the port read your cluster. |
+| `--kubeconfig` | `KUBECONFIG` | unset | Kubeconfig file to use. `KUBECONFIG` can list several files, as in kubectl. If both are unset, kd uses its Pod's service account, or `~/.kube/config` outside a cluster. Restart kd after you change a file. |
+| `--log-level` | `KD_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
+| `--log-format` | `KD_LOG_FORMAT` | `auto` | `console`, `text`, or `json`. `auto` uses `console` when stderr is a terminal and `text` otherwise. |
+| `--pprof-addr` | `KD_PPROF_ADDR` | unset | Separate address for Go profiling, off when unset. Keep it private. |
+| `--version` | | | Print the build version and commit, then exit. |
 
-```sh
-nix run github:motoki317/kd -- --addr 127.0.0.1:9123
-```
+## Who the user is
 
-Requires Nix with flakes enabled.
+In a cluster, kd reads the user from a request header that your login proxy sets. Outside a cluster, kd treats every request as the `dev` user without a login, unless you set `--trusted-proxies`, `--groups-header`, or a `--user-header` other than `X-Forwarded-User`.
 
-## mise
+| Flag | Variable | Default | Meaning |
+| --- | --- | --- | --- |
+| `--user-header` | `KD_USER_HEADER` | `X-Forwarded-User` | Request header with the username |
+| `--groups-header` | `KD_GROUPS_HEADER` | unset | Request header with the user's groups |
+| `--groups-delimiter` | `KD_GROUPS_DELIMITER` | `,` | Separator between groups in `--groups-header` |
+| `--trusted-proxies` | `KD_TRUSTED_PROXIES` | unset | Comma-separated CIDRs of your login proxy. kd responds with 401 to other clients. If unset, kd trusts every client. |
+| `--dev-user` | `KD_DEV_USER` | unset | Treat every request as this user and skip header and `--trusted-proxies` checks |
 
-```sh
-mise x github:motoki317/kd@latest -- kd --addr 127.0.0.1:9123
-```
+## What the user can see
 
-## `--addr`
+| Flag | Variable | Default | Meaning |
+| --- | --- | --- | --- |
+| `--policy` | `KD_POLICY` | unset | [Access policy](policy.md) file. Without one, every authenticated user can read everything that kd can read. |
+| `--policy-reload-interval` | `KD_POLICY_RELOAD_INTERVAL` | `10s` | How often kd checks the policy file for changes. |
 
-With a development identity, kd listens on `127.0.0.1:9123` by default. To allow LAN access, set `--addr=:9123` or `KD_ADDR=:9123`. This binds all interfaces: anyone who can reach the listener can use the development identity. With proxy authentication, the default is `:9123`.
+## What kd loads
 
-## `--kubeconfig`
+kd loads every kind that it can list, except a [built-in list](../../internal/kube/store/store.go) of kinds that are large and rarely useful, such as `leases` and `endpointslices`. A kind that kd does not load does not appear in kd, except `events`, which kd queries on demand. For `--skip-kinds` and `--eager-kinds`, use the names in the `NAME` column of `kubectl api-resources`.
 
-Default unset. Select one kubeconfig file. Without it, kd merges the files listed in `KUBECONFIG`, as kubectl does. With neither setting, kd tries in-cluster credentials, then the default kubeconfig. Restart kd after changing a file.
-
-## `--user-header`
-
-`KD_USER_HEADER`, default `X-Forwarded-User`. Read the username from this proxy header.
-
-## `--groups-header`
-
-`KD_GROUPS_HEADER`, default unset. Read group names from this proxy header.
-
-## `--groups-delimiter`
-
-`KD_GROUPS_DELIMITER`, default comma. Split the groups header on this string.
-
-## `--trusted-proxies`
-
-`KD_TRUSTED_PROXIES`, default empty. Only addresses in these comma-separated CIDRs can assert proxy identity. An empty list does not restrict the source address.
-
-## `--dev-user`
-
-`KD_DEV_USER`, default unset. Use a fixed identity instead of proxy authentication. Outside a cluster, the default username header alone does not disable automatic `dev` mode. Set `--trusted-proxies` when running behind a proxy. Keep local use on loopback.
-
-## `--policy`
-
-`KD_POLICY`, default unset. Load an [authorization policy](policy.md) from this file. Without a file, every authenticated user can read everything kd serves.
-
-## `--policy-reload-interval`
-
-`KD_POLICY_RELOAD_INTERVAL`, default `10s`. Check the policy file for changes at this interval.
-
-## `--resync`
-
-`KD_RESYNC`, default `10m`. Set the informer resync period.
-
-## `--skip-kinds`
-
-`KD_SKIP_KINDS`, default empty. Add these comma-separated resource names to the built-in eager-load exclusions. See [Tuning eager-load](../../charts/kd/README.md#tuning-eager-load).
-
-## `--eager-kinds`
-
-`KD_EAGER_KINDS`, default empty. Start watches for these comma-separated resource names even if excluded by default or by `--skip-kinds`.
-
-## `--log-level`
-
-`KD_LOG_LEVEL`, default `info`. Choose `debug`, `info`, `warn` (or `warning`), or `error`.
-
-## `--log-format`
-
-`KD_LOG_FORMAT`, default `auto`. Choose `console` (or `pretty`), `text`, or `json`. In `auto` mode, kd uses console output for a terminal and text otherwise.
-
-## `--pprof-addr`
-
-`KD_PPROF_ADDR`, default unset. Enable Go profiling on a separate listener. Keep it private.
-
-## `--version`
-
-Print the build identity and exit without loading a kubeconfig. Use `--help` to list flags without starting kd.
+| Flag | Variable | Default | Meaning |
+| --- | --- | --- | --- |
+| `--skip-kinds` | `KD_SKIP_KINDS` | unset | Comma-separated kinds to exclude in addition to the built-in list, such as `workflows,configmaps` |
+| `--eager-kinds` | `KD_EAGER_KINDS` | unset | Comma-separated kinds to load even if `--skip-kinds` or the built-in list excludes them |
+| `--resync` | `KD_RESYNC` | `10m` | Informer resync period |

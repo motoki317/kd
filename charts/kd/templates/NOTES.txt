@@ -11,11 +11,10 @@ Reachable via Ingress at:
 {{- end }}
 {{- else }}
 
-No ingress is enabled. Port-forward to reach the UI locally:
+No ingress is enabled, so kd is not reachable from outside the cluster. To check that it works:
 
   kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "kd.fullname" . }} 8080:{{ .Values.service.port }}
-
-Then open http://localhost:8080
+  curl -H "{{ .Values.config.userHeader }}: me" http://localhost:8080/api/v1/contexts
 {{- end }}
 
 Authorization:

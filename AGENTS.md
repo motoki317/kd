@@ -107,4 +107,6 @@ finds about zero high-value items.
 
 ## Docs
 
-Keep the README short. [Run kd locally](docs/quickstart.md) is the only quick start: one worked example, commands first, readable in three minutes. Keep task instructions in guides and settings in dictionary-style references. Link to each topic rather than copying it. Use block YAML in documentation and examples; retain explicit empty collections when omission changes the meaning.
+- The README holds the only quick start: what kd is, one command, then links.
+- Put a task in a guide and a setting in `docs/reference/`. Link to a topic instead of copying it.
+- Use block YAML, and keep an explicit empty collection when omitting it changes the meaning.
