@@ -851,7 +851,15 @@ export default function Topology(props: Props) {
                   <g class="node-icon node-icon-large" transform="translate(10,12) scale(2)">
                     {kindIcon(n.kind)}
                   </g>
-                  <text class="node-kind" x="24" y="49" text-anchor="middle">
+                  {/* Seven wide letters would cross the card edge, and shorter labels must not be stretched. */}
+                  <text
+                    class="node-kind"
+                    x="24"
+                    y="49"
+                    text-anchor="middle"
+                    textLength={cardKindLabel(n.kind).length > 6 ? 40 : undefined}
+                    lengthAdjust="spacingAndGlyphs"
+                  >
                     {cardKindLabel(n.kind)}
                   </text>
                   <text class="node-name" x="46" y="32">
