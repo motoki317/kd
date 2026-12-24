@@ -20,18 +20,27 @@ class NoopEventSource {
   addEventListener(name: string, fn: (e: MessageEvent) => void) {
     ;(this.listeners[name] ||= []).push(fn)
   }
-  emit(name: string, payload?: unknown) {
+  deliver(name: string, payload?: unknown) {
     const ev = new MessageEvent(name, { data: JSON.stringify(payload) })
     for (const fn of this.listeners[name] ?? []) fn(ev)
   }
+  emit(name: string, payload?: unknown) {
+    this.deliver(name, payload)
+    commit()
+  }
   close() { this.closed = true }
 }
+// The viewer commits lines on a timer. emit() runs it, so a test can read the DOM right away;
+// deliver() leaves the lines waiting.
+const commit = () => vi.advanceTimersByTime(100)
 beforeEach(() => {
   eventSources = []
   vi.stubGlobal('EventSource', NoopEventSource)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 })
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   // LogViewer persists triage prefs (kd:logsWrap, kd:logsHideLevels); clear so a test that toggles
   // them (e.g. hiding every level) can't leak that state into the next test's filtered line set.
@@ -219,17 +228,45 @@ describe('LogViewer', () => {
     expect(container.querySelectorAll('.log-line')).toHaveLength(1)
   })
 
-  it('keeps exactly the newest buffer-capacity lines after trimming', () => {
+  it('commits waiting lines together, in order, trimmed to the buffer', () => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
     const es = eventSources.at(-1)!
-    es.emit('open')
-    for (let i = 0; i < LOG_BUFFER_CAPACITY + 2; i++) {
-      es.emit('log', { pod: 'web-1', container: 'app', time: '2021-05-21T12:00:00.799799345Z', line: `line ${i}` })
-    }
-    const lines = container.querySelectorAll('.log-line')
-    expect(lines).toHaveLength(LOG_BUFFER_CAPACITY)
-    expect(lines[0].textContent).toBe('line 2')
-    expect(lines[lines.length - 1].textContent).toBe(`line ${LOG_BUFFER_CAPACITY + 1}`)
+    for (let i = 0; i < LOG_BUFFER_CAPACITY + 2; i++) es.deliver('log', { pod: 'web-1', line: `line ${i}` })
+    const shown = () => [...container.querySelectorAll('.log-line')].map((l) => l.textContent)
+    expect(shown()).toHaveLength(0)
+    commit()
+    expect(shown()).toEqual(Array.from({ length: LOG_BUFFER_CAPACITY }, (_, i) => `line ${i + 2}`))
+  })
+
+  it('shows the waiting lines, not an empty notice, when a previous dump finishes', () => {
+    const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={1} />)
+    const es = eventSources.at(-1)!
+    es.deliver('log', { pod: 'web-1', line: 'panic: boom' })
+    es.deliver('done')
+    expect(container.querySelector('.logs-waiting')).toBeNull()
+    expect(container.querySelector('.log-line')?.textContent).toContain('panic: boom')
+  })
+
+  it('drops waiting lines when the resource changes', () => {
+    const [name, setName] = createSignal('web-1')
+    const { container } = render(() => <LogViewer ctx="test-ctx" namespace="shop" kind="Pod" name={name()} aggregated={false} containers={['app']} restarts={0} />)
+    eventSources.at(-1)!.deliver('log', { pod: 'web-1', line: 'from web-1' })
+    setName('web-2')
+    eventSources.at(-1)!.deliver('log', { pod: 'web-2', line: 'from web-2' })
+    commit()
+    expect([...container.querySelectorAll('.log-line')].map((l) => l.textContent)).toEqual(['from web-2'])
+  })
+
+  it('does not repeat a line that was waiting when the stream reconnected', () => {
+    const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
+    const es = eventSources.at(-1)!
+    const log = { pod: 'web-1', container: 'app', time: '2021-05-21T12:00:00.799799345Z', line: 'once' }
+    es.deliver('open')
+    es.deliver('log', log)
+    es.deliver('open')
+    es.deliver('log', log)
+    commit()
+    expect(container.querySelectorAll('.log-line')).toHaveLength(1)
   })
 
   it.each([
@@ -584,14 +621,14 @@ describe('LogViewer', () => {
     expect(caseBtn.getAttribute('aria-pressed')).toBe('false')
   })
 
-  it('Latest button advertises unseen line count while scrolled up', async () => {
-    const { container, findByText } = render(() => (
+  it('Latest button advertises unseen line count while scrolled up', () => {
+    vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => (run(0), 0)) // the viewer ignores its own scroll until the next frame
+    const { container } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
     const es = eventSources[0]
     // First line: the viewer is still "pinned" (default true), so no badge.
     es.emit('log', { line: 'first' })
-    await findByText('first')
     expect(container.querySelector('.logs-jump')).toBeNull()
     // Force "unpinned" by faking a scroll event after positioning above the bottom. The viewer's
     // toBottom() also assigns scrollTop on incoming lines, so define it writable.
@@ -604,7 +641,6 @@ describe('LogViewer', () => {
     es.emit('log', { line: 'a' })
     es.emit('log', { line: 'b' })
     es.emit('log', { line: 'c' })
-    await findByText('↓ Latest', { exact: false })
     expect(container.querySelector('.logs-jump-count')?.textContent).toBe('3')
   })
 
