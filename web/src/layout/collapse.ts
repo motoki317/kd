@@ -188,10 +188,9 @@ export function pillNode(key: string, hiddenCount: number): KNode {
 }
 
 // pillCell builds the synthetic KNode for a "+N older" affordance, tagged with its CollapseMeta so
-// the placement loop can lift it onto the resulting PositionedNode. `host` is set for host-group
-// pills so hostGroups() attributes the pill to the right container.
-export function pillCell(meta: CollapseMeta, host?: string): KNode & { _collapse: CollapseMeta } {
-  return { ...pillNode(meta.key, meta.hidden.length), ...(host ? { host } : {}), _collapse: meta }
+// the placement loop can lift it onto the resulting PositionedNode.
+export function pillCell(meta: CollapseMeta): KNode & { _collapse: CollapseMeta } {
+  return { ...pillNode(meta.key, meta.hidden.length), _collapse: meta }
 }
 
 // connGroups returns one bounding rect per per-kind leaf block (Services, Secrets, …) under a hub, so

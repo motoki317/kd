@@ -21,7 +21,6 @@ export const COMPONENT_GAP = 46
 export const FANOUT_MIN = 5
 export const LEAF_GAP_X = 18
 export const LEAF_GAP_Y = 16
-export const HUB_GAP = 36 // vertical gap between a hub card and its grid of leaves
 // A hub's leaves are grouped per kind into separate blocks (Services together, Secrets together, …),
 // each a vertical column so its "+N older" pill sits at the bottom, vertically aligned under the
 // kind's cards. LEAF_COL_MAX caps a column's height so an expanded kind (many cards) wraps into more
@@ -31,7 +30,7 @@ export const LEAF_COL_MAX = 8
 export const BLOCK_GAP = 30
 
 // EDGE_STUB is the minimum straight run an orthogonal edge takes off a box before it may turn, so a
-// link always reads as leaving the parent's RIGHT edge and entering the child's LEFT edge (LR) even
+// link always reads as leaving the parent's RIGHT edge and entering the child's LEFT edge even
 // when the two cards nearly share a column. See orthRoute.
 export const EDGE_STUB = 16
 

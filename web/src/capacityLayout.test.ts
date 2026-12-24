@@ -129,10 +129,9 @@ describe('layoutGraphByCapacity', () => {
     expect(ns.otherCount).toBe(1)
     expect(ns.otherUseSeg?.variant).toBe('other')
     expect(ns.otherUseSeg?.count).toBe(1)
-    // Totals span ALL pods; ownUseTotal is just the selected namespace's.
+    // Totals span ALL pods.
     expect(ns.useTotal).toBe(250) // 100 + 80 + 70
     expect(ns.reqTotal).toBe(250) // 100 + 90 + 60
-    expect(ns.ownUseTotal).toBe(180) // 100 + 80
 
     const cluster = layoutGraphByCapacity(nodes, usage, 'cpu', '').rows.find((r) => r.host === 'n1')!
     expect(cluster.ownCount).toBe(3) // every pod is "own" in cluster scope
@@ -256,7 +255,6 @@ describe('layoutGraphByCapacity', () => {
     }
     const l = layoutGraphByCapacity([memNode, memPod], { mp: { memBytes: 1e9 } }, 'memory', 'shop')
     const row = l.rows.find((r) => r.host === 'm')!
-    expect(l.resource).toBe('memory')
     expect(row.useTotal).toBe(1e9) // read from memBytes usage
     expect(row.reqTotal).toBe(2e9) // read from memBytes request
     expect(row.useSegs).toHaveLength(1)

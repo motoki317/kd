@@ -3,7 +3,6 @@
 
 import type { EdgeType, KEdge, KNode } from '../types'
 import {
-  BLOCK_GAP,
   byName,
   COLLAPSE_KIND,
   type CollapseMeta,
@@ -31,11 +30,9 @@ export function blockDims(m: number): { cols: number; rows: number; w: number; h
 }
 
 // A LeafBlock is one kind's cards (+ its optional "+N older" pill) under a hub, laid as its own
-// column block. frameKey is set (to the per-kind collapse key) only when the kind folds (has a pill),
-// so the grouping border appears exactly when the show-more affordance does — unfolded kinds stay bare.
+// column block.
 export interface LeafBlock {
   kind: string
-  frameKey?: string
   cells: Array<KNode & { collapse?: CollapseMeta; collapseGroup?: string }>
   cols: number
   rows: number
@@ -45,9 +42,9 @@ export interface LeafBlock {
 
 export interface Hub {
   id: string
-  // Per-kind blocks. All sit at the SAME depth (one rank to the hub's right in LR / below it in TB)
+  // Per-kind blocks. All sit at the SAME depth (one rank to the hub's right)
   // because they are all direct children of the hub — depth must not vary by kind. They stack along
-  // the cross-flow axis (down the column in LR), each a vertical run so same-kind cards group and the
+  // the cross-flow axis (down the column), each a vertical run so same-kind cards group and the
   // pill lands at the bottom of its run.
   blocks: LeafBlock[]
   // One entry per "+N older" pill folded out of this hub's leaves: the pill id and the edge type to
@@ -55,22 +52,12 @@ export interface Hub {
   pills: { id: string; type: EdgeType }[]
 }
 
-// hubArea is the reserved size for a hub's whole leaf cluster. Blocks stack along the cross axis at a
-// single depth: in LR that is downward (height = sum of block heights, width = the widest block); in
-// TB it is rightward (width = sum, height = the tallest block). Keeping every block at one depth is
-// what puts all same-depth children on the same level.
-export function hubArea(blocks: LeafBlock[], rankdir: 'TB' | 'LR'): { w: number; h: number } {
-  const sum = (sel: (b: LeafBlock) => number) => blocks.reduce((s, b) => s + sel(b), 0) + Math.max(0, blocks.length - 1) * BLOCK_GAP
-  const max = (sel: (b: LeafBlock) => number) => blocks.reduce((m, b) => Math.max(m, sel(b)), 0)
-  return rankdir === 'LR' ? { w: max((b) => b.w), h: sum((b) => b.h) } : { w: sum((b) => b.w), h: max((b) => b.h) }
-}
-
 // collapseHubLeaves groups a hub's degree-1 leaves per kind into separate blocks (Services together,
 // Secrets together, …) and folds each kind independently: the first + last cards of a kind stay and
 // its hidden middle folds behind that kind's own "+N more" pill (D5). A kind's hidden leaves
 // vanish from the component — their only edge was to the hub — replaced by one bundled hub→pill edge
-// (D6) typed by the relationship they shared with the hub. Each multi-card block carries a per-kind
-// frameKey so Topology frames the kinds separately.
+// (D6) typed by the relationship they shared with the hub. Each cell of a folded kind
+// carries its collapseGroup so Topology frames the kinds separately.
 function collapseHubLeaves(
   hubId: string,
   leaves: KNode[],
@@ -111,13 +98,13 @@ function collapseHubLeaves(
     // full needs no border. Tag each cell with the per-kind frame key so connGroups can box it.
     const frameKey = split.hidden.length ? key : undefined
     const tagged = frameKey ? cells.map((c) => ({ ...c, collapseGroup: frameKey })) : cells
-    blocks.push({ kind, frameKey, cells: tagged, ...blockDims(tagged.length) })
+    blocks.push({ kind, cells: tagged, ...blockDims(tagged.length) })
   }
   return { blocks, pills }
 }
 
 // findHubs detects nodes whose many degree-1 CHILDREN should be grid-wrapped. A leaf is wrapped
-// beside (LR) / under (TB) its hub. Only fan-OUT children are wrapped — a fan-IN hub's many parents
+// beside its hub. Only fan-OUT children are wrapped — a fan-IN hub's many parents
 // stay in the Dagre skeleton so they align in their own depth column rather than folding into a
 // confusing partial frame (see the per-hub note below).
 export function findHubs(nodes: KNode[], edges: KEdge[], expanded: ReadonlySet<string>, prioritize?: (n: KNode) => boolean): { hubs: Hub[]; wrapped: Set<string> } {
@@ -169,7 +156,7 @@ export function findHubs(nodes: KNode[], edges: KEdge[], expanded: ReadonlySet<s
     if (children.length < FANOUT_MIN) continue
     const leaves = [...children].sort(byName)
     // Group this hub's leaves per kind and fold each crowded kind into its own "+N older" pill
-    // (D5/D6). All kind blocks sit at one depth (stacked down the column in LR), so a multi-kind CRD
+    // (D5/D6). All kind blocks sit at one depth (stacked down the column), so a multi-kind CRD
     // owner's Services / Secrets / … all read as direct children on the same level.
     const collapsed = collapseHubLeaves(id, leaves, edges, expanded, prioritize)
     hubs.push({

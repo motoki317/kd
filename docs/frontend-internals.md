@@ -115,7 +115,7 @@ Vertical order within a column is *seeded* from Dagre (skeleton only, via `dagre
 crossing-minimized order — its x is discarded), then packed **contiguously** from the topmost
 unit's seed: same-kind neighbours at `COL_V_GAP`, different kinds at the wider `BLOCK_GAP`. Only
 the first unit anchors to its seed — honouring each seedY as a floor punched tall holes into the
-centred block stack. TB (test/legacy) still uses `placeWithDagre`. Cross-component column
+centred block stack. Cross-component column
 alignment is approximate; within a component, exact. (This replaced "Dagre lays the skeleton,
 grids parked next to the hub card", which shoved hub cards out of rank and stranded wrapped
 leaves in private near-hub columns.)
