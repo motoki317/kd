@@ -59,6 +59,10 @@ type Clients struct {
 
 // ClientsForConfig constructs the clients shared by both registry modes.
 func ClientsForConfig(cfg *rest.Config) (Clients, error) {
+	cfg = rest.CopyConfig(cfg)
+	// Every kind lists at startup, which client-go's default of 5 requests per second queues for
+	// half a minute. API Priority and Fairness protects the API server instead.
+	cfg.QPS = -1
 	typed, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return Clients{}, err
