@@ -24,6 +24,9 @@ only attributed by container name, hiding per-replica imbalance.
 
 # Decision
 
+> **Update:** the container cards no longer carry bars, which made the drawer too long. The summed Pod
+> gauge splits its fill by container instead. The cards keep only the near-limit memory warning.
+
 - **Each container card carries its own bars**: live usage gauged against *its* request/limit on the
   shared-scale model (`drawerResourceBars`). A finished container gets no bars; a bound-less
   container gauges against its host node's capacity (the "Node" ceiling), or a dashed "ungauged"

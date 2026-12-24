@@ -71,5 +71,5 @@ docs/{ADR,plans}/
 
 # Notes
 
-- Go 1.26 toolchain; client-go pinned to the cluster's minor version range.
+- client-go pinned to the cluster's minor version range.
 - See sibling ADRs for auth, RBAC, kube access, graph model, transport, and frontend.

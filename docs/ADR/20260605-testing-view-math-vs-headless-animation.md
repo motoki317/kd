@@ -8,7 +8,7 @@ status: "accepted"
 
 kd's canvas is heavily interactive: pan/zoom, fit-to-selection, fit-on-expand, the drawer slide-in,
 and the Grafana-style hover spotlight. The project verifies UI changes live by driving the real app
-with the **agent-browser** CLI (see `AGENTS.md` → "Verifying UI changes live"). During a dogfooding
+with the **agent-browser** CLI (see [live-debug](../live-debug.md)). During a dogfooding
 campaign we discovered that this harness's **headless Chrome compositor is frozen**: a
 `requestAnimationFrame` callback never fires (proven — a bare rAF stays unrun after 3s while
 `document.visibilityState === 'visible'` and `setTimeout` works), and CSS animations/transitions never
@@ -77,5 +77,5 @@ retracted, not fixed; "fixing" either would have broken real behaviour.
 
 The recurring measurement pitfalls (rAF frozen; entry `@keyframes` frozen at `from`; transitioned
 properties reading stale after a runtime toggle; DOM lagging a synchronous signal by a tick; a held
-element ref going stale across a Solid `<For>` reconcile) are catalogued in the `improvement-cycle`
-skill's `dogfooding-kd-ui.md` "Measurement pitfalls" section.
+element ref going stale across a Solid `<For>` reconcile) are catalogued in
+[live debugging](../live-debug.md#false-findings-in-a-headless-browser).
