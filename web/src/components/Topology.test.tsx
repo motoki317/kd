@@ -2099,6 +2099,15 @@ describe('Topology', () => {
     expect(container.querySelector('.topology-count')?.textContent).toBe('1 of 3 resources match')
   })
 
+  it('does not claim "no resources match" while a match sits in a fold', () => {
+    const pods: KNode[] = Array.from({ length: 8 }, (_, i) => ({ id: `p${i}`, kind: 'Pod', name: `web-${i}`, health: 'Healthy' }))
+    const all: KNode[] = [{ id: 'd', kind: 'Deployment', name: 'web', health: 'Healthy' }, ...pods]
+    const owns: KEdge[] = pods.map((p) => ({ from: 'd', to: p.id, type: 'ownerReference' }))
+    const { container } = render(() => <Topology nodes={all} edges={owns} search="web-3" {...base} />)
+    expect(container.querySelector('.collapse-pill-match')?.textContent).toContain('1 match')
+    expect(container.querySelector('.topology-filtered-out')).toBeNull()
+  })
+
   it('the filtered count is a frame-the-matches button; disabled at zero matches, absent unfiltered', () => {
     // Same count-is-the-affordance idiom as the search row's matches button: under a health/kind-only
     // filter the search button is absent, so this pill is the only mouse path to off-screen matches.

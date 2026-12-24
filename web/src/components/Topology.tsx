@@ -1290,6 +1290,8 @@ export default function Topology(props: Props) {
         when={
           props.nodes.length > 0 &&
           (matches() || props.healthFilter || activeKinds()) &&
+          filterMatchCount() === 0 &&
+          // The count leaves out Nodes in the Nodes view, so a lit Node row must also rule it out.
           layout().nodes.every((n) => nodeFaded(n))
         }
       >
