@@ -20,8 +20,8 @@
       let
         pkgs = import nixpkgs { inherit system; };
 
-        # go.mod pins go 1.26.x; build with the matching toolchain.
-        buildGoModule = pkgs.buildGoModule.override { go = pkgs.go_1_26; };
+        go = pkgs.go_1_27;
+        buildGoModule = pkgs.buildGoModule.override { inherit go; };
 
         # Flakes can't see git tags in pure eval, so the Nix build stamps the commit (no semver tag):
         # the short rev as version, the full rev as commit. A release's authoritative semver comes from
@@ -37,7 +37,8 @@
           pname = "kd-web";
           inherit version;
           src = ./web;
-          npmDepsHash = "sha256-TFO1yPIKgY66J0C8sp83js9kHItjDCUPFxaQAut58G8=";
+          npmDeps = pkgs.importNpmLock { npmRoot = ./web; };
+          npmConfigHook = pkgs.importNpmLock.npmConfigHook;
           nodejs = pkgs.nodejs_24;
           installPhase = ''
             runHook preInstall
@@ -48,11 +49,11 @@
 
         # Git-hook entrypoints. They delegate to the justfile recipes (the single
         # source of truth for the project's commands) and only supply the toolchain
-        # on PATH. GOTOOLCHAIN=local pins go to the nix-provided go_1_26 (which
+        # on PATH. GOTOOLCHAIN=local pins go to the nix-provided go (which
         # satisfies go.mod) so no toolchain is fetched at hook time.
         preCommitHook = pkgs.writeShellApplication {
           name = "kd-pre-commit";
-          runtimeInputs = [ pkgs.go_1_26 pkgs.nodejs_24 pkgs.just ];
+          runtimeInputs = [ go pkgs.nodejs_24 pkgs.just ];
           text = ''
             export GOTOOLCHAIN=local
             just pre-commit
@@ -79,7 +80,7 @@
               language = "system";
               pass_filenames = false;
             };
-            # Validate the Nix path (stale vendorHash / npmDepsHash or a flake error)
+            # Validate the Nix path (stale vendorHash or a flake error)
             # only when a commit touches a dependency/flake file — the only changes
             # that can break it. ~60–95s, so it stays off the per-commit hot path.
             kd-nix-build = {
@@ -107,10 +108,9 @@
             # new import of an already-required module silently stales
             # vendorHash without touching go.mod — invisible to the kd-nix-build
             # hook below, which fires only on dependency/flake files.
-            # proxyVendor is what makes that file gate sound. (npmDepsHash has
-            # no such hole: fetchNpmDeps reads only package-lock.json.)
+            # proxyVendor is what makes that file gate sound.
             proxyVendor = true;
-            vendorHash = "sha256-dB3qE509KyVZomM33IRCm/F3Lca5oZ7jRHbAU0LX0fg=";
+            vendorHash = "sha256-5xdXn36BI5ytmlIzceOYbAUJa/jCxKglFS/BKq6Kdd4=";
             subPackages = [ "cmd/kd" ];
             tags = [ "embed_web" ];
             ldflags = [
@@ -144,8 +144,7 @@
 
         devShells.default = pkgs.mkShell {
           inherit (preCommitCheck) shellHook;
-          packages = (with pkgs; [
-            go_1_26
+          packages = [ go ] ++ (with pkgs; [
             gopls
             golangci-lint
             nodejs_24

@@ -4,6 +4,15 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/cachix.yaml
+      - flake.nix
+      - flake.lock
+      - go.mod
+      - go.sum
+      - web/package-lock.json
+      - web/vite.config.ts
 
 permissions:
   contents: read
@@ -13,10 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner:
-          - ubuntu-latest # x86_64-linux
-          - ubuntu-24.04-arm # aarch64-linux
-          - macos-latest # aarch64-darwin
+        # The hashes are the same on every platform, so one is enough to check a pull request.
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -27,4 +34,5 @@ jobs:
         with:
           name: motoki317-kd
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: ${{ github.event_name == 'pull_request' }}
       - run: nix build .#kd --print-build-logs
