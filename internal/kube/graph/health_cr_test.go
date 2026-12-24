@@ -727,6 +727,17 @@ func TestHPAHealth(t *testing.T) {
 	if got := health(noMetrics); got != HealthDegraded {
 		t.Errorf("metric-less HPA = %q, want Degraded", got)
 	}
+	// A target scaled to zero switches the HPA off on purpose, matching the Healthy zero-replica target.
+	disabled := map[string]any{"type": "ScalingActive", "status": "False", "reason": "ScalingDisabled",
+		"message": "scaling is disabled since the replica count of the target is zero"}
+	if got := health(hpa(map[string]any{"type": "AbleToScale", "status": "True"}, disabled)); got != HealthHealthy {
+		t.Errorf("HPA of a target scaled to zero = %q, want Healthy", got)
+	}
+	// A real fault beside it still counts, and its message is the one shown.
+	noScale := hpa(disabled, map[string]any{"type": "AbleToScale", "status": "False", "reason": "FailedGetScale", "message": "no scale subresource"})
+	if h := health(noScale); h != HealthDegraded || statusMessage(noScale, h) != "no scale subresource" {
+		t.Errorf("unscalable HPA = %q/%q, want Degraded/\"no scale subresource\"", h, statusMessage(noScale, h))
+	}
 }
 
 // TestApplicationSetHealth: an ApplicationSet's ErrorOccurred condition (not Ready/Available) drives its
