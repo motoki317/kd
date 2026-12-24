@@ -376,10 +376,8 @@ func (b *edgeBuilder) scrapeEdges(id, ns string, u *unstructured.Unstructured, n
 	if !scrapeSelectsNamespace(u, ns) {
 		return
 	}
-	raw, ok, _ := unstructured.NestedMap(u.Object, "spec", "selector")
-	if !ok {
-		return // no selector: link nothing, not every Service
-	}
+	// A VMServiceScrape can omit the selector, which then selects every Service, as an empty one does.
+	raw, _, _ := unstructured.NestedMap(u.Object, "spec", "selector")
 	var ls metav1.LabelSelector
 	if runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &ls) != nil {
 		return
