@@ -182,19 +182,12 @@ func New(client kubernetes.Interface, dynClient dynamic.Interface, metrics metri
 	}
 }
 
-// Start discovers the cluster's resources, registers + wires a dynamic informer for each
-// non-skipped kind, kicks off the watches, and returns — WITHOUT blocking on the initial cache
-// sync. The caller's context cancellation tears every informer down.
+// Start discovers the cluster's resources and starts an informer for each non-skipped kind.
+// Canceling ctx stops them all.
 //
-// Why not wait for sync here: against a remote cluster the initial-LIST fan-out across every
-// discovered GVR (often 150+) costs ~1s on a good link, and up to the 30s deadline if a single
-// aggregated API or large resource is slow — and that wait WAS the whole of kd's startup latency
-// (and the cause of the occasional multi-second "stuck on launch"). Discovery alone validates
-// connectivity and fails fast; the per-GVR sync then proceeds in the background. Snapshots reflect
-// whatever has synced so far and fill in within ~1s — which overlaps with the human gap between
-// the ready banner and the first browser request, so a viewer effectively never sees a partial
-// graph. The background waiter logs any GVRs that never sync (RBAC-denied, gone CRD) so the gap is
-// visible rather than silent.
+// It does not wait for the initial sync, which one slow aggregated API can hold for 30 seconds:
+// discovery alone proves connectivity and fails fast. A caller that must not serve a partial
+// snapshot waits with WaitSettled.
 func (c *Cache) Start(ctx context.Context) error {
 	resources, err := c.disc.Discover(ctx)
 	if err != nil {
@@ -324,20 +317,27 @@ func (c *Cache) waitForSync(ctx context.Context) {
 	}
 }
 
-// WaitForCacheSync blocks until every started informer has completed its initial LIST, or ctx is
-// done; it reports whether all synced. Start deliberately does NOT wait — process startup must not
-// be held hostage to the initial fan-out, which costs ~1s against a remote cluster (and can stall
-// far longer on a slow GVR). Callers that need a fully-populated cache before proceeding call this
-// explicitly: the background prewarm (so its "connected" log means data is actually complete) and
-// tests asserting on a snapshot (so they're deterministic, not racing the background sync).
-func (c *Cache) WaitForCacheSync(ctx context.Context) bool {
-	synced := c.factory.WaitForCacheSync(ctx.Done())
-	for _, ok := range synced {
-		if !ok {
-			return false
-		}
+// WaitSettled blocks until the cache is ready to serve, or ctx is done, and reports which. Ready
+// means that every watched kind has completed its initial LIST or has failed one: a kind that kd may
+// not list never syncs, so waiting for it would delay every viewer and still not show it.
+func (c *Cache) WaitSettled(ctx context.Context) bool {
+	var settled []cache.InformerSynced
+	for _, r := range c.listResources() {
+		settled = append(settled, c.settled(r))
 	}
-	return true
+	return cache.WaitForCacheSync(ctx.Done(), settled...)
+}
+
+func (c *Cache) settled(r Resource) cache.InformerSynced {
+	return func() bool {
+		if r.Informer.HasSynced() {
+			return true
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, failed := c.failedAt[r.GVR]
+		return failed
+	}
 }
 
 // skipSet returns the resource-name set excluded from eager startup. Defaults minus
@@ -587,15 +587,9 @@ func (c *Cache) KindShortNames() map[string]string {
 	return out
 }
 
-// WaitForNamespacesSync blocks until the namespaces informer has completed its initial LIST (or ctx
-// is done), reporting whether it ended up synced. Returns true immediately when the informer isn't
-// registered (RBAC-denied / absent) so a caller falls through to ListNamespaces' nil rather than
-// hanging. The registry hands out a cache as soon as its watches START (not once synced), so the
-// FIRST /namespaces hit on a freshly-built context — exactly what a UI context switch triggers —
-// otherwise reads a half-empty indexer and returns a misleading partial list (just the cluster
-// sentinel). Waiting on this one informer (a single namespaces LIST) is fast even against a remote
-// cluster, unlike WaitForCacheSync which blocks on every GVR. The default context is prewarmed, so
-// it's already synced and this returns at once.
+// WaitForNamespacesSync is WaitSettled for the namespaces informer alone: a namespace list needs only
+// that one LIST, so its caller can afford to wait longer for it than for every kind. It returns true
+// when namespaces are not watched, because there is nothing to wait for.
 func (c *Cache) WaitForNamespacesSync(ctx context.Context) bool {
 	c.mu.Lock()
 	r, ok := c.resources[namespacesGVR]
@@ -603,7 +597,7 @@ func (c *Cache) WaitForNamespacesSync(ctx context.Context) bool {
 	if !ok {
 		return true
 	}
-	return cache.WaitForCacheSync(ctx.Done(), r.Informer.HasSynced)
+	return cache.WaitForCacheSync(ctx.Done(), c.settled(r))
 }
 
 // ListNamespaces returns all cached namespace names, sorted. Returns nil if the

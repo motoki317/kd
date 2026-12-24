@@ -31,13 +31,12 @@ const ClusterScopeNamespace = kube.ClusterScope
 // Store is the read surface the API needs from a single context's informer cache.
 type Store interface {
 	ListNamespaces() []string
-	// WaitForNamespacesSync blocks until the namespaces informer has done its initial LIST (or ctx
-	// is done) so a freshly-built context serves its FULL namespace list, not a half-synced partial.
+	// WaitForNamespacesSync blocks until the namespaces informer has settled (or ctx is done), so a
+	// freshly-built context does not serve a partial list.
 	WaitForNamespacesSync(ctx context.Context) bool
-	// WaitForCacheSync blocks until every started resource informer has done its initial LIST (or ctx
-	// is done), reporting whether all synced. The namespace-health rollup waits on it briefly so a
-	// cold context summarizes a settled cache, not a half-synced one that flashes false Degraded.
-	WaitForCacheSync(ctx context.Context) bool
+	// WaitSettled blocks until every watched kind has done or failed its initial LIST (or ctx is
+	// done), so a first payload is not a half-synced partial.
+	WaitSettled(ctx context.Context) bool
 	SnapshotNamespace(namespace string) []runtime.Object
 	// SnapshotNodesAndPods returns all Nodes + all Pods cluster-wide, for the capacity (Nodes)
 	// view, which shows every namespace's pods on each node regardless of the selected namespace.
@@ -260,19 +259,23 @@ func (a *API) handleNamespaces(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	a.waitForNamespaceSync(r.Context(), store)
+	waitForNamespaceSync(r.Context(), store)
+	waitForSettledCache(r.Context(), store)
 	writeJSON(w, namespacesResponse{Namespaces: a.namespaceEntries(store)})
 }
 
-// A partial cache can make healthy namespaces look degraded. Bound both waits so a denied
-// watch cannot hold the sidebar open indefinitely.
-func (a *API) waitForNamespaceSync(ctx context.Context, store Store) {
-	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	store.WaitForNamespacesSync(waitCtx)
-	cancel()
-	syncCtx, cancelSync := context.WithTimeout(ctx, 2*time.Second)
-	store.WaitForCacheSync(syncCtx)
-	cancelSync()
+func waitForNamespaceSync(ctx context.Context, store Store) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	store.WaitForNamespacesSync(ctx)
+}
+
+// A partial cache can make healthy namespaces look degraded, and a partial snapshot replaces the
+// graph of a reconnecting tab. The bound keeps one slow LIST from holding the stream.
+func waitForSettledCache(ctx context.Context, store Store) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	store.WaitSettled(ctx)
 }
 
 // namespaceEntries builds the RBAC-filtered per-namespace health list from the cache snapshot: the

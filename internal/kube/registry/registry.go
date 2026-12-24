@@ -212,7 +212,7 @@ func (r *Registry) Prewarm(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	c.WaitForCacheSync(ctx)
+	c.WaitSettled(ctx)
 	return nil
 }
 

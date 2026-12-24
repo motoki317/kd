@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/motoki317/kd/internal/api"
 	"github.com/motoki317/kd/internal/auth"
@@ -208,6 +210,30 @@ func TestGetGraph(t *testing.T) {
 	}
 	if !contains(kinds, "Deployment") || !contains(kinds, "Pod") {
 		t.Errorf("graph kinds = %v, want Deployment and Pod", kinds)
+	}
+}
+
+// An open tab reconnects right after a restart, while the first LISTs are still running. A partial
+// snapshot would replace its graph and drop the selection.
+func TestGraphStreamWaitsForInitialSync(t *testing.T) {
+	dyn := dynamicfake.NewSimpleDynamicClient(scheme.Scheme, fixtureObjs...)
+	dyn.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		time.Sleep(300 * time.Millisecond)
+		return false, nil, nil
+	})
+	reg := registry.NewInCluster(registry.Clients{Typed: fake.NewSimpleClientset(), Dynamic: dyn},
+		store.Options{Discoverer: discovery.Static(fixtureResources)})
+	p, err := rbac.Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := api.New(api.FromRegistry(reg), rbac.NewEnforcer(p))
+	srv := httptest.NewServer(auth.Config{UserHeader: "X-Forwarded-User"}.Middleware(a.Routes()))
+	defer srv.Close()
+
+	g := readSSEEvent[graph.Graph](t, srv, ctxPath+"/namespaces/shop/graph/stream", "alice", "snapshot")
+	if !slices.ContainsFunc(g.Nodes, func(n graph.Node) bool { return n.Kind == "Pod" }) {
+		t.Errorf("first snapshot has no Pod: %d nodes", len(g.Nodes))
 	}
 }
 

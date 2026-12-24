@@ -150,7 +150,7 @@ type changingStore struct {
 
 func (s changingStore) ListNamespaces() []string                   { return []string{"shop"} }
 func (s changingStore) WaitForNamespacesSync(context.Context) bool { return true }
-func (s changingStore) WaitForCacheSync(context.Context) bool      { return true }
+func (s changingStore) WaitSettled(context.Context) bool           { return true }
 func (s changingStore) SnapshotNamespace(string) []runtime.Object  { return nil }
 func (s changingStore) Subscribe() (<-chan struct{}, func())       { return s.changes, func() {} }
 

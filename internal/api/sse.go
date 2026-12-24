@@ -31,7 +31,8 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 
 	// Wait for the informers to settle before the first push, exactly like the REST handler, so the
 	// sidebar's first paint isn't a half-synced partial that flashes false Degraded.
-	a.waitForNamespaceSync(r.Context(), store)
+	waitForNamespaceSync(r.Context(), store)
+	waitForSettledCache(r.Context(), store)
 
 	push := func() bool {
 		if !writeSSE(w, "namespaces", namespacesResponse{Namespaces: a.namespaceEntries(store)}) {
@@ -103,6 +104,7 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 
 	changes, unsubscribe := store.Subscribe()
 	defer unsubscribe()
+	waitForSettledCache(r.Context(), store)
 
 	clusterScope := ns == ClusterScopeNamespace
 	canReadPodLogs := func(podNS string) bool {
