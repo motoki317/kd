@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -139,7 +140,8 @@ func (a *API) handleResourceEventStream(w http.ResponseWriter, r *http.Request) 
 // are NOT in the informer cache (DefaultSkipKinds), so they're listed live; the cluster sentinel
 // lists across all namespaces (a cluster-scoped resource's events have no fixed namespace).
 func resourceEvents(ctx context.Context, store *viewerStore, ns, kind, name string) (events []eventEntry, found bool, err error) {
-	g := graph.Build(store.SnapshotNamespace(ns))
+	snapshot := store.SnapshotNamespace(ns)
+	g := graph.Build(snapshot)
 	rootID := g.NodeID(objectNamespace(ns), kind, name)
 	if rootID == "" {
 		return nil, false, nil
@@ -150,6 +152,7 @@ func resourceEvents(ctx context.Context, store *viewerStore, ns, kind, name stri
 	for _, id := range g.DescendantIDs(rootID) {
 		uids[id] = true
 	}
+	addKubeletUIDs(uids, snapshot)
 	eventsNS := ns
 	if eventsNS == ClusterScopeNamespace {
 		eventsNS = metav1.NamespaceAll
@@ -163,6 +166,23 @@ func resourceEvents(ctx context.Context, store *viewerStore, ns, kind, name stri
 		evs[i] = &list.Items[i]
 	}
 	return eventsFor(store.visible(evs), uids, kind, name), true, nil
+}
+
+// addKubeletUIDs adds the UIDs that a kubelet puts in events about objects it does not know from the
+// API server: a Node's own name (through Kubernetes 1.34), and a static pod's local UID.
+func addKubeletUIDs(uids map[string]bool, objs []runtime.Object) {
+	for _, obj := range objs {
+		m, err := meta.Accessor(obj)
+		if err != nil || !uids[string(m.GetUID())] {
+			continue
+		}
+		if apiVersion, kind := graph.GVKOf(obj); apiVersion == "v1" && kind == "Node" {
+			uids[m.GetName()] = true
+		}
+		if uid := m.GetAnnotations()[corev1.MirrorPodAnnotationKey]; uid != "" {
+			uids[uid] = true
+		}
+	}
 }
 
 // eventsFor collects the events whose involvedObject is in the uid set (the resource and its
