@@ -9,9 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// health normalizes a resource's status into the shared Health enum. Resources without
-// meaningful runtime health (ConfigMap, Service, ...) report Healthy by existing. The
-// human-readable status text lives in status.go; Node display fields in fields.go.
+// health treats a kind without runtime health, such as ConfigMap, as Healthy.
 func health(obj runtime.Object) Health {
 	switch o := obj.(type) {
 	case *corev1.Pod:
@@ -28,7 +26,7 @@ func health(obj runtime.Object) Health {
 		return jobHealth(o)
 	case *batchv1.CronJob:
 		if o.Spec.Suspend != nil && *o.Spec.Suspend {
-			return HealthSuspended // matches the "Suspended" status text and paused-Deployment handling
+			return HealthSuspended
 		}
 		return HealthHealthy
 	case *corev1.Node:
@@ -48,10 +46,7 @@ func health(obj runtime.Object) Health {
 	}
 }
 
-// namespaceHealth flags a Terminating namespace as Progressing — deletion is a transient state, but a
-// namespace that lingers in it (blocked by a finalizer or an undeletable resource — the classic "stuck
-// namespace") is exactly what an operator hunts for, so it should not read as a calm green Active. An
-// Active namespace is healthy by existence.
+// namespaceHealth does not hide Terminating, because a finalizer can block a namespace there forever.
 func namespaceHealth(n *corev1.Namespace) Health {
 	if n.Status.Phase == corev1.NamespaceTerminating || n.DeletionTimestamp != nil {
 		return HealthProgressing
@@ -59,9 +54,6 @@ func namespaceHealth(n *corev1.Namespace) Health {
 	return HealthHealthy
 }
 
-// namespaceStatus surfaces a namespace's phase as kubectl's STATUS column does — "Terminating" while
-// it's being deleted, "" for a healthy Active namespace (silent, since every namespace is normally
-// Active and a constant "Active" badge would be noise).
 func namespaceStatus(n *corev1.Namespace) string {
 	if n.Status.Phase == corev1.NamespaceTerminating || n.DeletionTimestamp != nil {
 		return "Terminating"
@@ -69,12 +61,8 @@ func namespaceStatus(n *corev1.Namespace) string {
 	return ""
 }
 
-// pvHealth mirrors pvcHealth for the backing volume: Available (unbound) is healthy (it exists and is
-// ready for a PVC to claim it), Bound (claimed) is healthy, Failed means the recycler/reclaimer
-// failed (Degraded). Released splits on reclaim policy: with Delete the controller is about to remove
-// it (Progressing, genuinely transient); with Retain it sits until an OPERATOR acts — clearing
-// claimRef or deleting it — so blue "in progress" would promise motion that never comes (amber
-// Suspended: paused awaiting a human, like a suspended CronJob).
+// pvHealth splits Released by reclaim policy. With Delete, the controller removes the volume soon. With
+// Retain, it waits until an operator clears claimRef or deletes it.
 func pvHealth(p *corev1.PersistentVolume) Health {
 	switch p.Status.Phase {
 	case corev1.VolumeAvailable, corev1.VolumeBound:
@@ -91,8 +79,6 @@ func pvHealth(p *corev1.PersistentVolume) Health {
 	}
 }
 
-// pvcHealth follows the claim phase: Bound is healthy, Pending is still binding (and blocks the pods
-// that mount it, so it's Progressing not green), Lost means the backing volume vanished (Degraded).
 func pvcHealth(p *corev1.PersistentVolumeClaim) Health {
 	switch p.Status.Phase {
 	case corev1.ClaimBound:
@@ -106,13 +92,8 @@ func pvcHealth(p *corev1.PersistentVolumeClaim) Health {
 	}
 }
 
-// pdbHealth keys on whether the protected workload meets the budget's floor: currentHealthy below
-// desiredHealthy means the app is under its required minimum (and voluntary disruptions are blocked) —
-// Degraded; at or above the floor it's Healthy. We deliberately do NOT key on disruptionsAllowed / the
-// DisruptionAllowed condition: that goes False for benign reasons too (a PDB targeting pods whose
-// controller lacks the scale subresource reports SyncFailed though the workload itself is fine), so it
-// would false-alarm. Before this rule PDBs fell through to the CR heuristic and read "Unknown" — noise
-// in the health tally that also hid genuinely-violated budgets.
+// pdbHealth ignores the DisruptionAllowed condition, which can be False while the workload is fine:
+// for example, SyncFailed when the pods' controller has no scale subresource.
 func pdbHealth(p *policyv1.PodDisruptionBudget) Health {
 	if p.Status.CurrentHealthy < p.Status.DesiredHealthy {
 		return HealthDegraded
@@ -120,10 +101,7 @@ func pdbHealth(p *policyv1.PodDisruptionBudget) Health {
 	return HealthHealthy
 }
 
-// nodeHealth reads a Node's conditions: Ready=False (or missing) is Degraded, as is any resource
-// pressure (Memory/Disk/PID). A cordoned (unschedulable) but otherwise-Ready node is Suspended — an
-// intentional hold for drain/maintenance, surfaced like a paused Deployment so it stands out from
-// green without alarming, while a real fault above still takes precedence. Otherwise Healthy.
+// nodeHealth shows a cordoned node as Suspended because the hold is intentional. A real fault wins.
 func nodeHealth(n *corev1.Node) Health {
 	ready := false
 	for _, c := range n.Status.Conditions {
@@ -146,13 +124,11 @@ func nodeHealth(n *corev1.Node) Health {
 }
 
 func podHealth(p *corev1.Pod) Health {
-	// Succeeded wins before any container inspection: an Argo Workflow step pod reports phase
-	// Succeeded even when its main container exited non-zero (the wait sidecar completes the
-	// pod) — that failure belongs to the Workflow's health, not the finished pod.
+	// An Argo Workflow step pod can be Succeeded with a failed main container. The Workflow reports that
+	// failure.
 	if p.Status.Phase == corev1.PodSucceeded {
 		return HealthHealthy
 	}
-	// A failing init container blocks the pod from ever starting, so it's degraded too.
 	for _, cs := range p.Status.InitContainerStatuses {
 		if containerFailing(cs) {
 			return HealthDegraded
@@ -178,10 +154,8 @@ func podHealth(p *corev1.Pod) Health {
 	}
 }
 
-// containerFailing covers both windows of a crash loop: stuck waiting (CrashLoopBackOff,
-// ImagePullBackOff, ...) AND sitting in Terminated with a non-zero exit between the crash and
-// the next backoff restart. Without the second check a crash-looping pod read blue on every
-// other status patch (kubectl shows the same window as "Error").
+// containerFailing also checks Terminated, the state between a crash and the next backoff. Without it, a
+// crash loop flickers between Degraded and Progressing.
 func containerFailing(cs corev1.ContainerStatus) bool {
 	if w := cs.State.Waiting; w != nil && isFailureReason(w.Reason) {
 		return true
@@ -210,11 +184,8 @@ func isFailureReason(reason string) bool {
 	}
 }
 
-// deploymentHealth is replica-count health plus the two states counts alone can't express: a paused
-// rollout is deliberately held (Suspended), and a rollout whose progress deadline expired has been
-// abandoned by the controller (Degraded) even while old replicas keep the count looking Healthy —
-// otherwise it would read Progressing forever, hiding a failed deploy. Matches `kubectl rollout
-// status` failing and ArgoCD.
+// deploymentHealth reports an expired progress deadline as Degraded even while old replicas serve, like
+// `kubectl rollout status` and ArgoCD.
 func deploymentHealth(d *appsv1.Deployment) Health {
 	if d.Spec.Paused {
 		return HealthSuspended
@@ -227,9 +198,8 @@ func deploymentHealth(d *appsv1.Deployment) Health {
 	return replicaHealth(d.Status.Replicas, d.Status.ReadyReplicas, d.Status.UpdatedReplicas, desiredReplicas(d.Spec.Replicas))
 }
 
-// replicaSetHealth is replicaHealth plus ReplicaFailure: an RS that cannot create its pods at
-// all (quota exhausted, missing ServiceAccount, admission denial) declares it via this condition,
-// and with no pods to carry their own red it would otherwise read Progressing forever.
+// replicaSetHealth reads ReplicaFailure because a ReplicaSet that cannot create pods has no failing pod
+// to show the fault.
 func replicaSetHealth(rs *appsv1.ReplicaSet) Health {
 	for _, c := range rs.Status.Conditions {
 		if c.Type == appsv1.ReplicaSetReplicaFailure && c.Status == corev1.ConditionTrue {
@@ -239,9 +209,8 @@ func replicaSetHealth(rs *appsv1.ReplicaSet) Health {
 	return replicaHealth(rs.Status.Replicas, rs.Status.ReadyReplicas, rs.Status.ReadyReplicas, desiredReplicas(rs.Spec.Replicas))
 }
 
-// statefulSetHealth is replicaHealth that expects updates only where the strategy makes them: pods below
-// a partition, and every pod under OnDelete, keep the old revision until an operator acts. Matches
-// ArgoCD.
+// Pods below a partition, and every pod under OnDelete, keep the old revision until an operator acts.
+// ArgoCD does the same.
 func statefulSetHealth(s *appsv1.StatefulSet) Health {
 	desired := desiredReplicas(s.Spec.Replicas)
 	updated := s.Status.UpdatedReplicas
@@ -254,12 +223,8 @@ func statefulSetHealth(s *appsv1.StatefulSet) Health {
 	return replicaHealth(s.Status.Replicas, s.Status.ReadyReplicas, updated, desired)
 }
 
-// replicaHealth never reports Degraded: a fresh rollout (pods pulling images, a StatefulSet
-// booting pod-0 under OrderedReady) is count-indistinguishable from a total outage, so red on
-// ready==0 false-alarmed every deploy-from-zero. The genuine failures are declared elsewhere and
-// keep their red — failing pods themselves (CrashLoopBackOff & co), a Deployment's
-// ProgressDeadlineExceeded, an RS's ReplicaFailure — matching ArgoCD, which never derives
-// Degraded from workload counts.
+// replicaHealth never reports Degraded, because a fresh rollout and an outage have the same counts. See
+// docs/ADR/20260611-workload-counts-never-degraded.md.
 func replicaHealth(current, ready, updated, desired int32) Health {
 	if desired == 0 {
 		return HealthHealthy
@@ -270,9 +235,7 @@ func replicaHealth(current, ready, updated, desired int32) Health {
 	return HealthProgressing
 }
 
-// daemonSetHealth follows the same rule as replicaHealth: counts make Progressing, never
-// Degraded — only the agent pods know whether "0 ready" is a node-wide image pull or a crash. Under
-// OnDelete the outdated pods wait for an operator, so only readiness counts.
+// Under OnDelete, outdated pods wait for an operator, so only readiness counts.
 func daemonSetHealth(d *appsv1.DaemonSet) Health {
 	desired := d.Status.DesiredNumberScheduled
 	if desired == 0 {
@@ -297,8 +260,6 @@ func jobHealth(j *batchv1.Job) Health {
 			return HealthDegraded
 		}
 	}
-	// A suspended Job is intentionally paused, not unhealthy — treat it like a paused
-	// Deployment or suspended CronJob rather than the Progressing fallthrough.
 	if j.Spec.Suspend != nil && *j.Spec.Suspend {
 		return HealthSuspended
 	}

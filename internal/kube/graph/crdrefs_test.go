@@ -8,10 +8,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// TestCuratedRefEdges_CertManager exercises one curated registry entry end-to-end: a
-// Certificate with issuerRef + secretName produces an EdgeRefers to the Issuer and to the
-// rendered Secret. Anchors the registry's contract — adding a new vendor schema means
-// adding a similar focused fixture here.
 func TestCuratedRefEdges_CertManager(t *testing.T) {
 	cert := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "cert-manager.io/v1",
@@ -52,8 +48,7 @@ func TestCuratedRefEdges_CertManager(t *testing.T) {
 	}
 }
 
-// A reference that names its kind must not link a same-named object of another kind: a Certificate on
-// ClusterIssuer "letsencrypt" has nothing to do with a local Issuer "letsencrypt".
+// A ClusterIssuer and a local Issuer can have the same name.
 func TestCuratedRefEdges_HonorsKind(t *testing.T) {
 	obj := func(apiVersion, kind, name string, spec map[string]any) runtime.Object {
 		return &unstructured.Unstructured{Object: map[string]any{
@@ -82,9 +77,7 @@ func TestCuratedRefEdges_HonorsKind(t *testing.T) {
 	}
 }
 
-// TestConventionRefEdges_GenericRef proves the convention scanner finds a {name, kind}
-// reference in an arbitrary CR's spec, without per-CRD config. Uses a made-up CR so the
-// curated registry can't accidentally claim the edge.
+// The kind is fictional, so that no curated rule applies.
 func TestConventionRefEdges_GenericRef(t *testing.T) {
 	cr := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "example.com/v1",
@@ -116,9 +109,6 @@ func TestConventionRefEdges_GenericRef(t *testing.T) {
 	}
 }
 
-// TestGatewayRouteEdges proves a Gateway API HTTPRoute links to its backend Services as EdgeRoutes
-// (the Ingress's networking category, not the generic EdgeRefers), including a kind-less backendRef
-// (Service is the default — the shape the convention scanner can't link) and a cross-namespace ref.
 func TestGatewayRouteEdges(t *testing.T) {
 	hr := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "gateway.networking.k8s.io/v1",
@@ -127,9 +117,9 @@ func TestGatewayRouteEdges(t *testing.T) {
 		"spec": map[string]any{
 			"rules": []any{
 				map[string]any{"backendRefs": []any{
-					map[string]any{"name": "api-svc", "port": int64(8080)},                    // kind-less → defaults to Service
-					map[string]any{"name": "shared", "kind": "Service", "namespace": "infra"}, // cross-namespace
-					map[string]any{"name": "bucket", "kind": "Bucket"},                        // non-Service backend → no node, skipped
+					map[string]any{"name": "api-svc", "port": int64(8080)}, // no kind means Service
+					map[string]any{"name": "shared", "kind": "Service", "namespace": "infra"},
+					map[string]any{"name": "bucket", "kind": "Bucket"},
 				}},
 			},
 		},
@@ -150,8 +140,7 @@ func TestGatewayRouteEdges(t *testing.T) {
 	if !hasEdge(g, EdgeRoutes, "HTTPRoute", "store", "Service", "shared") {
 		t.Errorf("missing cross-namespace EdgeRoutes to Service/shared; edges = %+v", g.Edges)
 	}
-	// The route's backends are its whole ref surface, so the generic scanner must not also fire
-	// (it would double-emit the explicit kind:Service ref as EdgeRefers).
+	// The convention scanner would repeat the explicit Service backendRef.
 	for _, e := range g.Edges {
 		if e.Type == EdgeRefers {
 			t.Errorf("unexpected EdgeRefers from a Gateway route (generic scanner should be skipped): %+v", e)
@@ -159,8 +148,6 @@ func TestGatewayRouteEdges(t *testing.T) {
 	}
 }
 
-// TestTraefikIngressRouteEdges proves a Traefik IngressRoute links to the Kubernetes Services in its
-// spec.routes[].services as EdgeRoutes (the Network category), skipping a TraefikService backend.
 func TestTraefikIngressRouteEdges(t *testing.T) {
 	ir := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "traefik.io/v1alpha1",
@@ -170,7 +157,7 @@ func TestTraefikIngressRouteEdges(t *testing.T) {
 			"routes": []any{
 				map[string]any{"match": "Host(`a`)", "services": []any{
 					map[string]any{"name": "api-svc", "port": int64(80)},
-					map[string]any{"name": "split", "kind": "TraefikService"},             // not a Service node → skipped
+					map[string]any{"name": "split", "kind": "TraefikService"},
 					map[string]any{"name": "web", "namespace": "edge", "port": int64(80)}, // not shop's own "web"
 				}},
 			},
@@ -196,9 +183,6 @@ func TestTraefikIngressRouteEdges(t *testing.T) {
 	}
 }
 
-// TestServiceMonitorScrapesEdges proves a ServiceMonitor/VMServiceScrape links to the Services its
-// selector matches (EdgeScrapes), honoring the namespaceSelector so a scrape aimed only at other
-// namespaces doesn't draw a spurious edge to a same-labelled local Service.
 func TestServiceMonitorScrapesEdges(t *testing.T) {
 	sm := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
@@ -209,7 +193,6 @@ func TestServiceMonitorScrapesEdges(t *testing.T) {
 			"endpoints":         []any{map[string]any{"port": "http"}},
 		},
 	}}
-	// Same label match, but its namespaceSelector targets only another namespace → no local edge.
 	elsewhere := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "operator.victoriametrics.com/v1beta1", "kind": "VMServiceScrape",
 		"metadata": map[string]any{"name": "elsewhere", "namespace": "shop", "uid": "vm-uid"},
@@ -239,9 +222,6 @@ func TestServiceMonitorScrapesEdges(t *testing.T) {
 	}
 }
 
-// TestConventionRefEdges_IgnoresNameValuePair proves the scanner doesn't mistake a
-// generic name/value parameter for a reference (Workflow.spec.arguments[].parameters
-// have name+value; they aren't refs).
 func TestConventionRefEdges_IgnoresNameValuePair(t *testing.T) {
 	cr := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1",
@@ -263,13 +243,6 @@ func TestConventionRefEdges_IgnoresNameValuePair(t *testing.T) {
 	}
 }
 
-// nodeByID is the inverse of the existing nodeByName helper; we look up the target end of
-// an edge to assert on it.
-// TestArgoWorkflowTemplateRefs pins the Argo lineage shaping: a CronWorkflow-owned Workflow's
-// direct WorkflowTemplate edge is suppressed (the cron roots it instead), the CronWorkflow itself
-// links to the template (nested workflowSpec path), and a standalone Workflow keeps its edge. The
-// net is a clean template → cronworkflow → workflows tree instead of two-parent workflows that
-// fold under neither mechanism.
 func TestArgoWorkflowTemplateRefs(t *testing.T) {
 	tmpl := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1", "kind": "WorkflowTemplate",
@@ -313,8 +286,6 @@ func TestArgoWorkflowTemplateRefs(t *testing.T) {
 	if !refersToTmpl("Workflow") {
 		t.Error("a standalone (unowned) Workflow should still reference its WorkflowTemplate")
 	}
-	// The owned Workflow's direct template edge must be gone (the only Workflow→Template edge left
-	// is the standalone one). Assert exactly one such edge, and that it's NOT the owned workflow's.
 	for _, e := range g.Edges {
 		if e.Type == EdgeRefers && e.From == "owned-uid" {
 			t.Error("a controller-owned Workflow must not emit its own WorkflowTemplate edge")
@@ -331,33 +302,24 @@ func nodeByID(g *Graph, id string) *Node {
 	return nil
 }
 
-// TestAsConventionRef pins the heuristic that decides whether an arbitrary nested map is a
-// cross-resource reference (name + optional kind/group/namespace) vs a structural block or a plain
-// name/value parameter. The edge tests exercise it end-to-end; this covers the guard branches
-// directly so each rejection reason is independently anchored.
 func TestAsConventionRef(t *testing.T) {
 	if _, ok := asConventionRef(map[string]any{}); ok {
 		t.Error("a map without a name is not a ref")
 	}
-	// Any structural key disqualifies it — those maps are the resource's own body, not a reference.
 	for _, blocker := range []string{"spec", "status", "metadata", "data"} {
 		if _, ok := asConventionRef(map[string]any{"name": "x", blocker: map[string]any{}}); ok {
 			t.Errorf("a map carrying %q is a body, not a ref", blocker)
 		}
 	}
-	// Bare name is a valid ref (kind resolved later from context).
 	if ref, ok := asConventionRef(map[string]any{"name": "db"}); !ok || ref.name != "db" {
 		t.Errorf("bare name = (%+v, %v), want a ref named db", ref, ok)
 	}
-	// A full ref populates kind and namespace.
 	if ref, _ := asConventionRef(map[string]any{"name": "db", "kind": "Secret", "apiGroup": "v1", "namespace": "ns"}); ref.kind != "Secret" || ref.namespace != "ns" {
 		t.Errorf("full ref = %+v, want kind/namespace populated", ref)
 	}
-	// A name+value pair with no kind is a parameter (e.g. a Workflow argument), not a ref.
 	if _, ok := asConventionRef(map[string]any{"name": "p", "value": "literal"}); ok {
 		t.Error("name+value without kind is a parameter, not a ref")
 	}
-	// But a name+value that ALSO names a kind is still a ref (the kind disambiguates).
 	if ref, ok := asConventionRef(map[string]any{"name": "p", "value": "x", "kind": "Thing"}); !ok || ref.kind != "Thing" {
 		t.Errorf("name+value+kind = (%+v, %v), want a ref of kind Thing", ref, ok)
 	}

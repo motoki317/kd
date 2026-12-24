@@ -41,7 +41,7 @@ func TestDiff(t *testing.T) {
 	}
 	next := &Graph{
 		Nodes: []Node{
-			{ID: "a", Kind: "Pod", Name: "a", Health: HealthDegraded}, // changed health
+			{ID: "a", Kind: "Pod", Name: "a", Health: HealthDegraded}, // changed
 			{ID: "c", Kind: "Pod", Name: "c", Health: HealthHealthy},  // added; b removed
 		},
 		Edges: []Edge{
@@ -73,8 +73,7 @@ func TestDiff(t *testing.T) {
 	}
 }
 
-// A rebuild allocates new pointers, slices, and maps, so Diff must compare a node by value and still
-// report a change behind a pointer.
+// Every rebuild allocates new pointers, slices, and maps.
 func TestDiffComparesNodesByValue(t *testing.T) {
 	node := func(cpu int64) Node {
 		return Node{ID: "a", Labels: map[string]string{"app": "x"}, Images: []string{"img:1"},

@@ -6,83 +6,46 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// CR-defined references are the relationships kd can't get from ownerReferences alone:
-// a Workflow → WorkflowTemplate, a Certificate → Issuer, an ExternalSecret → SecretStore.
-// kd infers them two ways, in priority order:
-//
-//  1. A curated registry of well-known schemas (crdRefRules) hard-codes the field path +
-//     target kind for the vendor CRDs operators most commonly run. These are tested
-//     individually, so the rendering is deterministic.
-//
-//  2. A convention scanner walks the CR's spec for fields that match the
-//     {name, kind?, apiGroup?, namespace?} reference shape Kubernetes vendors converged on
-//     (ObjectReference / LocalObjectReference / TypedLocalObjectReference / *Ref). It
-//     catches the long tail of CRDs no one's curated for, with a deliberate heuristic.
-//
-// Both produce EdgeRefers edges; the renderer styles them subtler than ownership edges so
-// the topology backbone (Deployment→ReplicaSet→Pod) stays the primary read.
+// References outside ownerReferences come from two sources: rules for common vendor schemas
+// (crdRefRules), then a scan for the {name, kind, …} shape that most other CRDs use.
 
-// crdRefRule describes a curated reference field on a specific CR kind.
 type crdRefRule struct {
-	// fromGroup / fromKind identify the CR this rule applies to. Group "" means any group.
 	fromGroup string
 	fromKind  string
-	// jsonPath is the dotted path into u.Object below "spec". Wildcards aren't supported
-	// for v1 — operators with array-of-refs (Workflow templateRef inside steps) need a
-	// dedicated rule per shape, or fall back to the convention scanner.
+	// jsonPath is relative to spec and cannot go through arrays.
 	jsonPath []string
 	// toKind must be a namespaced kind: the target resolves only in the referrer's namespace, and a
 	// namespace snapshot never includes a ClusterIssuer or ClusterSecretStore for a reference.
 	toKind string
-	// skipIfOwned drops this edge when the CR is controller-owned, because its owner already roots
-	// it in the tree and the owner carries the same reference. A CronWorkflow-created Workflow both
-	// is owned by the cron AND copies its workflowTemplateRef; without this it gets two parents
-	// (cron + template) and folds under neither. Suppressing the direct template edge collapses it
-	// to a single-parent leaf under the cron (template → cron → workflows), which folds cleanly.
+	// skipIfOwned prevents a second parent. A CronWorkflow owns its Workflows and has the same template
+	// reference, so the tree is template → cron → workflows.
 	skipIfOwned bool
 }
 
-// crdRefRules is the v1 curated registry. Kept small and focused so each rule has a clear
-// purpose; new entries should pair with a fixture test in crdrefs_test.go.
 var crdRefRules = []crdRefRule{
-	// Argo Workflows: a Workflow references a WorkflowTemplate for templates it doesn't define
-	// inline. Suppressed when the Workflow is controller-owned (created by a CronWorkflow), which
-	// roots it under the cron instead — the cron carries the same template link (rule below).
 	{fromGroup: "argoproj.io", fromKind: "Workflow",
 		jsonPath: []string{"workflowTemplateRef", "name"},
 		toKind:   "WorkflowTemplate.argoproj.io", skipIfOwned: true},
-	// A CronWorkflow references the template it instantiates (nested under spec.workflowSpec), so
-	// the template still anchors the tree (template → cronworkflow → workflows) even though each
-	// owned Workflow's own template edge is suppressed.
 	{fromGroup: "argoproj.io", fromKind: "CronWorkflow",
 		jsonPath: []string{"workflowSpec", "workflowTemplateRef", "name"},
 		toKind:   "WorkflowTemplate.argoproj.io"},
-	// cert-manager: a Certificate references its issuer through spec.issuerRef.
 	{fromGroup: "cert-manager.io", fromKind: "Certificate",
 		jsonPath: []string{"issuerRef", "name"},
 		toKind:   "Issuer.cert-manager.io"},
-	// cert-manager: a Certificate writes its rendered TLS material into a Secret it names.
 	{fromGroup: "cert-manager.io", fromKind: "Certificate",
 		jsonPath: []string{"secretName"},
 		toKind:   "Secret"},
-	// external-secrets.io: an ExternalSecret references a SecretStore for the backend, and
-	// writes into a target Secret.
 	{fromGroup: "external-secrets.io", fromKind: "ExternalSecret",
 		jsonPath: []string{"secretStoreRef", "name"},
 		toKind:   "SecretStore.external-secrets.io"},
 	{fromGroup: "external-secrets.io", fromKind: "ExternalSecret",
 		jsonPath: []string{"target", "name"},
 		toKind:   "Secret"},
-	// ArgoCD: an Application points at a destination namespace + project, and references a
-	// project (an AppProject CR in the same namespace, usually "argocd").
 	{fromGroup: "argoproj.io", fromKind: "Application",
 		jsonPath: []string{"project"},
 		toKind:   "AppProject.argoproj.io"},
 }
 
-// hasControllerOwner reports whether the object has a controller ownerReference — i.e. something
-// created and manages it (a CronWorkflow owning its Workflows). Used to suppress redundant ref
-// edges whose information the owner already carries.
 func hasControllerOwner(u *unstructured.Unstructured) bool {
 	for _, or := range u.GetOwnerReferences() {
 		if or.Controller != nil && *or.Controller {
@@ -92,9 +55,6 @@ func hasControllerOwner(u *unstructured.Unstructured) bool {
 	return false
 }
 
-// curatedRefEdges runs the curated registry against one CR and returns the edges it
-// produces. Unknown kinds (no rule matches) get no curated edges; the convention scanner
-// picks up the slack.
 func (b *edgeBuilder) curatedRefEdges(fromID string, u *unstructured.Unstructured) {
 	gvk := u.GroupVersionKind()
 	owned := hasControllerOwner(u)
@@ -112,7 +72,7 @@ func (b *edgeBuilder) curatedRefEdges(fromID string, u *unstructured.Unstructure
 		}
 		path[len(path)-1] = "kind"
 		if kind, _, _ := unstructured.NestedString(u.Object, path...); kind != "" && !strings.HasPrefix(rule.toKind, kind+".") {
-			continue // names another kind, such as a ClusterIssuer that shares the Issuer's name
+			continue // for example, a ClusterIssuer that shares the Issuer's name
 		}
 		path[len(path)-1] = "clusterScope"
 		if clusterScoped, _, _ := unstructured.NestedBool(u.Object, path...); clusterScoped {
@@ -122,13 +82,8 @@ func (b *edgeBuilder) curatedRefEdges(fromID string, u *unstructured.Unstructure
 	}
 }
 
-// conventionRefEdges scans spec recursively for objects matching the conventional reference
-// shape — a map with a "name" string field plus optional "kind"/"apiGroup"/"namespace"
-// peers — and emits one EdgeRefers edge per resolved target. Walks bounded by maxDepth so
-// a pathological CR can't run away with the build.
-//
-// The shape covers ObjectReference, LocalObjectReference, TypedLocalObjectReference, and
-// the long-tail of vendor *Ref / *SecretRef / *ConfigMapRef fields without per-kind config.
+// conventionRefEdges links every {name, kind} map in spec, so that vendor *Ref fields need no rule.
+// maxDepth stops it on a pathological object.
 func (b *edgeBuilder) conventionRefEdges(fromID string, u *unstructured.Unstructured) {
 	spec, found, err := unstructured.NestedFieldNoCopy(u.Object, "spec")
 	if err != nil || !found {
@@ -148,7 +103,7 @@ func (b *edgeBuilder) conventionRefEdges(fromID string, u *unstructured.Unstruct
 					toNS = u.GetNamespace()
 				}
 				if toKind == "" {
-					return // an untyped "name" alone is too ambiguous to link
+					return // a name alone is too ambiguous to link
 				}
 				group, explicit := v["apiGroup"].(string)
 				if !explicit {
@@ -164,7 +119,7 @@ func (b *edgeBuilder) conventionRefEdges(fromID string, u *unstructured.Unstruct
 				} else if to := b.idx.unique[indexKey(toKind, toNS, toName)]; to != "" {
 					b.add(Edge{From: fromID, To: to, Type: EdgeRefers})
 				}
-				return // matched as a leaf reference; don't keep descending into it
+				return
 			}
 			for _, child := range v {
 				walk(child, depth+1)
@@ -178,11 +133,6 @@ func (b *edgeBuilder) conventionRefEdges(fromID string, u *unstructured.Unstruct
 	walk(spec, 0)
 }
 
-// asConventionRef detects a {name [, kind, namespace]} map. Requires "name" to be a non-empty
-// string; kind/namespace are optional. Returns false for maps that happen to have a "name" field
-// but also carry non-ref fields (presence of "spec"/"status"/"metadata"/"data" rules out a leaf
-// ref — it's a top-level object inside the CR), so we don't mistake an embedded workload spec for a
-// reference.
 type conventionRef struct{ kind, name, namespace string }
 
 func asConventionRef(m map[string]any) (conventionRef, bool) {
@@ -190,6 +140,7 @@ func asConventionRef(m map[string]any) (conventionRef, bool) {
 	if name == "" {
 		return conventionRef{}, false
 	}
+	// A map with one of these keys is an object inside the CR, not a reference.
 	for _, blocker := range []string{"spec", "status", "metadata", "data"} {
 		if _, has := m[blocker]; has {
 			return conventionRef{}, false
@@ -202,8 +153,7 @@ func asConventionRef(m map[string]any) (conventionRef, bool) {
 	if ns, ok := m["namespace"].(string); ok {
 		ref.namespace = ns
 	}
-	// Drop refs that look like generic name-value pairs (e.g. a Workflow.spec.arguments
-	// parameter has "name" + "value"). Heuristic: a real ref doesn't carry a "value" key.
+	// A name with a value is a parameter, such as a Workflow argument.
 	if _, hasValue := m["value"]; hasValue && ref.kind == "" {
 		return conventionRef{}, false
 	}

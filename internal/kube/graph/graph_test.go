@@ -11,7 +11,6 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 )
 
-// decodeFixture parses a multi-document YAML string into typed Kubernetes objects.
 func decodeFixture(t *testing.T, yaml string) []runtime.Object {
 	t.Helper()
 	decode := scheme.Codecs.UniversalDeserializer().Decode
@@ -29,7 +28,6 @@ func decodeFixture(t *testing.T, yaml string) []runtime.Object {
 	return objs
 }
 
-// nodeByName finds a node by kind+name for assertions.
 func nodeByName(g *Graph, kind, name string) *Node {
 	for i := range g.Nodes {
 		if g.Nodes[i].Kind == kind && g.Nodes[i].Name == name {
@@ -39,7 +37,6 @@ func nodeByName(g *Graph, kind, name string) *Node {
 	return nil
 }
 
-// hasEdge reports whether an edge of the given type connects the named nodes.
 func hasEdge(g *Graph, typ EdgeType, fromKind, fromName, toKind, toName string) bool {
 	from := nodeByName(g, fromKind, fromName)
 	to := nodeByName(g, toKind, toName)
@@ -123,7 +120,6 @@ func TestBuildOwnershipTree(t *testing.T) {
 		t.Fatalf("nodes = %d, want 4", len(g.Nodes))
 	}
 
-	// ownerReference edges form the Deployment -> ReplicaSet -> Pod tree.
 	if !hasEdge(g, EdgeOwner, "Deployment", "web", "ReplicaSet", "web-abc") {
 		t.Error("missing Deployment -> ReplicaSet owner edge")
 	}
@@ -134,7 +130,6 @@ func TestBuildOwnershipTree(t *testing.T) {
 		t.Error("missing ReplicaSet -> Pod owner edge (pod2)")
 	}
 
-	// Node identity and metadata.
 	pod1 := nodeByName(g, "Pod", "web-abc-1")
 	if pod1 == nil {
 		t.Fatal("pod1 node missing")
@@ -146,7 +141,6 @@ func TestBuildOwnershipTree(t *testing.T) {
 		t.Errorf("pod1 namespace = %q, want shop", pod1.Namespace)
 	}
 
-	// Health: ready pod is Healthy, pending pod is Progressing, fully-available deployment is Healthy.
 	if pod1.Health != HealthHealthy {
 		t.Errorf("ready pod health = %q, want Healthy", pod1.Health)
 	}
@@ -158,8 +152,6 @@ func TestBuildOwnershipTree(t *testing.T) {
 	}
 }
 
-// supersededRSFixture is a Deployment with one live ReplicaSet (1 pod) and two old revisions
-// scaled to zero — the noise that dominates real namespaces.
 const supersededRSFixture = `
 apiVersion: apps/v1
 kind: Deployment
@@ -248,7 +240,6 @@ status:
 func TestBuildDropsSupersededReplicaSets(t *testing.T) {
 	g := Build(decodeFixture(t, supersededRSFixture))
 
-	// The two zero-replica old revisions are gone; the live RS and its pod remain.
 	for _, name := range []string{"web-old-1", "web-old-2"} {
 		if nodeByName(g, "ReplicaSet", name) != nil {
 			t.Errorf("superseded ReplicaSet %q should be dropped", name)
@@ -260,7 +251,6 @@ func TestBuildDropsSupersededReplicaSets(t *testing.T) {
 	if nodeByName(g, "Pod", "web-live-1") == nil {
 		t.Error("live pod should be kept")
 	}
-	// Deployment -> live RS -> Pod tree stays intact; no edges dangle to dropped nodes.
 	if !hasEdge(g, EdgeOwner, "Deployment", "web", "ReplicaSet", "web-live") {
 		t.Error("missing Deployment -> live ReplicaSet edge")
 	}
@@ -269,8 +259,6 @@ func TestBuildDropsSupersededReplicaSets(t *testing.T) {
 	}
 }
 
-// completedPodsFixture has a finished controller-owned pod (a workflow/job leftover), a failed
-// controller-owned pod, and a bare succeeded pod with no owner.
 const completedPodsFixture = `
 apiVersion: v1
 kind: Pod
@@ -326,8 +314,8 @@ func TestBuildDropsFinishedControllerPods(t *testing.T) {
 	}
 }
 
-// Diff compares whole nodes, so an unstable order or a nil-versus-empty slice between two builds of
-// the same objects would stream patches on an idle cluster.
+// Diff compares whole nodes, so an unstable slice order or a nil-versus-empty slice in a node would
+// stream patches on an idle cluster.
 func TestBuildIsDeterministic(t *testing.T) {
 	for name, fixture := range map[string]string{
 		"ownership": ownershipFixture, "superseded": supersededRSFixture, "relationships": relationshipsFixture,

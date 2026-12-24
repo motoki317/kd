@@ -252,10 +252,6 @@ status:
 	}
 }
 
-// GVKOf recovers an object's kind+apiVersion from the Go type when TypeMeta is empty — the
-// shape every object has coming off an informer lister. It powers the manifest handler (stamping
-// apiVersion/kind back onto served YAML) and cross-package classification, so the per-type mapping
-// must be exact across groups (core, apps, batch, networking, rbac).
 func TestGVKOf(t *testing.T) {
 	cases := []struct {
 		obj          runtime.Object
@@ -282,9 +278,9 @@ func TestGVKOf(t *testing.T) {
 		{&rbacv1.RoleBinding{}, "RoleBinding", "rbac.authorization.k8s.io/v1"},
 		{&rbacv1.ClusterRole{}, "ClusterRole", "rbac.authorization.k8s.io/v1"},
 		{&rbacv1.ClusterRoleBinding{}, "ClusterRoleBinding", "rbac.authorization.k8s.io/v1"},
-		// TypeMeta wins when set, so a kind without a Go mapping still classifies.
+		// TypeMeta wins, so a kind without a Go mapping still has a name.
 		{cr("coordination.k8s.io/v1", "Lease", nil), "Lease", "coordination.k8s.io/v1"},
-		// Neither TypeMeta nor a mapping: the empty kind makes Build skip the object.
+		// Build skips an object with an empty kind.
 		{&corev1.Binding{}, "", ""},
 	}
 	for _, c := range cases {
@@ -295,9 +291,6 @@ func TestGVKOf(t *testing.T) {
 	}
 }
 
-// creationTime renders the RFC3339 UTC age stamp, empty when unset; nodeID prefers the object UID
-// and falls back to a stable synthetic kind/ns/name so an object missing its UID still gets a
-// deterministic id (no collisions, survives across snapshots).
 func TestCreationTimeAndNodeID(t *testing.T) {
 	if got := creationTime(&corev1.Pod{}); got != "" {
 		t.Errorf("creationTime(unset) = %q, want empty", got)

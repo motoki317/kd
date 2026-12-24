@@ -6,7 +6,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// cr builds an unstructured CR of the given apiVersion/kind with an optional status map.
 func cr(apiVersion, kind string, status map[string]any) *unstructured.Unstructured {
 	obj := map[string]any{
 		"apiVersion": apiVersion,
@@ -31,10 +30,6 @@ func cond(typ, status string) map[string]any {
 	return map[string]any{"type": typ, "status": status}
 }
 
-// TestCRStatusUnknownHint asserts that a CR with Unknown health (conditions present but
-// uninterpretable) carries "unknown state" as its status text, so the topology card is not
-// silently blank when the health dot shows grey — while a healthy-by-existence CR stays silent.
-// Uses a generic group/kind so it exercises the catch-all heuristic, not a per-kind rule.
 func TestCRStatusUnknownHint(t *testing.T) {
 	uninterpretable := cr("example.com/v1", "Widget", map[string]any{
 		"conditions": conds(cond("Reconciled", "True")),
@@ -48,10 +43,6 @@ func TestCRStatusUnknownHint(t *testing.T) {
 	}
 }
 
-// TestCRHealthFromConditions covers the catch-all heuristic kd uses for a CR with no per-kind
-// rule. The contract: a Ready/Available condition drives the result; no conditions falls back to
-// Healthy (existence == health); conditions present but neither Ready nor Available → Unknown so
-// we don't gloss as Healthy. A generic group/kind is used so no dedicated rule intercepts it.
 func TestCRHealthFromConditions(t *testing.T) {
 	tests := []struct {
 		name string
@@ -78,10 +69,6 @@ func TestCRHealthFromConditions(t *testing.T) {
 	}
 }
 
-// TestCRConditionMessage proves a degraded CR's "why" — the message on its not-True Ready/Available
-// condition (where cert-manager, external-secrets, etc. put it) — is surfaced as the Node message,
-// falling back from the top-level status.message that most CRs don't set. A True condition carries no
-// "why". Asserts through statusMessage (the integration), with h forced non-Healthy as Build computes.
 func TestCRConditionMessage(t *testing.T) {
 	condM := func(typ, status, msg string) map[string]any {
 		return map[string]any{"type": typ, "status": status, "message": msg}
@@ -92,7 +79,6 @@ func TestCRConditionMessage(t *testing.T) {
 	if got := statusMessage(degraded, HealthDegraded); got != "Issuing certificate as Secret does not exist" {
 		t.Errorf("statusMessage(degraded CR) = %q, want the condition message", got)
 	}
-	// A top-level status.message wins over the condition message when both are present.
 	both := cr("example.com/v1", "Widget", map[string]any{
 		"message":    "top-level reason",
 		"conditions": conds(condM("Ready", "False", "condition reason")),
@@ -100,7 +86,6 @@ func TestCRConditionMessage(t *testing.T) {
 	if got := statusMessage(both, HealthDegraded); got != "top-level reason" {
 		t.Errorf("statusMessage = %q, want the top-level status.message to win", got)
 	}
-	// A True Ready condition has no "why"; a healthy CR yields no message regardless.
 	ready := cr("example.com/v1", "Widget", map[string]any{"conditions": conds(condM("Ready", "True", "all good"))})
 	if got := statusMessage(ready, HealthDegraded); got != "" {
 		t.Errorf("statusMessage(True condition) = %q, want empty", got)
@@ -110,17 +95,12 @@ func TestCRConditionMessage(t *testing.T) {
 	}
 }
 
-// TestArgoWorkflowMessage proves a failed Argo Workflow's drawer shows the LEAF step's real error,
-// not the top-level "child '<id>' failed" propagation pointer. Models the real staging shape: a DAG
-// node + a step node both forward the failure, while the Pod leaf "migrate-dry-run" carries the
-// actual "main: Error (exit code 1)". The Pod leaf must win; a Workflow that fails with no leaf
-// message must keep the top-level pointer; non-Workflow CRs must be untouched.
+// The DAG node and the step node both forward the failure of the Pod leaf.
 func TestArgoWorkflowMessage(t *testing.T) {
 	node := func(typ, phase, name, msg, fin string) map[string]any {
 		return map[string]any{"type": typ, "phase": phase, "displayName": name, "message": msg, "finishedAt": fin}
 	}
-	// nodeN also sets the hierarchical name field, which carries the ".onExit"/".hooks." marker that
-	// distinguishes an exit-handler/lifecycle-hook leaf from a primary-pipeline one.
+	// Argo marks exit handlers and hooks in name (".onExit", ".hooks."), not in displayName.
 	nodeN := func(typ, phase, display, name, msg, fin string) map[string]any {
 		return map[string]any{"type": typ, "phase": phase, "displayName": display, "name": name, "message": msg, "finishedAt": fin}
 	}
@@ -138,7 +118,6 @@ func TestArgoWorkflowMessage(t *testing.T) {
 	if got := statusMessage(withLeaf, HealthDegraded); got != "migrate-dry-run: main: Error (exit code 1)" {
 		t.Errorf("statusMessage = %q, want the failed Pod leaf's error, not the child pointer", got)
 	}
-	// A Pod leaf outranks a parent step that happens to carry its own non-pointer message.
 	podOverStep := cr(ver, "Workflow", map[string]any{
 		"phase":   "Failed",
 		"message": "child 'wf-pod' failed",
@@ -150,10 +129,7 @@ func TestArgoWorkflowMessage(t *testing.T) {
 	if got := statusMessage(podOverStep, HealthDegraded); got != "compile: exec format error" {
 		t.Errorf("statusMessage = %q, want the Pod leaf over the parent step", got)
 	}
-	// An onExit / lifecycle-hook leaf runs AFTER and reports ON the real failure; its own error (a
-	// notifier that itself can't reach the API) must not eclipse the primary step's error even though
-	// it finished later — otherwise the operator triages a red-herring RBAC denial instead of the job
-	// that actually failed. This is the real staging-cluster auth-sync case.
+	// The failing notifier finishes after the step that it reports on.
 	hookAfterMain := cr(ver, "Workflow", map[string]any{
 		"phase":   "Failed",
 		"message": "child 'wf-main' failed",
@@ -165,7 +141,7 @@ func TestArgoWorkflowMessage(t *testing.T) {
 	if got := statusMessage(hookAfterMain, HealthDegraded); got != "auth-sync-apply: main: Error (exit code 1)" {
 		t.Errorf("statusMessage = %q, want the primary step's error, not the later onExit hook's", got)
 	}
-	// No leaf message (status offloaded/compressed) → keep the top-level pointer rather than blanking.
+	// An offloaded or compressed status has no nodes.
 	noLeaf := cr(ver, "Workflow", map[string]any{
 		"phase":   "Failed",
 		"message": "Workflow operation error: timed out",
@@ -174,21 +150,14 @@ func TestArgoWorkflowMessage(t *testing.T) {
 	if got := statusMessage(noLeaf, HealthDegraded); got != "Workflow operation error: timed out" {
 		t.Errorf("statusMessage = %q, want the top-level message when no leaf error exists", got)
 	}
-	// Non-Workflow CRs are untouched by the Argo drill-down.
 	other := cr("example.com/v1", "Widget", map[string]any{"message": "top-level reason"})
 	if got := statusMessage(other, HealthDegraded); got != "top-level reason" {
 		t.Errorf("statusMessage(non-Workflow) = %q, want the top-level message unchanged", got)
 	}
 }
 
-// TestPolicyReportHealth proves a policy report is classified by its result summary: a failed or
-// errored rule (the reported resource violates policy) is Degraded; an all-pass/skip report is Healthy.
-// Covers both the wgpolicyk8s.io PolicyReport and Kyverno's reports.kyverno.io EphemeralReport, which
-// share the top-level summary schema. Before this, every report read Healthy-by-existence — a real
-// policy failure was invisible in the health tally.
 func TestPolicyReportHealth(t *testing.T) {
-	// Kyverno's reports.kyverno.io nests the summary under spec; the wgpolicyk8s.io schema puts it at
-	// the top level. Both must read the same — the spec-vs-top-level path gap blanked the status live.
+	// Kyverno has the summary under spec, wgpolicyk8s.io at the top level.
 	report := func(group string, summary map[string]any) *unstructured.Unstructured {
 		obj := map[string]any{
 			"apiVersion": group + "/v1", "kind": "EphemeralReport",
@@ -201,7 +170,6 @@ func TestPolicyReportHealth(t *testing.T) {
 		}
 		return &unstructured.Unstructured{Object: obj}
 	}
-	// A clean background scan: one skipped rule, nothing failed → Healthy, status names the tally.
 	clean := report("reports.kyverno.io", map[string]any{"pass": int64(0), "fail": int64(0), "skip": int64(1)})
 	if got := health(clean); got != HealthHealthy {
 		t.Errorf("clean report health = %q, want Healthy", got)
@@ -209,7 +177,6 @@ func TestPolicyReportHealth(t *testing.T) {
 	if got := statusSummary(clean); got != "1 skip" {
 		t.Errorf("clean report status = %q, want \"1 skip\"", got)
 	}
-	// A violation: a failed rule → Degraded, status leads with the failure.
 	failing := report("wgpolicyk8s.io", map[string]any{"pass": int64(3), "fail": int64(2), "skip": int64(0)})
 	if got := health(failing); got != HealthDegraded {
 		t.Errorf("failing report health = %q, want Degraded", got)
@@ -217,13 +184,11 @@ func TestPolicyReportHealth(t *testing.T) {
 	if got := statusSummary(failing); got != "2 fail, 3 pass" {
 		t.Errorf("failing report status = %q, want \"2 fail, 3 pass\"", got)
 	}
-	// An evaluation error is also a problem worth surfacing.
 	errored := report("reports.kyverno.io", map[string]any{"error": int64(1)})
 	if got := health(errored); got != HealthDegraded {
 		t.Errorf("errored report health = %q, want Degraded", got)
 	}
-	// The dynamic informer decodes real cluster counts as float64, not int64 — both must read the same,
-	// or the status silently blanks against live data (the dogfooding regression this guards).
+	// JSON numbers can decode as float64.
 	floatCounts := report("reports.kyverno.io", map[string]any{"fail": float64(2), "pass": float64(3)})
 	if got := health(floatCounts); got != HealthDegraded {
 		t.Errorf("float64-count report health = %q, want Degraded", got)
@@ -233,10 +198,6 @@ func TestPolicyReportHealth(t *testing.T) {
 	}
 }
 
-// TestCRDHealth proves a CustomResourceDefinition is classified by its Established/NamesAccepted
-// conditions (not left "Unknown" by the Ready/Available catch-all): an established CRD with accepted
-// names is Healthy; a name conflict or a not-established CRD is Degraded. This is what cleared 49
-// stock-cluster CRDs out of the cluster-scope "Unknown" tally.
 func TestCRDHealth(t *testing.T) {
 	const g = "apiextensions.k8s.io/v1"
 	established := cr(g, "CustomResourceDefinition", map[string]any{"conditions": conds(cond("Established", "True"), cond("NamesAccepted", "True"))})
@@ -251,15 +212,12 @@ func TestCRDHealth(t *testing.T) {
 	if got := health(notEstablished); got != HealthDegraded {
 		t.Errorf("not-established CRD health = %q, want Degraded", got)
 	}
-	fresh := cr(g, "CustomResourceDefinition", nil) // just created, no conditions yet
+	fresh := cr(g, "CustomResourceDefinition", nil)
 	if got := health(fresh); got != HealthHealthy {
 		t.Errorf("condition-less CRD health = %q, want Healthy (existence)", got)
 	}
 }
 
-// TestFlowControlHealth proves a FlowSchema's Dangling condition (its only one — not Ready/Available)
-// drives health: Dangling=True (references a missing PriorityLevelConfiguration) is Degraded, else
-// Healthy; a PriorityLevelConfiguration is healthy by existence. Clears 11 FlowSchemas out of "Unknown".
 func TestFlowControlHealth(t *testing.T) {
 	const g = "flowcontrol.apiserver.k8s.io/v1"
 	ok := cr(g, "FlowSchema", map[string]any{"conditions": conds(cond("Dangling", "False"))})
@@ -276,9 +234,6 @@ func TestFlowControlHealth(t *testing.T) {
 	}
 }
 
-// TestArgoWorkflowHealth pins the status.phase mapping for Argo Workflows. The cluster's real
-// workflows showed phase Succeeded/Failed with a generic Completed condition — proof the catch-all
-// (which reads Ready/Available) would mis-call them Unknown, hence the dedicated phase rule.
 func TestArgoWorkflowHealth(t *testing.T) {
 	wf := func(phase string) *unstructured.Unstructured {
 		st := map[string]any{}
@@ -311,8 +266,6 @@ func TestArgoWorkflowHealth(t *testing.T) {
 	}
 }
 
-// TestArgoCronWorkflowHealth: a suspended schedule is Suspended, a SubmissionError is Degraded,
-// otherwise the schedule is Healthy.
 func TestArgoCronWorkflowHealth(t *testing.T) {
 	suspended := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1", "kind": "CronWorkflow",
@@ -335,11 +288,6 @@ func TestArgoCronWorkflowHealth(t *testing.T) {
 	}
 }
 
-// TestCronWorkflowScheduleAndLastRun proves a non-suspended Argo CronWorkflow surfaces its schedule
-// as the status text (mirroring a CronJob, whose status column is its schedule) and its
-// lastScheduledTime through the reused LastRun field, so the drawer answers "when does it run / when
-// did it last fire". Covers the Argo v3 spec.schedules list, the older singular spec.schedule, and
-// the timezone suffix.
 func TestCronWorkflowScheduleAndLastRun(t *testing.T) {
 	cw := func(spec, status map[string]any) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
@@ -348,7 +296,6 @@ func TestCronWorkflowScheduleAndLastRun(t *testing.T) {
 			"spec":     spec, "status": status,
 		}}
 	}
-	// Argo v3: spec.schedules (a list) + timezone, with a last fire time.
 	v3 := cw(
 		map[string]any{"schedules": []any{"0 5 * * *"}, "timezone": "Asia/Tokyo"},
 		map[string]any{"lastScheduledTime": "2026-06-06T00:00:00Z"},
@@ -359,19 +306,16 @@ func TestCronWorkflowScheduleAndLastRun(t *testing.T) {
 	if got, want := cronLastRun(v3), "2026-06-06T00:00:00Z"; got != want {
 		t.Errorf("cronLastRun(CronWorkflow) = %q, want %q", got, want)
 	}
-	// Older singular spec.schedule, no timezone.
 	v2 := cw(map[string]any{"schedule": "*/15 * * * *"}, nil)
 	if got, want := statusSummary(v2), "*/15 * * * *"; got != want {
 		t.Errorf("CronWorkflow (singular schedule) status = %q, want %q", got, want)
 	}
-	// Suspended still wins over the schedule.
 	susp := cw(map[string]any{"schedules": []any{"0 5 * * *"}, "suspend": true}, nil)
 	if got := statusSummary(susp); got != "Suspended" {
 		t.Errorf("suspended CronWorkflow status = %q, want Suspended", got)
 	}
 }
 
-// TestArgoRolloutHealth: phase Paused is Suspended (a deliberate gate), not a fault.
 func TestArgoRolloutHealth(t *testing.T) {
 	tests := map[string]Health{
 		"Healthy": HealthHealthy, "Degraded": HealthDegraded,
@@ -385,7 +329,6 @@ func TestArgoRolloutHealth(t *testing.T) {
 	}
 }
 
-// TestArgoCDApplicationHealth: status.health.status uses kd's own vocabulary; Missing is a fault.
 func TestArgoCDApplicationHealth(t *testing.T) {
 	app := func(h string) *unstructured.Unstructured {
 		return cr("argoproj.io/v1alpha1", "Application", map[string]any{
@@ -404,8 +347,6 @@ func TestArgoCDApplicationHealth(t *testing.T) {
 	if got := statusSummary(app("Degraded")); got != "Degraded" {
 		t.Errorf("Application status = %q, want Degraded", got)
 	}
-	// A non-Synced sync state pairs with the health phase (ArgoCD's own two-column reading) so a
-	// Progressing/Degraded card says whether it's mid-sync or drifted; Synced stays silent.
 	paired := cr("argoproj.io/v1alpha1", "Application", map[string]any{
 		"health": map[string]any{"status": "Progressing"},
 		"sync":   map[string]any{"status": "OutOfSync"},
@@ -422,10 +363,7 @@ func TestArgoCDApplicationHealth(t *testing.T) {
 	}
 }
 
-// TestECKHealth pins the Elastic Cloud on Kubernetes mapping. The cluster's real Elasticsearch
-// reported phase Ready + health yellow (single-node, replicas unassigned) — a functional but
-// not-redundant state kd shows as Progressing, with "Ready · yellow" status text. green is the
-// all-clear, red a fault, and an in-flight orchestration (ApplyingChanges) is Progressing.
+// A single-node Elasticsearch is Ready but yellow, because its replicas stay unassigned.
 func TestECKHealth(t *testing.T) {
 	es := func(phase, hlth string) *unstructured.Unstructured {
 		st := map[string]any{}
@@ -462,7 +400,6 @@ func TestECKHealth(t *testing.T) {
 			}
 		})
 	}
-	// A stateless ECK kind (Kibana) reports only green/red, no phase.
 	kib := cr("kibana.k8s.elastic.co/v1", "Kibana", map[string]any{"health": "green"})
 	if got := health(kib); got != HealthHealthy {
 		t.Errorf("health(Kibana green) = %q, want Healthy", got)
@@ -470,15 +407,12 @@ func TestECKHealth(t *testing.T) {
 	if got := statusSummary(kib); got != "green" {
 		t.Errorf("status(Kibana green) = %q, want green", got)
 	}
-	// An ECK kind with neither health nor phase (e.g. autoscaler) defers to the generic heuristic.
 	autoscaler := cr("autoscaling.k8s.elastic.co/v1alpha1", "ElasticsearchAutoscaler", nil)
 	if got := health(autoscaler); got != HealthHealthy {
 		t.Errorf("health(autoscaler, no status) = %q, want Healthy", got)
 	}
 }
 
-// TestGatewayHealth: a Gateway is Healthy once Programmed=True, Degraded if Accepted/Programmed
-// is False, Progressing while accepted-but-not-yet-programmed.
 func TestGatewayHealth(t *testing.T) {
 	gw := func(cs ...map[string]any) *unstructured.Unstructured {
 		return cr("gateway.networking.k8s.io/v1", "Gateway", map[string]any{"conditions": conds(cs...)})
@@ -506,7 +440,6 @@ func TestGatewayHealth(t *testing.T) {
 	}
 }
 
-// TestGatewayClassHealth: Accepted=True is Healthy, False Degraded, missing Unknown.
 func TestGatewayClassHealth(t *testing.T) {
 	gc := func(status string) *unstructured.Unstructured {
 		st := map[string]any{}
@@ -532,7 +465,6 @@ func TestGatewayClassHealth(t *testing.T) {
 	}
 }
 
-// TestGatewayRouteHealth folds per-parent conditions: every parent must Accept and ResolveRefs.
 func TestGatewayRouteHealth(t *testing.T) {
 	route := func(parents ...any) *unstructured.Unstructured {
 		st := map[string]any{}
@@ -567,7 +499,6 @@ func TestGatewayRouteHealth(t *testing.T) {
 	if got := health(partial); got != HealthDegraded {
 		t.Errorf("partially-invalid route = %q, want Degraded", got)
 	}
-	// One good parent + one bad parent → Degraded (any parent failing degrades the whole route).
 	mixed := route(
 		parent(cond("Accepted", "True"), cond("ResolvedRefs", "True")),
 		parent(cond("Accepted", "False")),
@@ -575,7 +506,6 @@ func TestGatewayRouteHealth(t *testing.T) {
 	if got := health(mixed); got != HealthDegraded {
 		t.Errorf("mixed-parent route = %q, want Degraded", got)
 	}
-	// No parents yet → still attaching.
 	attaching := route()
 	if got := health(attaching); got != HealthProgressing {
 		t.Errorf("no-parent route = %q, want Progressing", got)
@@ -585,8 +515,6 @@ func TestGatewayRouteHealth(t *testing.T) {
 	}
 }
 
-// TestTraefikNoStatusHealthy: Traefik config CRs (IngressRoute, Middleware) carry no status — they
-// are config objects, Healthy by existence like a ConfigMap, and must not be dragged to Unknown.
 func TestTraefikNoStatusHealthy(t *testing.T) {
 	for _, kind := range []string{"IngressRoute", "Middleware", "TraefikService"} {
 		ir := cr("traefik.io/v1alpha1", kind, nil)
@@ -599,10 +527,6 @@ func TestTraefikNoStatusHealthy(t *testing.T) {
 	}
 }
 
-// TestAPIServiceStatus: an aggregated APIService surfaces its backing Service when healthy and the
-// Available=False reason when the apiserver can't reach that backend; a Local APIService (no backing
-// service) stays silent. Health rides the catch-all Available-condition reader, so an unavailable one
-// is also Degraded — the red dot the status string now explains.
 func TestAPIServiceStatus(t *testing.T) {
 	apiSvc := func(spec map[string]any, status map[string]any) *unstructured.Unstructured {
 		obj := map[string]any{
@@ -631,8 +555,7 @@ func TestAPIServiceStatus(t *testing.T) {
 	if got := health(apiSvc(svc, broken)); got != HealthDegraded {
 		t.Errorf("unavailable APIService health = %q, want Degraded", got)
 	}
-	// A Local APIService (built-in group, no spec.service, no conditions) carries nothing to surface
-	// and is Healthy by existence.
+	// The apiserver serves a built-in group itself, so its APIService has no spec.service.
 	local := apiSvc(nil, nil)
 	if got := statusSummary(local); got != "" {
 		t.Errorf("local APIService status = %q, want \"\"", got)
@@ -642,9 +565,6 @@ func TestAPIServiceStatus(t *testing.T) {
 	}
 }
 
-// TestNodeClaim: Karpenter keeps a NodeClaim's Ready condition Unknown until every lifecycle step is
-// True, and Ready only ever says "ReconcilingDependents"/"UnhealthyDependents" — so a launching claim is
-// Progressing, and its status names the step it is on. Once Ready it shows capacity and instance type.
 func TestNodeClaim(t *testing.T) {
 	step := func(typ, status, reason string) map[string]any {
 		return map[string]any{"type": typ, "status": status, "reason": reason}
@@ -682,10 +602,6 @@ func TestNodeClaim(t *testing.T) {
 	}
 }
 
-// TestVictoriaMetricsHealth: VictoriaMetrics operator CRs expose status.updateStatus, never
-// Ready/Available — so the generic heuristic called them all Unknown, graying a whole monitoring
-// namespace. They must read Healthy when operational, with the reconcile state surfaced only when it's
-// not the all-clear.
 func TestVictoriaMetricsHealth(t *testing.T) {
 	vm := func(kind string, status map[string]any) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
@@ -695,7 +611,6 @@ func TestVictoriaMetricsHealth(t *testing.T) {
 			"status":     status,
 		}}
 	}
-	// A runtime component reporting operational → Healthy, silent status.
 	op := vm("VMAgent", map[string]any{"updateStatus": "operational"})
 	if got := health(op); got != HealthHealthy {
 		t.Errorf("operational VMAgent = %q, want Healthy", got)
@@ -703,7 +618,6 @@ func TestVictoriaMetricsHealth(t *testing.T) {
 	if got := statusSummary(op); got != "" {
 		t.Errorf("operational VMAgent status = %q, want silent", got)
 	}
-	// expanding → Progressing, and the word surfaces; failed → Degraded.
 	if got := health(vm("VMAgent", map[string]any{"updateStatus": "expanding"})); got != HealthProgressing {
 		t.Errorf("expanding VMAgent = %q, want Progressing", got)
 	}
@@ -715,9 +629,6 @@ func TestVictoriaMetricsHealth(t *testing.T) {
 	}
 }
 
-// TestHPAHealth: an HPA's conditions are AbleToScale/ScalingActive/ScalingLimited, never Ready/Available,
-// so the generic heuristic called it Unknown. ScalingActive=False (can't read metrics → silently not
-// autoscaling) is the real fault; ScalingLimited=True (sitting at a min/max bound) is the normal state.
 func TestHPAHealth(t *testing.T) {
 	hpa := func(cs ...map[string]any) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
@@ -726,7 +637,6 @@ func TestHPAHealth(t *testing.T) {
 			"status":   map[string]any{"conditions": conds(cs...)},
 		}}
 	}
-	// At a bound (ScalingLimited=True) but actively scaling → Healthy, not a fault.
 	atBound := hpa(
 		map[string]any{"type": "AbleToScale", "status": "True"},
 		map[string]any{"type": "ScalingActive", "status": "True"},
@@ -735,26 +645,21 @@ func TestHPAHealth(t *testing.T) {
 	if got := health(atBound); got != HealthHealthy {
 		t.Errorf("at-bound HPA = %q, want Healthy", got)
 	}
-	// ScalingActive=False (e.g. FailedGetResourceMetric) → Degraded: it's not autoscaling.
 	noMetrics := hpa(map[string]any{"type": "ScalingActive", "status": "False", "reason": "FailedGetResourceMetric"})
 	if got := health(noMetrics); got != HealthDegraded {
 		t.Errorf("metric-less HPA = %q, want Degraded", got)
 	}
-	// A target scaled to zero switches the HPA off on purpose, matching the Healthy zero-replica target.
 	disabled := map[string]any{"type": "ScalingActive", "status": "False", "reason": "ScalingDisabled",
 		"message": "scaling is disabled since the replica count of the target is zero"}
 	if got := health(hpa(map[string]any{"type": "AbleToScale", "status": "True"}, disabled)); got != HealthHealthy {
 		t.Errorf("HPA of a target scaled to zero = %q, want Healthy", got)
 	}
-	// A real fault beside it still counts, and its message is the one shown.
 	noScale := hpa(disabled, map[string]any{"type": "AbleToScale", "status": "False", "reason": "FailedGetScale", "message": "no scale subresource"})
 	if h := health(noScale); h != HealthDegraded || statusMessage(noScale, h) != "no scale subresource" {
 		t.Errorf("unscalable HPA = %q/%q, want Degraded/\"no scale subresource\"", h, statusMessage(noScale, h))
 	}
 }
 
-// TestApplicationSetHealth: an ApplicationSet's ErrorOccurred condition (not Ready/Available) drives its
-// health — True means generation failed and its child Applications are stale.
 func TestApplicationSetHealth(t *testing.T) {
 	appset := func(errStatus string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{

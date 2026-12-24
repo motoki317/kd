@@ -45,9 +45,6 @@ func TestNetworkPolicySummary(t *testing.T) {
 		v := intstr.FromInt(p)
 		return &networkingv1.NetworkPolicyPort{Port: &v}
 	}
-	// The real staging shape: target a labelled app; one ingress rule that allows a same-namespace pod,
-	// a cross-namespace pod, and any workflow pod cluster-wide, on a single port. The peers — "who can
-	// reach these pods" — are the whole point, so they render in full rather than as a bare "1 rule".
 	ingressPeers := &networkingv1.NetworkPolicy{Spec: networkingv1.NetworkPolicySpec{
 		PodSelector: sel(map[string]string{"app.kubernetes.io/name": "api-a"}),
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
@@ -67,8 +64,7 @@ func TestNetworkPolicySummary(t *testing.T) {
 	if got := networkPolicySummary(ingressPeers); !slices.Equal(got, want) {
 		t.Errorf("networkPolicySummary =\n%v\nwant\n%v", got, want)
 	}
-	// An EMPTY ingress rule selects every source on every port — allow-from-anywhere, which the old
-	// "1 rule" hid. It must read as the wide-open allow it is.
+	// An empty rule allows every source on every port.
 	openRule := &networkingv1.NetworkPolicy{Spec: networkingv1.NetworkPolicySpec{
 		PodSelector: sel(map[string]string{"app.kubernetes.io/name": "api-a"}),
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
@@ -77,7 +73,7 @@ func TestNetworkPolicySummary(t *testing.T) {
 	if got, want := networkPolicySummary(openRule), []string{"targets: app.kubernetes.io/name=api-a", "Ingress ← anywhere"}; !slices.Equal(got, want) {
 		t.Errorf("networkPolicySummary(open rule) = %v, want %v", got, want)
 	}
-	// endPort opens a whole range; showing only its first port understates what the rule allows.
+	// endPort opens a range, so the first port alone would understate the rule.
 	portRange, end := port(32000), int32(32768)
 	portRange.EndPort = &end
 	ranged := &networkingv1.NetworkPolicy{Spec: networkingv1.NetworkPolicySpec{
@@ -87,7 +83,6 @@ func TestNetworkPolicySummary(t *testing.T) {
 	if got, want := networkPolicySummary(ranged), []string{"targets: all pods", "Ingress 32000-32768/TCP ← anywhere"}; !slices.Equal(got, want) {
 		t.Errorf("networkPolicySummary(port range) = %v, want %v", got, want)
 	}
-	// Egress to an ipBlock + a namespace-only peer (all pods in those namespaces), shown with the → arrow.
 	egress := &networkingv1.NetworkPolicy{Spec: networkingv1.NetworkPolicySpec{
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
 		Egress: []networkingv1.NetworkPolicyEgressRule{{
@@ -100,17 +95,15 @@ func TestNetworkPolicySummary(t *testing.T) {
 	if got, want := networkPolicySummary(egress), []string{"targets: all pods", "Egress → 10.0.0.0/8 except 10.1.0.0/16, kube-system/all pods"}; !slices.Equal(got, want) {
 		t.Errorf("networkPolicySummary(egress) = %v, want %v", got, want)
 	}
-	// A default-deny lockdown: empty selector (all pods), both directions governed with no rules.
 	denyAll := &networkingv1.NetworkPolicy{Spec: networkingv1.NetworkPolicySpec{
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 	}}
 	if got, want := networkPolicySummary(denyAll), []string{"targets: all pods", "Ingress: deny all", "Egress: deny all"}; !slices.Equal(got, want) {
 		t.Errorf("networkPolicySummary(deny-all) = %v, want %v", got, want)
 	}
-	// An ungoverned direction is omitted, not shown as "allow all".
 	ingressOnly := &networkingv1.NetworkPolicy{Spec: networkingv1.NetworkPolicySpec{
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
-		Egress:      []networkingv1.NetworkPolicyEgressRule{{}}, // present but not in policyTypes
+		Egress:      []networkingv1.NetworkPolicyEgressRule{{}}, // not in policyTypes
 	}}
 	if got, want := networkPolicySummary(ingressOnly), []string{"targets: all pods", "Ingress: deny all"}; !slices.Equal(got, want) {
 		t.Errorf("networkPolicySummary should omit an ungoverned Egress direction, got %v", got)
@@ -121,7 +114,6 @@ func TestNetworkPolicySummary(t *testing.T) {
 }
 
 func TestNodeTaints(t *testing.T) {
-	// The real staging shapes: a valued fargate taint and a valueless unreachable taint, joined.
 	node := &corev1.Node{Spec: corev1.NodeSpec{Taints: []corev1.Taint{
 		{Key: "eks.amazonaws.com/compute-type", Value: "fargate", Effect: corev1.TaintEffectNoSchedule},
 		{Key: "node.kubernetes.io/unreachable", Effect: corev1.TaintEffectNoExecute},
@@ -159,8 +151,6 @@ func TestNodeAllocatable(t *testing.T) {
 	}
 }
 
-// nodeTotalCapacity reads status.capacity (the node's TOTAL physical capacity, ≥ allocatable) — it
-// sets the Use-bar ceiling in the capacity view, distinct from nodeAllocatable's schedulable pool.
 func TestNodeTotalCapacity(t *testing.T) {
 	node := &corev1.Node{Status: corev1.NodeStatus{Capacity: corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse("16"),
@@ -178,7 +168,6 @@ func TestNodeTotalCapacity(t *testing.T) {
 	if got := nodeTotalCapacity(&corev1.Pod{}); got != nil {
 		t.Errorf("nodeTotalCapacity(non-node) = %+v, want nil", got)
 	}
-	// No cpu/mem reported (only pods) → nil, so the view falls back to allocatable for the ceiling.
 	onlyPods := &corev1.Node{Status: corev1.NodeStatus{Capacity: corev1.ResourceList{
 		corev1.ResourcePods: resource.MustParse("110"),
 	}}}
@@ -202,7 +191,6 @@ func TestPodRequestsAndLimits(t *testing.T) {
 		return corev1.Container{Resources: corev1.ResourceRequirements{Requests: req}}
 	}
 
-	// Two containers each setting cpu+mem → summed.
 	summed := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{
 		ctr(reqs("100m", "128Mi")),
 		ctr(reqs("250m", "256Mi")),
@@ -217,7 +205,6 @@ func TestPodRequestsAndLimits(t *testing.T) {
 		t.Errorf("podRequests Pods = %v, want nil (never set for pods)", *got.Pods)
 	}
 
-	// The critical case: only memory set, no container sets CPU → MemBytes set, CPUMilli nil.
 	memOnly := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{ctr(reqs("", "512Mi"))}}}
 	got = podRequests(memOnly)
 	if got == nil {
@@ -228,13 +215,11 @@ func TestPodRequestsAndLimits(t *testing.T) {
 	}
 	wantInt64(t, "memBytes", got.MemBytes, 512*1024*1024)
 
-	// No requests at all → nil.
 	none := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{ctr(reqs("", ""))}}}
 	if got := podRequests(none); got != nil {
 		t.Errorf("podRequests(no requests) = %+v, want nil", got)
 	}
 
-	// Regular init containers are excluded from the sum (limits mirror requests).
 	withInit := &corev1.Pod{Spec: corev1.PodSpec{
 		InitContainers: []corev1.Container{{Resources: corev1.ResourceRequirements{Limits: reqs("4", "4Gi")}}},
 		Containers:     []corev1.Container{{Resources: corev1.ResourceRequirements{Limits: reqs("500m", "512Mi")}}},
@@ -246,7 +231,6 @@ func TestPodRequestsAndLimits(t *testing.T) {
 	wantInt64(t, "cpuMilli", got.CPUMilli, 500)
 	wantInt64(t, "memBytes", got.MemBytes, 512*1024*1024)
 
-	// Non-pod → nil for both extractors.
 	if got := podRequests(&corev1.Node{}); got != nil {
 		t.Errorf("podRequests(non-pod) = %+v, want nil", got)
 	}
@@ -308,12 +292,10 @@ func wantInt64(t *testing.T, name string, got *int64, want int64) {
 }
 
 func TestServiceSelector(t *testing.T) {
-	// Sorted "k=v, k=v" so the readout is stable regardless of map order.
 	svc := &corev1.Service{Spec: corev1.ServiceSpec{Selector: map[string]string{"tier": "web", "app": "shop"}}}
 	if got, want := serviceSelector(svc), "app=shop, tier=web"; got != want {
 		t.Errorf("serviceSelector = %q, want %q", got, want)
 	}
-	// A selectorless Service (ExternalName, or manually-managed endpoints) has nothing to debug → "".
 	if got := serviceSelector(&corev1.Service{}); got != "" {
 		t.Errorf("serviceSelector(selectorless) = %q, want empty", got)
 	}
@@ -325,8 +307,8 @@ func TestServiceSelector(t *testing.T) {
 func TestServicePorts(t *testing.T) {
 	svc := &corev1.Service{Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{
 		{Name: "https", Port: 443, TargetPort: intstr.FromInt32(8443), Protocol: corev1.ProtocolTCP},
-		{Port: 80, NodePort: 30080}, // unset protocol defaults to TCP; nodePort surfaced
-		{Port: 9090},                // target == port and no nodePort: just "9090/TCP"
+		{Port: 80, NodePort: 30080},
+		{Port: 9090},
 		{Name: "metrics", Port: 53, TargetPort: intstr.FromString("dns"), Protocol: corev1.ProtocolUDP},
 	}}}
 	want := []string{"https 443→8443/TCP", "80:30080/TCP", "9090/TCP", "metrics 53→dns/UDP"}
@@ -345,11 +327,11 @@ func TestIngressRoutes(t *testing.T) {
 		Rules: []networkingv1.IngressRule{
 			{Host: "app.example.com", IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{Paths: []networkingv1.HTTPIngressPath{
 				{Path: "/api", Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "api-svc", Port: num(8080)}}},
-				{Path: "", Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "web-svc", Port: networkingv1.ServiceBackendPort{Name: "http"}}}}, // empty path → "/", named port
+				{Path: "", Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "web-svc", Port: networkingv1.ServiceBackendPort{Name: "http"}}}},
 			}}}},
 			{Host: "", IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{Paths: []networkingv1.HTTPIngressPath{
-				{Path: "/", Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "catch-all", Port: num(80)}}}, // hostless → "*"
-				{Path: "/health", Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "bare-svc"}}},           // no port set → name only (ingressBackend default)
+				{Path: "/", Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "catch-all", Port: num(80)}}},
+				{Path: "/health", Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "bare-svc"}}},
 			}}}},
 		},
 	}}
@@ -376,7 +358,6 @@ func TestHTTPRouteRoutes(t *testing.T) {
 		"spec": map[string]any{
 			"hostnames": []any{"app.example.com", "www.example.com"},
 			"rules": []any{
-				// two matches (one PathPrefix, one RegularExpression) + one backend with a port
 				map[string]any{
 					"matches": []any{
 						map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/api"}},
@@ -384,7 +365,7 @@ func TestHTTPRouteRoutes(t *testing.T) {
 					},
 					"backendRefs": []any{map[string]any{"name": "api-svc", "port": int64(8080)}},
 				},
-				// no matches → match-all "/"; weighted split across two backends; float64 port (JSON round-trip)
+				// float64 is what a port becomes in a JSON round-trip.
 				map[string]any{
 					"backendRefs": []any{
 						map[string]any{"name": "web-a", "port": float64(80)},
@@ -395,8 +376,7 @@ func TestHTTPRouteRoutes(t *testing.T) {
 		},
 	}}
 	want := []string{
-		// host-major: a hostname's paths stay together (one rule, then the next), which reads better
-		// than interleaving hosts.
+		// The paths of one hostname stay together.
 		"app.example.com/api → api-svc:8080",
 		"app.example.com~/v[0-9]+ → api-svc:8080",
 		"www.example.com/api → api-svc:8080",
@@ -408,7 +388,7 @@ func TestHTTPRouteRoutes(t *testing.T) {
 		t.Errorf("httpRouteRoutes =\n%v\nwant\n%v", got, want)
 	}
 
-	// No hostnames → "*". Exercised through routes() to prove the Ingress/HTTPRoute dispatch.
+	// Call routes() to cover the dispatch too.
 	hostless := &unstructured.Unstructured{Object: map[string]any{
 		"kind": "HTTPRoute",
 		"spec": map[string]any{
@@ -430,7 +410,6 @@ func TestTraefikIngressRouteRoutes(t *testing.T) {
 		"metadata":   map[string]any{"name": "app", "namespace": "shop"},
 		"spec": map[string]any{
 			"routes": []any{
-				// matcher shown verbatim; numeric port; two services weighted-split
 				map[string]any{
 					"match": "Host(`app.example.com`) && PathPrefix(`/api`)",
 					"services": []any{
@@ -438,21 +417,16 @@ func TestTraefikIngressRouteRoutes(t *testing.T) {
 						map[string]any{"name": "api-canary", "namespace": "canary", "port": float64(8080)},
 					},
 				},
-				// named (string) port
 				map[string]any{"match": "Host(`app.example.com`)", "services": []any{
 					map[string]any{"name": "web-svc", "port": "http"},
 				}},
-				// a TraefikService target: the table still names it (a declared target), though no
-				// topology edge links it (it isn't a Service node) — see traefikIngressRouteEdges.
+				// The table names this target, although no Service node exists for an edge.
 				map[string]any{"match": "PathPrefix(`/mirror`)", "services": []any{
 					map[string]any{"name": "split", "kind": "TraefikService"},
 				}},
-				// a middleware-only route (no services) shows its match + the chain that processes it
 				map[string]any{"match": "PathPrefix(`/redirect`)", "middlewares": []any{
 					map[string]any{"name": "redirect-https"},
 				}},
-				// middlewares render as " · via …" in spec order; a cross-namespace one is ns-qualified
-				// (it never appears as a same-namespace edge, so this is its only surfacing)
 				map[string]any{
 					"match":    "Host(`auth.example.com`)",
 					"services": []any{map[string]any{"name": "api-svc", "port": int64(80)}},
@@ -474,7 +448,6 @@ func TestTraefikIngressRouteRoutes(t *testing.T) {
 	if got := routes(ir); !slices.Equal(got, want) {
 		t.Errorf("traefikIngressRouteRoutes =\n%v\nwant\n%v", got, want)
 	}
-	// A non-Traefik CRD named IngressRoute (different group) must not be mistaken for one.
 	other := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "example.com/v1", "kind": "IngressRoute",
 		"spec": map[string]any{"routes": []any{map[string]any{"match": "x", "services": []any{map[string]any{"name": "s"}}}}},
@@ -489,7 +462,7 @@ func TestWebhookConfigSummary(t *testing.T) {
 		webhooks := make([]any, len(policies))
 		for i, p := range policies {
 			w := map[string]any{"name": "w"}
-			if p != "" { // "" models an unset failurePolicy (v1 defaults it to Fail)
+			if p != "" { // "" means that failurePolicy is unset
 				w["failurePolicy"] = p
 			}
 			webhooks[i] = w
@@ -505,12 +478,9 @@ func TestWebhookConfigSummary(t *testing.T) {
 		u    *unstructured.Unstructured
 		want string
 	}{
-		// the real staging shapes: all-Fail (aws-load-balancer) and all-Ignore (elastic-operator)
 		{"all fail", wh("ValidatingWebhookConfiguration", "Fail", "Fail", "Fail"), "3 webhooks · Fail"},
 		{"all ignore", wh("MutatingWebhookConfiguration", "Ignore", "Ignore"), "2 webhooks · Ignore"},
-		// any fail-closed webhook makes the whole config read Fail — the cluster-risk fact
 		{"mixed reads Fail", wh("ValidatingWebhookConfiguration", "Ignore", "Fail"), "2 webhooks · Fail"},
-		// an unset policy defaults to Fail in v1, so it counts as fail-closed
 		{"unset defaults Fail", wh("MutatingWebhookConfiguration", ""), "1 webhook · Fail"},
 	}
 	for _, c := range cases {
@@ -538,14 +508,12 @@ func TestTraefikMiddlewareSummary(t *testing.T) {
 		spec map[string]any
 		want string
 	}{
-		// the real staging shape: a redis-backed rate limiter — average/period + burst
 		{"rateLimit", map[string]any{"rateLimit": map[string]any{"average": int64(10), "burst": int64(20), "period": "1s"}}, "rateLimit 10/1s, burst 20"},
 		{"rateLimit default period", map[string]any{"rateLimit": map[string]any{"average": int64(100)}}, "rateLimit 100/1s"},
 		{"forwardAuth", map[string]any{"forwardAuth": map[string]any{"address": "http://auth/verify"}}, "forwardAuth → http://auth/verify"},
 		{"redirectScheme", map[string]any{"redirectScheme": map[string]any{"scheme": "https"}}, "redirect → https"},
 		{"stripPrefix", map[string]any{"stripPrefix": map[string]any{"prefixes": []any{"/api", "/v1"}}}, "stripPrefix /api, /v1"},
 		{"ipAllowList", map[string]any{"ipAllowList": map[string]any{"sourceRange": []any{"10.0.0.0/8"}}}, "ipAllowList 10.0.0.0/8"},
-		// an un-enriched type still surfaces its kind — the key fact
 		{"headers falls back to type", map[string]any{"headers": map[string]any{"customRequestHeaders": map[string]any{"X-Foo": "bar"}}}, "headers"},
 	}
 	for _, c := range cases {
@@ -555,7 +523,6 @@ func TestTraefikMiddlewareSummary(t *testing.T) {
 			}
 		})
 	}
-	// A non-Traefik CRD named Middleware (different group) is not one.
 	other := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "example.com/v1", "kind": "Middleware", "spec": map[string]any{"rateLimit": map[string]any{}},
 	}}
@@ -598,7 +565,6 @@ func TestIngressClassSummary(t *testing.T) {
 	if got, want := statusSummary(ic), "traefik.io/ingress-controller · default"; got != want {
 		t.Errorf("IngressClass status = %q, want %q", got, want)
 	}
-	// A non-default class shows just its controller.
 	plain := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "networking.k8s.io/v1", "kind": "IngressClass",
 		"metadata": map[string]any{"name": "nginx"},
@@ -619,17 +585,14 @@ func TestPriorityClassSummary(t *testing.T) {
 		spec["metadata"] = map[string]any{"name": "p"}
 		return &unstructured.Unstructured{Object: spec}
 	}
-	// A huge system value comma-grouped; not the global default.
 	if got, want := statusSummary(pc(map[string]any{"value": int64(2000000000)})), "2,000,000,000"; got != want {
 		t.Errorf("PriorityClass status = %q, want %q", got, want)
 	}
-	// globalDefault + Never preemption both annotate the value.
 	if got, want := priorityClassSummary(pc(map[string]any{
 		"value": int64(0), "globalDefault": true, "preemptionPolicy": "Never",
 	})), "0 · default · never preempts"; got != want {
 		t.Errorf("PriorityClass (default, never) = %q, want %q", got, want)
 	}
-	// A negative user priority keeps its sign and grouping.
 	if got, want := priorityClassSummary(pc(map[string]any{"value": int64(-12345)})), "-12,345"; got != want {
 		t.Errorf("PriorityClass (negative) = %q, want %q", got, want)
 	}
@@ -648,14 +611,13 @@ func TestCRDSummary(t *testing.T) {
 			"scope": "Namespaced",
 			"versions": []any{
 				map[string]any{"name": "v1alpha1", "served": true, "storage": true},
-				map[string]any{"name": "v1beta1", "served": false}, // not served → omitted
+				map[string]any{"name": "v1beta1", "served": false},
 			},
 		},
 	}}
 	if got, want := statusSummary(crd), "Workflow · Namespaced · v1alpha1"; got != want {
 		t.Errorf("CRD status = %q, want %q", got, want)
 	}
-	// Two served versions join; scope carries through.
 	multi := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
 		"metadata": map[string]any{"name": "things.example.com"},
@@ -676,7 +638,6 @@ func TestCRDSummary(t *testing.T) {
 }
 
 func TestScrapeConfig(t *testing.T) {
-	// A Prometheus-Operator ServiceMonitor: label selector, a same-namespace target, one endpoint.
 	sm := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
 		"metadata": map[string]any{"name": "es", "namespace": "shop"},
@@ -691,8 +652,6 @@ func TestScrapeConfig(t *testing.T) {
 		t.Errorf("scrapeConfig(ServiceMonitor) =\n%v\nwant\n%v", got, want)
 	}
 
-	// A VictoriaMetrics VMServiceScrape shares the shape; a path-less endpoint defaults to /metrics, an
-	// empty selector reads as "all services", and a numeric targetPort substitutes for a named port.
 	vm := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "operator.victoriametrics.com/v1beta1", "kind": "VMServiceScrape",
 		"metadata": map[string]any{"name": "all", "namespace": "shop"},
@@ -705,7 +664,6 @@ func TestScrapeConfig(t *testing.T) {
 		t.Errorf("scrapeConfig(VMServiceScrape) =\n%v\nwant\n%v", got, want)
 	}
 
-	// Not a scrape CR → no rows.
 	if got := scrapeConfig(&corev1.Service{}); got != nil {
 		t.Errorf("scrapeConfig(non-scrape) = %v, want nil", got)
 	}
@@ -716,7 +674,7 @@ func TestDataKeys(t *testing.T) {
 		Data:       map[string]string{"Corefile": "abcde", "extra.conf": "x"},
 		BinaryData: map[string][]byte{"cert.bin": make([]byte, 2048)},
 	}
-	want := []string{"Corefile · 5B", "cert.bin · 2Ki", "extra.conf · 1B"} // sorted by key
+	want := []string{"Corefile · 5B", "cert.bin · 2Ki", "extra.conf · 1B"}
 	if got := dataKeys(cm); !slices.Equal(got, want) {
 		t.Errorf("dataKeys(ConfigMap) =\n%v\nwant\n%v", got, want)
 	}
@@ -725,18 +683,16 @@ func TestDataKeys(t *testing.T) {
 		Type: corev1.SecretTypeTLS,
 		Data: map[string][]byte{"tls.crt": make([]byte, 1200), "tls.key": make([]byte, 1600)},
 	}
-	wantSec := []string{"tls.crt · 1Ki", "tls.key · 2Ki"} // 1600B rounds to 2Ki (%.0f)
+	wantSec := []string{"tls.crt · 1Ki", "tls.key · 2Ki"} // 1600 B rounds to 2Ki
 	if got := dataKeys(sec); !slices.Equal(got, wantSec) {
 		t.Errorf("dataKeys(Secret) =\n%v\nwant\n%v", got, wantSec)
 	}
 	if got := secretType(sec); got != "kubernetes.io/tls" {
 		t.Errorf("secretType = %q, want kubernetes.io/tls", got)
 	}
-	// An empty Secret type defaults to Opaque (matching kubectl).
 	if got := secretType(&corev1.Secret{}); got != "Opaque" {
 		t.Errorf("secretType(empty) = %q, want Opaque", got)
 	}
-	// Non-ConfigMap/Secret kinds (and empty data) yield nil — the drawer renders nothing.
 	if got := dataKeys(&corev1.Pod{}); got != nil {
 		t.Errorf("dataKeys(Pod) = %v, want nil", got)
 	}
@@ -752,7 +708,7 @@ func TestDsNodeSelector(t *testing.T) {
 	ds := &appsv1.DaemonSet{Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{
 		Spec: corev1.PodSpec{NodeSelector: map[string]string{"gpu": "true", "arch": "arm64"}},
 	}}}
-	if got := dsNodeSelector(ds); got != "arch=arm64, gpu=true" { // sorted, deterministic
+	if got := dsNodeSelector(ds); got != "arch=arm64, gpu=true" {
 		t.Errorf("dsNodeSelector = %q", got)
 	}
 	if got := dsNodeSelector(&appsv1.DaemonSet{}); got != "" {
@@ -771,14 +727,11 @@ func TestQuotaUsage(t *testing.T) {
 		},
 		Used: corev1.ResourceList{"requests.cpu": resource.MustParse("50m")},
 	}}
-	// Sorted by resource name; a resource absent from used means zero tracked consumption.
 	want := []string{"requests.cpu · 50m / 100m", "requests.memory · 0 / 128Mi"}
 	if got := quotaUsage(q); !slices.Equal(got, want) {
 		t.Errorf("quotaUsage =\n%v\nwant\n%v", got, want)
 	}
 
-	// Before the controller fills status, fall back to spec.hard so a just-created quota still shows
-	// its limits.
 	fresh := &corev1.ResourceQuota{Spec: corev1.ResourceQuotaSpec{
 		Hard: corev1.ResourceList{"pods": resource.MustParse("10")},
 	}}
@@ -797,7 +750,7 @@ func TestAccessModesAndStorageClass(t *testing.T) {
 		AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce, corev1.ReadWriteOnce, corev1.ReadOnlyMany},
 		StorageClassName: &gp3,
 	}}
-	if got := accessModes(pvc); got != "RWO/ROX" { // de-duped, abbreviated
+	if got := accessModes(pvc); got != "RWO/ROX" {
 		t.Errorf("accessModes(PVC) = %q, want RWO/ROX", got)
 	}
 	if got := storageClass(pvc); got != "gp3" {
@@ -813,7 +766,6 @@ func TestAccessModesAndStorageClass(t *testing.T) {
 	if got := storageClass(pv); got != "standard" {
 		t.Errorf("storageClass(PV) = %q, want standard", got)
 	}
-	// A PVC with no explicit class (nil pointer) and a non-storage kind yield empty, not a panic.
 	if got := storageClass(&corev1.PersistentVolumeClaim{}); got != "" {
 		t.Errorf("storageClass(classless PVC) = %q, want empty", got)
 	}
@@ -841,7 +793,6 @@ func TestBatchInfo(t *testing.T) {
 	if got := batchFailed(job); got != 3 {
 		t.Errorf("batchFailed(Job) = %d, want 3", got)
 	}
-	// A never-run CronJob and non-batch kinds yield zero values, no panic.
 	if got := cronLastRun(&batchv1.CronJob{}); got != "" {
 		t.Errorf("cronLastRun(never-run) = %q, want empty", got)
 	}
@@ -860,7 +811,7 @@ func TestCertificateFacts(t *testing.T) {
 	issued := cert(
 		map[string]any{
 			"commonName": "shop.example.com",
-			// commonName repeated in dnsNames must not double up.
+			// Repeats commonName.
 			"dnsNames":  []any{"shop.example.com", "*.shop.example.com"},
 			"issuerRef": map[string]any{"name": "letsencrypt-prod", "kind": "ClusterIssuer"},
 		},
@@ -875,7 +826,6 @@ func TestCertificateFacts(t *testing.T) {
 	if got := certExpiry(issued); got != "2026-09-02T21:26:45Z" {
 		t.Errorf("certExpiry = %q, want status.notAfter", got)
 	}
-	// Not yet issued: no status.notAfter — the chip must stay absent, not read a zero time.
 	pending := cert(map[string]any{"dnsNames": []any{"api.example.com"}}, map[string]any{})
 	if got := certExpiry(pending); got != "" {
 		t.Errorf("certExpiry(pending) = %q, want empty", got)
@@ -883,7 +833,6 @@ func TestCertificateFacts(t *testing.T) {
 	if got := certNames(pending); got != "api.example.com" {
 		t.Errorf("certNames(pending) = %q", got)
 	}
-	// Non-Certificates yield empties, no panic.
 	if got := certNames(&corev1.Pod{}); got != "" {
 		t.Errorf("certNames(Pod) = %q, want empty", got)
 	}
@@ -895,7 +844,6 @@ func TestIssuerConfig(t *testing.T) {
 			"apiVersion": "cert-manager.io/v1", "kind": kind, "spec": spec,
 		}}
 	}
-	// ACME prod vs staging is the load-bearing distinction (staging issues untrusted certs).
 	prod := issuer("ClusterIssuer", map[string]any{"acme": map[string]any{"server": "https://acme-v02.api.letsencrypt.org/directory"}})
 	if got := issuerConfig(prod); got != "ACME · Let's Encrypt" {
 		t.Errorf("issuerConfig(ACME prod) = %q", got)
@@ -904,19 +852,16 @@ func TestIssuerConfig(t *testing.T) {
 	if got := issuerConfig(staging); got != "ACME · Let's Encrypt (staging — untrusted)" {
 		t.Errorf("issuerConfig(ACME staging) = %q, want the untrusted-staging warning", got)
 	}
-	// A private ACME falls back to its host so step-ca / ZeroSSL still read.
 	priv := issuer("ClusterIssuer", map[string]any{"acme": map[string]any{"server": "https://ca.internal.example.com/acme/directory"}})
 	if got := issuerConfig(priv); got != "ACME · ca.internal.example.com" {
 		t.Errorf("issuerConfig(private ACME) = %q", got)
 	}
-	// Non-ACME backends report their type.
 	if got := issuerConfig(issuer("Issuer", map[string]any{"ca": map[string]any{"secretName": "ca-key"}})); got != "CA" {
 		t.Errorf("issuerConfig(CA) = %q, want CA", got)
 	}
 	if got := issuerConfig(issuer("ClusterIssuer", map[string]any{"selfSigned": map[string]any{}})); got != "SelfSigned" {
 		t.Errorf("issuerConfig(selfSigned) = %q", got)
 	}
-	// Other kinds yield empty, no panic.
 	if got := issuerConfig(&corev1.Pod{}); got != "" {
 		t.Errorf("issuerConfig(Pod) = %q, want empty", got)
 	}
@@ -937,20 +882,15 @@ func TestHPAScaleAndRange(t *testing.T) {
 			"spec": spec, "status": status,
 		}}
 	}
-	// mid-scale: current != desired shows the arrow
 	if got := hpaScale(hpa(2, 10, 3, 5, true, true)); got != "3 → 5" {
 		t.Errorf("hpaScale(mid-scale) = %q, want \"3 → 5\"", got)
 	}
-	// stable: current == desired shows just the number
 	if got := hpaScale(hpa(2, 10, 5, 5, true, true)); got != "5" {
 		t.Errorf("hpaScale(stable) = %q, want \"5\"", got)
 	}
-	// desired 0 means "couldn't compute" (HPAs never scale to zero) — no impossible "1 → 0" arrow
 	if got := hpaScale(hpa(1, 5, 1, 0, true, true)); got != "1" {
 		t.Errorf("hpaScale(broken) = %q, want \"1\" (no arrow to an uncomputed 0)", got)
 	}
-	// ScalingLimited/TooManyReplicas: demand wants more than the ceiling — say "at max" in words.
-	// TooFewReplicas (idling at the floor) is the normal steady state and stays unmarked.
 	withLimit := func(reason string) *unstructured.Unstructured {
 		h := hpa(2, 5, 5, 5, true, true)
 		h.Object["status"].(map[string]any)["conditions"] = []any{
@@ -967,11 +907,9 @@ func TestHPAScaleAndRange(t *testing.T) {
 	if got := hpaRange(hpa(2, 10, 5, 5, true, true)); got != "2–10" {
 		t.Errorf("hpaRange = %q, want \"2–10\"", got)
 	}
-	// minReplicas unset defaults to 1
 	if got := hpaRange(hpa(0, 8, 1, 1, false, true)); got != "1–8" {
 		t.Errorf("hpaRange(no min) = %q, want \"1–8\"", got)
 	}
-	// a fresh HPA with no status yet, and non-HPA kinds, yield empty
 	bare := &unstructured.Unstructured{Object: map[string]any{"kind": "HorizontalPodAutoscaler", "spec": map[string]any{"maxReplicas": int64(4)}}}
 	if got := hpaScale(bare); got != "" {
 		t.Errorf("hpaScale(no status) = %q, want empty", got)
@@ -991,7 +929,6 @@ func TestHPAMetrics(t *testing.T) {
 	resourceMetric := func(name string, side string, val any) map[string]any {
 		return map[string]any{"type": "Resource", "resource": map[string]any{"name": name, side: val}}
 	}
-	// The common case: one Resource utilization metric with a sampled current.
 	sampled := v2(
 		map[string]any{"metrics": []any{resourceMetric("cpu", "target", map[string]any{"type": "Utilization", "averageUtilization": int64(80)})}},
 		map[string]any{"currentMetrics": []any{resourceMetric("cpu", "current", map[string]any{"averageUtilization": int64(72)})}},
@@ -999,7 +936,6 @@ func TestHPAMetrics(t *testing.T) {
 	if got := hpaMetrics(sampled); got != "cpu 72% / 80%" {
 		t.Errorf("hpaMetrics(sampled) = %q, want \"cpu 72%% / 80%%\"", got)
 	}
-	// No reading yet (fresh HPA / metrics-server down): the target still shows, current as a dash.
 	unsampled := v2(
 		map[string]any{"metrics": []any{resourceMetric("cpu", "target", map[string]any{"averageUtilization": int64(80)})}},
 		map[string]any{},
@@ -1007,7 +943,6 @@ func TestHPAMetrics(t *testing.T) {
 	if got := hpaMetrics(unsampled); got != "cpu — / 80%" {
 		t.Errorf("hpaMetrics(unsampled) = %q, want \"cpu — / 80%%\"", got)
 	}
-	// Several Resource metrics join in spec order; averageValue targets pass the quantity through.
 	multi := v2(
 		map[string]any{"metrics": []any{
 			resourceMetric("cpu", "target", map[string]any{"averageUtilization": int64(80)}),
@@ -1015,14 +950,14 @@ func TestHPAMetrics(t *testing.T) {
 		}},
 		map[string]any{"currentMetrics": []any{
 			resourceMetric("memory", "current", map[string]any{"averageValue": "150Mi"}),
-			// float64 decoding (a JSON round-trip) must read the same as int64.
+			// float64, as after a JSON round-trip.
 			resourceMetric("cpu", "current", map[string]any{"averageUtilization": float64(40)}),
 		}},
 	)
 	if got := hpaMetrics(multi); got != "cpu 40% / 80% · memory 150Mi / 200Mi" {
 		t.Errorf("hpaMetrics(multi) = %q", got)
 	}
-	// autoscaling/v1 schema (no spec.metrics): the flat targetCPUUtilizationPercentage fields.
+	// The autoscaling/v1 schema has no spec.metrics.
 	v1 := v2(
 		map[string]any{"targetCPUUtilizationPercentage": int64(70)},
 		map[string]any{"currentCPUUtilizationPercentage": int64(55)},
@@ -1030,7 +965,6 @@ func TestHPAMetrics(t *testing.T) {
 	if got := hpaMetrics(v1); got != "cpu 55% / 70%" {
 		t.Errorf("hpaMetrics(v1) = %q, want \"cpu 55%% / 70%%\"", got)
 	}
-	// Pods/Object/External metrics are skipped, not half-rendered; non-HPAs read empty.
 	external := v2(map[string]any{"metrics": []any{map[string]any{"type": "External"}}}, map[string]any{})
 	if got := hpaMetrics(external); got != "" {
 		t.Errorf("hpaMetrics(external-only) = %q, want empty", got)
@@ -1051,17 +985,14 @@ func TestArgoAppDestAndRevision(t *testing.T) {
 		}
 		return &unstructured.Unstructured{Object: obj}
 	}
-	// The common in-cluster case: just the namespace (no noise for the default destination).
 	inCluster := app(map[string]any{"server": "https://kubernetes.default.svc", "namespace": "shop"}, "")
 	if got := argoAppDest(inCluster); got != "shop" {
 		t.Errorf("argoAppDest(in-cluster) = %q, want \"shop\"", got)
 	}
-	// A named remote cluster prefixes the namespace.
 	remote := app(map[string]any{"name": "prod-cluster", "namespace": "shop"}, "")
 	if got := argoAppDest(remote); got != "prod-cluster/shop" {
 		t.Errorf("argoAppDest(remote) = %q, want \"prod-cluster/shop\"", got)
 	}
-	// A 40-hex git SHA shortens to 8 chars; other revision forms pass through.
 	sha := app(map[string]any{"namespace": "shop"}, "0123456789abcdef0123456789abcdef01234567")
 	if got := argoAppRevision(sha); got != "01234567" {
 		t.Errorf("argoAppRevision(sha) = %q, want \"01234567\"", got)
@@ -1070,7 +1001,6 @@ func TestArgoAppDestAndRevision(t *testing.T) {
 	if got := argoAppRevision(tag); got != "v1.2.3" {
 		t.Errorf("argoAppRevision(tag) = %q, want \"v1.2.3\"", got)
 	}
-	// A non-Argo kind named Application must not match (the group guard).
 	other := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "core.oam.dev/v1beta1", "kind": "Application",
 		"spec": map[string]any{"destination": map[string]any{"namespace": "shop"}},
@@ -1092,7 +1022,6 @@ func TestPDBPolicyAndDisruptions(t *testing.T) {
 	if got := pdbDisruptions(pdb); got != "1" {
 		t.Errorf("pdbDisruptions = %q, want \"1\"", got)
 	}
-	// maxUnavailable as a percentage; disruptionsAllowed 0 (the "drain blocks here" state) is surfaced, not hidden
 	maxPct := intstr.FromString("50%")
 	pdb2 := &policyv1.PodDisruptionBudget{
 		Spec:   policyv1.PodDisruptionBudgetSpec{MaxUnavailable: &maxPct},
@@ -1104,7 +1033,6 @@ func TestPDBPolicyAndDisruptions(t *testing.T) {
 	if got := pdbDisruptions(pdb2); got != "0" {
 		t.Errorf("pdbDisruptions(none allowed) = %q, want \"0\" (not hidden)", got)
 	}
-	// non-PDB kinds yield empty
 	if got := pdbPolicy(&corev1.Pod{}); got != "" {
 		t.Errorf("pdbPolicy(Pod) = %q, want empty", got)
 	}
@@ -1135,7 +1063,6 @@ func TestStorageClassInfo(t *testing.T) {
 	if !storageClassExpandable(sc) {
 		t.Error("expandable = false, want true")
 	}
-	// Unset reclaim/binding default to the API defaults (Delete / Immediate); expansion defaults false.
 	bare := &unstructured.Unstructured{Object: map[string]any{
 		"kind": "StorageClass", "provisioner": "rancher.io/local-path",
 	}}
@@ -1148,7 +1075,6 @@ func TestStorageClassInfo(t *testing.T) {
 	if storageClassExpandable(bare) {
 		t.Error("expandable(unset) = true, want false")
 	}
-	// Non-StorageClass kinds yield zero values (no defaults leaking onto a Pod).
 	if got := storageClassReclaim(&corev1.Pod{}); got != "" {
 		t.Errorf("reclaim(Pod) = %q, want empty", got)
 	}
@@ -1169,7 +1095,6 @@ func TestRoleRules(t *testing.T) {
 		t.Errorf("roleRules(Role) =\n%v\nwant\n%v", got, want)
 	}
 
-	// ClusterRoles also carry non-resource URL rules (e.g. /healthz).
 	cr := &rbacv1.ClusterRole{Rules: []rbacv1.PolicyRule{
 		{NonResourceURLs: []string{"/healthz", "/readyz"}, Verbs: []string{"get"}},
 	}}
@@ -1255,9 +1180,7 @@ func TestServiceExternalAddress(t *testing.T) {
 	}{
 		{"lb hostname", lb(corev1.LoadBalancerIngress{Hostname: "lb.example.com"}), "lb.example.com"},
 		{"lb ip", lb(corev1.LoadBalancerIngress{IP: "203.0.113.7"}), "203.0.113.7"},
-		// An IP is the more specific address, so prefer it when both are present.
 		{"lb ip preferred over hostname", lb(corev1.LoadBalancerIngress{IP: "203.0.113.7", Hostname: "lb.example.com"}), "203.0.113.7"},
-		// A LoadBalancer with no ingress yet is still provisioning — say so, don't hide it.
 		{"lb pending", lb(), "pending"},
 		{"externalIPs", &corev1.Service{Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP, ExternalIPs: []string{"198.51.100.4"}}}, "198.51.100.4"},
 		{"plain clusterIP", &corev1.Service{Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP, ClusterIP: "10.96.0.1"}}, ""},
@@ -1271,9 +1194,6 @@ func TestServiceExternalAddress(t *testing.T) {
 		t.Errorf("externalAddress(non-service) = %q, want empty", got)
 	}
 
-	// An Ingress shares the status.loadBalancer.ingress shape: its controller-reported address is the
-	// entry point an operator curls. No "pending" sentinel — an unclaimed Ingress is silently address-
-	// less (its routing table still shows where it would route).
 	ingLB := func(ing ...networkingv1.IngressLoadBalancerIngress) *networkingv1.Ingress {
 		return &networkingv1.Ingress{Status: networkingv1.IngressStatus{LoadBalancer: networkingv1.IngressLoadBalancerStatus{Ingress: ing}}}
 	}
@@ -1324,8 +1244,6 @@ func TestLastTerminatedString(t *testing.T) {
 		})
 	}
 
-	// containerStat wires LastTerminationState through: a now-Running container that was OOMKilled
-	// carries the previous reason so the drawer can explain the restart.
 	cs := corev1.ContainerStatus{
 		Name:                 "app",
 		Ready:                true,
@@ -1337,8 +1255,6 @@ func TestLastTerminatedString(t *testing.T) {
 	if got.State != "Running" || got.LastTerminated != "OOMKilled (exit 137)" {
 		t.Errorf("containerStat = %+v, want State=Running LastTerminated=%q", got, "OOMKilled (exit 137)")
 	}
-	// WHEN it last exited qualifies the restart count ("↻ 47" two hours ago vs two months ago) —
-	// carried whenever a previous termination has a finish time, never invented when it doesn't.
 	if got.LastRestartAt != "" {
 		t.Errorf("containerStat without finishedAt carries LastRestartAt %q, want empty", got.LastRestartAt)
 	}
@@ -1348,13 +1264,10 @@ func TestLastTerminatedString(t *testing.T) {
 		t.Errorf("containerStat.LastRestartAt = %q, want the lastState finish time", g.LastRestartAt)
 	}
 
-	// containerStatuses joins each status with ITS spec container's requests/limits by name (statuses
-	// and specs are separate lists), so the drawer can show each container's declared bounds and gauge
-	// usage against its own limit. No declaration carries zeros — "unbounded"/"unset" client-side.
 	pod := &corev1.Pod{
 		Spec: corev1.PodSpec{Containers: []corev1.Container{
 			{Name: "app", Resources: corev1.ResourceRequirements{Limits: rl("500m", "256Mi"), Requests: rl("100m", "128Mi")}},
-			{Name: "sidecar"}, // no requests/limits declared
+			{Name: "sidecar"},
 		}},
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
 			{Name: "app", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
@@ -1372,16 +1285,13 @@ func TestLastTerminatedString(t *testing.T) {
 		t.Errorf("sidecar bounds = %+v, want all zeros (none declared)", stats[1])
 	}
 
-	// The card shows the SPEC image (the manifest's tag), not status.Image: a node that already cached a
-	// different tag for the running digest reports THAT alias in status, naming an image never deployed.
-	// A status without a spec entry falls back to its status image.
 	imgPod := &corev1.Pod{
 		Spec: corev1.PodSpec{Containers: []corev1.Container{
 			{Name: "app", Image: "ghcr.io/example/app:v2"},
 		}},
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
-			{Name: "app", Image: "ghcr.io/example/app:cached-alias"},   // status names a digest-alias tag
-			{Name: "unmatched", Image: "ghcr.io/example/debug:latest"}, // no spec container → keep status
+			{Name: "app", Image: "ghcr.io/example/app:cached-alias"},   // another tag of the same digest
+			{Name: "unmatched", Image: "ghcr.io/example/debug:latest"}, // no spec container
 		}},
 	}
 	imgStats := containerStatuses(imgPod)
@@ -1392,8 +1302,6 @@ func TestLastTerminatedString(t *testing.T) {
 		t.Errorf("fallback image = %q, want the status image as fallback", imgStats[1].Image)
 	}
 
-	// A container caught currently Terminated (e.g. mid-crashloop) must NOT also carry LastTerminated:
-	// the current State already shows the exit, so repeating an identical "last exit" is redundant.
 	crashing := corev1.ContainerStatus{
 		Name:                 "app",
 		RestartCount:         3,

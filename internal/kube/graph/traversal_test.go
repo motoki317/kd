@@ -6,14 +6,14 @@ import (
 )
 
 func TestDescendantPods(t *testing.T) {
-	g := Build(decodeFixture(t, ownershipFixture)) // Deployment(dep-uid) -> RS(rs-uid) -> 2 pods
+	g := Build(decodeFixture(t, ownershipFixture)) // Deployment → ReplicaSet → 2 pods
 	bothPods := []PodIdentity{{Namespace: "shop", Name: "web-abc-1"}, {Namespace: "shop", Name: "web-abc-2"}}
 
 	tests := map[string][]PodIdentity{
-		"dep-uid":    bothPods,                                 // Deployment aggregates every pod under its ReplicaSets
-		"rs-uid":     bothPods,                                 // ReplicaSet aggregates its own pods
-		"pod1-uid":   {{Namespace: "shop", Name: "web-abc-1"}}, // a Pod resolves to just itself
-		"absent-uid": nil,                                      // unknown node owns nothing
+		"dep-uid":    bothPods,
+		"rs-uid":     bothPods,
+		"pod1-uid":   {{Namespace: "shop", Name: "web-abc-1"}},
+		"absent-uid": nil,
 	}
 	for id, want := range tests {
 		if got := g.DescendantPods(id); !slices.Equal(got, want) {
@@ -22,9 +22,6 @@ func TestDescendantPods(t *testing.T) {
 	}
 }
 
-// BuildForLogs keeps a completed controller-pod so a finished Job/CronJob/Workflow's logs stay
-// reachable, while the displayed Build still drops it as clutter. Without this, a finished run's
-// Logs tab (which has nothing but completed pods) was silently empty.
 func TestBuildForLogsKeepsCompletedPods(t *testing.T) {
 	const fixture = `
 apiVersion: batch/v1
@@ -51,8 +48,6 @@ status: { phase: Succeeded }
 	}
 }
 
-// BuildForLogs still drops a superseded (zero-replica) ReplicaSet, so a Deployment's aggregated logs
-// don't pull in the completed pods of an old rollout revision — that path stays broken on purpose.
 func TestBuildForLogsStillDropsSupersededReplicaSets(t *testing.T) {
 	const fixture = `
 apiVersion: apps/v1
@@ -86,17 +81,14 @@ status: { phase: Succeeded }
 	}
 }
 
-// DescendantIDs (used by the events handler to aggregate a controller's events across its whole
-// subtree) returns the node itself plus every owner-edge-reachable descendant, sorted. Distinct from
-// DescendantPods: it yields the controllers/ReplicaSets too, by id, not just leaf pod identities.
 func TestDescendantIDs(t *testing.T) {
-	g := Build(decodeFixture(t, ownershipFixture)) // Deployment(dep-uid) -> RS(rs-uid) -> 2 pods
+	g := Build(decodeFixture(t, ownershipFixture)) // Deployment → ReplicaSet → 2 pods
 
 	tests := map[string][]string{
-		"dep-uid":    {"dep-uid", "pod1-uid", "pod2-uid", "rs-uid"}, // whole subtree, sorted
-		"rs-uid":     {"pod1-uid", "pod2-uid", "rs-uid"},            // the ReplicaSet down
-		"pod1-uid":   {"pod1-uid"},                                  // a leaf is just itself
-		"absent-uid": {"absent-uid"},                                // unknown id seeds the walk, owns nothing
+		"dep-uid":    {"dep-uid", "pod1-uid", "pod2-uid", "rs-uid"},
+		"rs-uid":     {"pod1-uid", "pod2-uid", "rs-uid"},
+		"pod1-uid":   {"pod1-uid"},
+		"absent-uid": {"absent-uid"}, // an unknown ID still returns itself
 	}
 	for id, want := range tests {
 		if got := g.DescendantIDs(id); !slices.Equal(got, want) {
@@ -105,8 +97,7 @@ func TestDescendantIDs(t *testing.T) {
 	}
 }
 
-// A pathological ownership cycle (real ownerReferences can't form one, but the walk must not loop
-// forever if the graph is ever malformed) terminates and reports each node exactly once.
+// ownerReferences should not form a cycle, but one must not hang the walk.
 func TestDescendantIDsCycleGuard(t *testing.T) {
 	g := &Graph{
 		Nodes: []Node{{ID: "a"}, {ID: "b"}},
@@ -120,8 +111,6 @@ func TestDescendantIDsCycleGuard(t *testing.T) {
 	}
 }
 
-// NodeID resolves an API handler's {kind}/{name} path to a graph node id, matching BOTH kind and
-// name (a Pod and a Service of the same name must not collide), and returns "" when absent.
 func TestNodeID(t *testing.T) {
 	g := Build(decodeFixture(t, ownershipFixture))
 	if got := g.NodeID("shop", "Pod", "web-abc-1"); got != "pod1-uid" {

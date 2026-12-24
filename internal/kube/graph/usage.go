@@ -9,43 +9,28 @@ import (
 	metricsversioned "k8s.io/metrics/pkg/client/clientset/versioned"
 )
 
-// ResourceUsage is one resource's live CPU + memory draw, as reported by metrics-server.
-// Both fields are omitempty so a partial reading (e.g. CPU only) marshals compactly.
 type ResourceUsage struct {
 	CPUMilli int64 `json:"cpuMilli,omitempty"`
 	MemBytes int64 `json:"memBytes,omitempty"`
-	// Containers breaks a pod's total down per container, so the drawer can answer "which container
-	// is eating the memory?" without `kubectl top pod --containers`. Only multi-container pods carry
-	// it — a single container's breakdown just repeats the total, and most pods are single-container,
-	// so omitting them keeps the cluster-wide usage payload (every pod, every ~15s) lean.
+	// Only for pods with several containers, to keep the payload for the whole cluster small.
 	Containers []ContainerUsage `json:"containers,omitempty"`
 }
 
-// ContainerUsage is one container's share of its pod's live draw, named so the client can pin the
-// reading onto that container's card. A zero value marshals compactly (omitempty) — the client
-// treats a missing number as zero, which is what metrics-server's rounding produced anyway.
 type ContainerUsage struct {
 	Name     string `json:"name"`
 	CPUMilli int64  `json:"cpuMilli,omitempty"`
 	MemBytes int64  `json:"memBytes,omitempty"`
 }
 
-// Usage is the SSE `usage` payload: live resource draw keyed by object UID for both Nodes and
-// Pods. UID keys let the client join usage onto graph nodes without re-resolving names.
+// Usage is the SSE `usage` payload, keyed by the UID of a Pod or Node.
 type Usage struct {
 	Items map[string]ResourceUsage `json:"items"`
 }
 
-// UIDResolver maps a (namespace, name) pair to an object's UID. Pods pass their namespace;
-// cluster-scoped Nodes pass "". metrics-server reports metrics keyed by namespace/name and does
-// not carry the object's UID, so the caller supplies a resolver built from the cache snapshot
-// (which is keyed by UID) to bridge the two.
+// UIDResolver exists because metrics-server reports names without UIDs. Nodes pass "" as namespace.
 type UIDResolver func(namespace, name string) (uid string, ok bool)
 
-// BuildUsage collects live Pod and Node usage from metrics-server and keys it by object UID via
-// the supplied resolvers.
-//
-// Capacity spans every namespace. Metrics without a matching graph node are skipped.
+// BuildUsage skips metrics of objects that the resolvers do not know.
 func BuildUsage(ctx context.Context, mc metricsversioned.Interface, resolvePod, resolveNode UIDResolver) (*Usage, error) {
 	podList, err := mc.MetricsV1beta1().PodMetricses(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -59,10 +44,7 @@ func BuildUsage(ctx context.Context, mc metricsversioned.Interface, resolvePod, 
 	return &Usage{Items: joinUsage(podList.Items, nodeList.Items, resolvePod, resolveNode)}, nil
 }
 
-// joinUsage is the pure transform half of BuildUsage (separated so it is testable without a live
-// metrics client, whose fake List reaction does not populate the metrics group): it sums each pod's
-// per-container draw, keys both pods and nodes by their resolved UID, and drops any metric the
-// resolver cannot place (no graph node to attach to).
+// joinUsage is separate because the fake metrics client's List returns no items to test with.
 func joinUsage(pods []metricsv1beta1.PodMetrics, nodes []metricsv1beta1.NodeMetrics, resolvePod, resolveNode UIDResolver) map[string]ResourceUsage {
 	items := map[string]ResourceUsage{}
 	for i := range pods {
@@ -82,8 +64,7 @@ func joinUsage(pods []metricsv1beta1.PodMetrics, nodes []metricsv1beta1.NodeMetr
 		}
 		u := ResourceUsage{CPUMilli: cpu, MemBytes: mem}
 		if len(breakdown) > 1 {
-			// Name-sorted so successive ticks marshal identically regardless of metrics-server's
-			// reporting order; the client joins by name, so wire order carries no meaning.
+			// metrics-server guarantees no order, and equal ticks must marshal identically.
 			sort.Slice(breakdown, func(a, b int) bool { return breakdown[a].Name < breakdown[b].Name })
 			u.Containers = breakdown
 		}

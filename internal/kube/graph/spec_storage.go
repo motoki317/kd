@@ -1,8 +1,5 @@
 package graph
 
-// Storage and data-holding essence — PVC/PV access modes and classes, StorageClass parameters,
-// ConfigMap/Secret data keys (names + sizes only, NEVER values), and ResourceQuota headroom.
-
 import (
 	"sort"
 	"strings"
@@ -12,11 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// dataKeys lists a ConfigMap's or Secret's data keys as "key · size" rows, sorted (nil for other
-// kinds), so the drawer answers "what does this hold?" without opening the manifest — the same
-// declarative-essence surfacing routes/rules give an Ingress/Role. Only key NAMES and byte sizes are
-// emitted, NEVER values: for a Secret the values are sensitive, and a name+size list is strictly less
-// than the (RBAC-gated) Manifest tab already reveals. ConfigMap binaryData is included alongside data.
+// dataKeys must never return values, because a Secret's are sensitive.
 func dataKeys(obj runtime.Object) []string {
 	sizes := map[string]int{}
 	switch o := obj.(type) {
@@ -29,7 +22,7 @@ func dataKeys(obj runtime.Object) []string {
 		}
 	case *corev1.Secret:
 		for k, v := range o.Data {
-			sizes[k] = len(v) // already-decoded bytes; we surface the length, not the content
+			sizes[k] = len(v)
 		}
 		for k, v := range o.StringData {
 			sizes[k] = len(v)
@@ -52,10 +45,7 @@ func dataKeys(obj runtime.Object) []string {
 	return out
 }
 
-// quotaUsage rolls a ResourceQuota's per-resource consumption into "resource · used / hard" rows —
-// the only fact an operator wants from a quota (how much room is left), which the manifest splits
-// across status.used and status.hard. Falls back to spec.hard when the controller hasn't filled
-// status yet; a resource absent from used genuinely means zero tracked consumption.
+// The controller fills status later, so a new quota falls back to spec.hard.
 func quotaUsage(obj runtime.Object) []string {
 	q, ok := obj.(*corev1.ResourceQuota)
 	if !ok {
@@ -85,8 +75,6 @@ func quotaUsage(obj runtime.Object) []string {
 	return out
 }
 
-// accessModeShort abbreviates a PVC/PV access mode to the form operators read in `kubectl get pvc`
-// (RWO/ROX/RWX/RWOP), so the drawer answers "can more than one pod mount this?" at a glance.
 func accessModeShort(m corev1.PersistentVolumeAccessMode) string {
 	switch m {
 	case corev1.ReadWriteOnce:
@@ -101,8 +89,6 @@ func accessModeShort(m corev1.PersistentVolumeAccessMode) string {
 	return string(m)
 }
 
-// accessModes joins a PVC's or PV's access modes in the abbreviated kubectl form (nil-safe, "" for
-// other kinds). De-duplicated because the API can list a mode more than once.
 func accessModes(obj runtime.Object) string {
 	var modes []corev1.PersistentVolumeAccessMode
 	switch o := obj.(type) {
@@ -125,9 +111,6 @@ func accessModes(obj runtime.Object) string {
 	return strings.Join(out, "/")
 }
 
-// storageClass returns a PVC's or PV's storage class name (the provisioner/tier), "" when unset for
-// other kinds. A PVC's spec.storageClassName is the request; we don't fall back to the bound PV's class
-// here (the client shows whichever the object itself declares — the manifest carries the resolved one).
 func storageClass(obj runtime.Object) string {
 	switch o := obj.(type) {
 	case *corev1.PersistentVolumeClaim:
@@ -140,14 +123,10 @@ func storageClass(obj runtime.Object) string {
 	return ""
 }
 
-// asStorageClass returns the object as an unstructured StorageClass (kd has no typed factory for it), or
-// nil. A StorageClass's fields (provisioner, reclaimPolicy, …) sit at the top level, not under spec.
 func asStorageClass(obj runtime.Object) *unstructured.Unstructured {
 	return asUnstructuredKind(obj, "StorageClass")
 }
 
-// storageClassProvisioner returns a StorageClass's provisioner (its defining fact — which CSI driver /
-// plugin backs volumes on it), "" for other kinds.
 func storageClassProvisioner(obj runtime.Object) string {
 	if u := asStorageClass(obj); u != nil {
 		s, _, _ := unstructured.NestedString(u.Object, "provisioner")
@@ -156,11 +135,6 @@ func storageClassProvisioner(obj runtime.Object) string {
 	return ""
 }
 
-// storageClassSummary renders a StorageClass's headline — its provisioner plus a "default" marker when
-// it's the cluster default (the class a PVC gets when it names none, via the is-default-class
-// annotation). The default marker was surfaced nowhere before, yet it's the key differentiator among
-// StorageClasses. Mirrors ingressClassSummary ("controller · default") so the cluster-scoped config
-// kinds read alike (Repetition); the drawer's reclaim/binding/expandable chips carry the rest.
 func storageClassSummary(obj runtime.Object) string {
 	u := asStorageClass(obj)
 	if u == nil {
@@ -176,8 +150,7 @@ func storageClassSummary(obj runtime.Object) string {
 	return provisioner
 }
 
-// storageClassReclaim returns a StorageClass's reclaim policy (Delete/Retain — does deleting a PVC
-// destroy the underlying data?). The API default is Delete when unset.
+// Delete is the API default.
 func storageClassReclaim(obj runtime.Object) string {
 	if u := asStorageClass(obj); u != nil {
 		if s, found, _ := unstructured.NestedString(u.Object, "reclaimPolicy"); found {
@@ -188,8 +161,7 @@ func storageClassReclaim(obj runtime.Object) string {
 	return ""
 }
 
-// storageClassBinding returns a StorageClass's volume binding mode (Immediate / WaitForFirstConsumer).
-// Immediate is the API default when unset.
+// Immediate is the API default.
 func storageClassBinding(obj runtime.Object) string {
 	if u := asStorageClass(obj); u != nil {
 		if s, found, _ := unstructured.NestedString(u.Object, "volumeBindingMode"); found {
@@ -200,7 +172,6 @@ func storageClassBinding(obj runtime.Object) string {
 	return ""
 }
 
-// storageClassExpandable reports a StorageClass's allowVolumeExpansion (can PVCs on it grow?).
 func storageClassExpandable(obj runtime.Object) bool {
 	if u := asStorageClass(obj); u != nil {
 		b, _, _ := unstructured.NestedBool(u.Object, "allowVolumeExpansion")
@@ -209,8 +180,7 @@ func storageClassExpandable(obj runtime.Object) bool {
 	return false
 }
 
-// secretType returns a Secret's type as a display string (empty for non-Secrets). An empty type
-// defaults to Opaque, mirroring Kubernetes.
+// Opaque is the API default.
 func secretType(obj runtime.Object) string {
 	s, ok := obj.(*corev1.Secret)
 	if !ok {

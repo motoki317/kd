@@ -11,14 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// This file derives the display-oriented fields of a graph Node from a Kubernetes object (restart
-// counts, container names/statuses/images, host). They are pure functions over one object, kept
-// apart from the health (health.go) and status-text (status.go) logic that also feed the Node.
-
-// podRestarts totals a pod's container restarts (0 for non-pods), the at-a-glance crash signal a
-// "Running" status alone hides. Init containers count too: a pod wedged in an init-crashloop has 0
-// app-container restarts (they never start) but a restarting init container — the actual crash — and
-// this total gates the drawer's "previous logs" button, the way to read why that init container died.
+// podRestarts counts init containers, because a pod in an init crash loop has no app container restarts.
 func podRestarts(obj runtime.Object) int32 {
 	p, ok := obj.(*corev1.Pod)
 	if !ok {
@@ -34,8 +27,6 @@ func podRestarts(obj runtime.Object) int32 {
 	return n
 }
 
-// containerNames lists a pod's container names (nil for non-pods), so the client can offer a
-// per-container log picker for multi-container pods (sidecars, init wrappers).
 func containerNames(obj runtime.Object) []string {
 	p, ok := obj.(*corev1.Pod)
 	if !ok {
@@ -48,9 +39,6 @@ func containerNames(obj runtime.Object) []string {
 	return names
 }
 
-// initContainerNames lists a pod's init container names (nil for non-pods, or a pod without init
-// containers), in spec order. The log picker exposes them so an operator can read a failed init
-// container's output — the place a pod stuck in Init records why it never started its app containers.
 func initContainerNames(obj runtime.Object) []string {
 	p, ok := obj.(*corev1.Pod)
 	if !ok || len(p.Spec.InitContainers) == 0 {
@@ -63,7 +51,6 @@ func initContainerNames(obj runtime.Object) []string {
 	return names
 }
 
-// ephemeralContainerNames lists a pod's ephemeral container names in spec order.
 func ephemeralContainerNames(obj runtime.Object) []string {
 	p, ok := obj.(*corev1.Pod)
 	if !ok || len(p.Spec.EphemeralContainers) == 0 {
@@ -76,17 +63,11 @@ func ephemeralContainerNames(obj runtime.Object) []string {
 	return names
 }
 
-// containerStatuses condenses a pod's per-container runtime state (init, then app, then ephemeral),
-// nil for non-pods. It's the "which container is actually broken" detail an aggregate
-// restart count or phase hides.
 func containerStatuses(obj runtime.Object) []ContainerStatus {
 	p, ok := obj.(*corev1.Pod)
 	if !ok {
 		return nil
 	}
-	// Requests/limits AND the declared image live on the spec containers, statuses on the status side —
-	// join both by name so each card shows its own declared bounds (and gauges usage against its own
-	// limit) and the image the manifest actually asked for.
 	resources := map[string]corev1.ResourceRequirements{}
 	images := map[string]string{}
 	sidecars := map[string]bool{}
@@ -143,20 +124,12 @@ func statusesInSpecOrder(statuses []corev1.ContainerStatus, names []string) []co
 }
 
 func containerStat(cs corev1.ContainerStatus, init bool, res corev1.ResourceRequirements, specImage string) ContainerStatus {
-	// LastTerminated explains why a container that has since RESTARTED is now Running/Waiting — so it is
-	// only additive when the CURRENT state isn't itself a termination. A currently-Terminated container
-	// (e.g. caught mid-crashloop) already shows its exit in State; repeating the identical "last exit"
-	// is gratuitous (a crashloop's previous exit is the same). Suppress it there.
+	// A Terminated state already shows its exit, and in a crash loop the previous exit is the same.
 	last := ""
 	if cs.State.Terminated == nil {
 		last = lastTerminatedString(cs.LastTerminationState)
 	}
-	// Show the SPEC image (what the manifest declared), not status.Image. status.Image reports whatever
-	// tag the node's image cache aliases the running DIGEST to, so a node that already pulled a different
-	// tag for the same digest names an image the operator never deployed (e.g. spec ":v2" shown as an
-	// older ":latest" the node still had cached). The spec tag matches the manifest and the node-level
-	// Images field, keeping one pod's cards consistent with each other; fall back to status only when a
-	// status container has no spec entry.
+	// status.Image can be another tag of the same digest that the node already had, so prefer the spec.
 	image := specImage
 	if image == "" {
 		image = cs.Image
@@ -174,20 +147,13 @@ func containerStat(cs corev1.ContainerStatus, init bool, res corev1.ResourceRequ
 	if mem, ok := res.Requests[corev1.ResourceMemory]; ok {
 		st.MemRequestBytes = mem.Value()
 	}
-	// Unlike the LastTerminated TEXT (suppressed while currently Terminated — the State already
-	// shows that exit), the TIME is set whenever a previous termination exists: "when did this
-	// last die" qualifies the restart count in every state.
+	// Unlike LastTerminated, set this in every state, because it dates the restart count.
 	if t := cs.LastTerminationState.Terminated; t != nil && !t.FinishedAt.IsZero() {
 		st.LastRestartAt = t.FinishedAt.UTC().Format(time.RFC3339)
 	}
 	return st
 }
 
-// terminatedDetail formats how a container exited: "OOMKilled (exit 137)", a bare reason on a clean
-// exit ("Completed"), "exit 137" when the runtime gave no reason, or "" when there is nothing to say
-// (no reason and a zero exit). The exit code is appended only when non-zero — "Completed" reads cleaner
-// than "Completed (exit 0)". Shared by the current-state and last-state renderers so a container's
-// termination reads the SAME way whether it is its live state or the previous one it restarted from.
 func terminatedDetail(t *corev1.ContainerStateTerminated) string {
 	if t == nil || (t.Reason == "" && t.ExitCode == 0) {
 		return ""
@@ -202,18 +168,11 @@ func terminatedDetail(t *corev1.ContainerStateTerminated) string {
 	}
 }
 
-// lastTerminatedString renders the PREVIOUS termination of a restarted container (lastState), empty
-// when the container never terminated before — answers "why did this now-Running container restart".
 func lastTerminatedString(s corev1.ContainerState) string {
 	return terminatedDetail(s.Terminated)
 }
 
-// containerStateString renders a container's current state as "Running", "Waiting: <reason>", or
-// "Terminated: <reason> (exit <code>)" — the reason + exit code are the actionable part
-// (CrashLoopBackOff, OOMKilled, a non-zero exit). A clean "Terminated: Completed" omits the exit code.
-// A waiting state's MESSAGE is the root cause an operator otherwise digs out of Events ("image not
-// found", "configmap 'x' not found") — append it, except for CrashLoopBackOff, whose message is
-// mechanical backoff state (delay + pod UID) while the real cause is the last exit, shown separately.
+// containerStateString drops the message of CrashLoopBackOff, which holds only the delay and pod UID.
 func containerStateString(s corev1.ContainerState) string {
 	switch {
 	case s.Running != nil:
@@ -236,10 +195,6 @@ func containerStateString(s corev1.ContainerState) string {
 	}
 }
 
-// containerImages lists the distinct images a resource runs — its own containers for a Pod, its
-// pod template's for a workload — answering "what's actually deployed here" without opening the
-// manifest. Distinct (a multi-replica template repeats the same image) and nil for resources
-// without a pod spec.
 func containerImages(obj runtime.Object) []string {
 	spec := podSpecOf(obj)
 	if spec == nil {
@@ -256,8 +211,6 @@ func containerImages(obj runtime.Object) []string {
 	return images
 }
 
-// podSpecOf returns the PodSpec a resource manages (its own for a Pod, its template's for a
-// workload), or nil for resources without one.
 func podSpecOf(obj runtime.Object) *corev1.PodSpec {
 	switch o := obj.(type) {
 	case *corev1.Pod:
@@ -279,8 +232,6 @@ func podSpecOf(obj runtime.Object) *corev1.PodSpec {
 	}
 }
 
-// podHost returns the node a pod is scheduled on ("" for non-pods or unscheduled pods), placement
-// context the operator otherwise has to dig out of the manifest.
 func podHost(obj runtime.Object) string {
 	if p, ok := obj.(*corev1.Pod); ok {
 		return p.Spec.NodeName
@@ -288,9 +239,7 @@ func podHost(obj runtime.Object) string {
 	return ""
 }
 
-// nodeCapacity summarizes a Node's allocatable size as "<cpu> vCPU · <mem> · <pods> pods" ("" for
-// non-nodes), the "how big is this node / how much can it hold" context otherwise buried in the
-// manifest. Uses allocatable (capacity minus system-reserved) — what workloads can actually use.
+// nodeCapacity uses allocatable, because that is what workloads can get.
 func nodeCapacity(obj runtime.Object) string {
 	n, ok := obj.(*corev1.Node)
 	if !ok {
@@ -299,7 +248,7 @@ func nodeCapacity(obj runtime.Object) string {
 	alloc := n.Status.Allocatable
 	cpu, mem, pods := alloc.Cpu(), alloc.Memory(), alloc.Pods()
 	if cpu.IsZero() && mem.IsZero() {
-		return "" // capacity not reported yet
+		return "" // not reported yet
 	}
 	parts := []string{cpu.String() + " vCPU", humanizeBytes(mem.Value())}
 	if !pods.IsZero() {
@@ -308,10 +257,6 @@ func nodeCapacity(obj runtime.Object) string {
 	return strings.Join(parts, " · ")
 }
 
-// nodeTaints summarizes a Node's scheduling taints as "key[=value]:Effect" entries joined by ", "
-// ("" for non-nodes or an untainted node) — the answer to "why won't a pod land here without a
-// matching toleration", otherwise buried in the manifest. A control-plane / unreachable / fargate /
-// dedicated taint is exactly what an operator hunts for when a pod stays Pending.
 func nodeTaints(obj runtime.Object) string {
 	n, ok := obj.(*corev1.Node)
 	if !ok || len(n.Spec.Taints) == 0 {
@@ -328,9 +273,6 @@ func nodeTaints(obj runtime.Object) string {
 	return strings.Join(parts, ", ")
 }
 
-// nodeAllocatable returns a Node's schedulable capacity as structured canonical-unit quantities (nil
-// for non-nodes), the machine-readable counterpart of nodeCapacity that the capacity view does math
-// on. Mirrors nodeCapacity's zero-guard: a node that hasn't reported cpu+mem yet yields nil.
 func nodeAllocatable(obj runtime.Object) *Resources {
 	n, ok := obj.(*corev1.Node)
 	if !ok {
@@ -339,23 +281,16 @@ func nodeAllocatable(obj runtime.Object) *Resources {
 	return nodeResources(n.Status.Allocatable)
 }
 
-// nodeResources converts a Node ResourceList (Allocatable or Capacity) to structured canonical-unit
-// quantities, or nil when neither cpu nor mem is reported yet (a just-registered node) — the shared
-// zero-guard + unit conversion behind nodeAllocatable and nodeTotalCapacity.
 func nodeResources(rl corev1.ResourceList) *Resources {
 	cpu, mem, pods := rl.Cpu(), rl.Memory(), rl.Pods()
 	if cpu.IsZero() && mem.IsZero() {
-		return nil // capacity not reported yet
+		return nil // not reported yet
 	}
 	cpuMilli, memBytes, podCount := cpu.MilliValue(), mem.Value(), pods.Value()
 	return &Resources{CPUMilli: &cpuMilli, MemBytes: &memBytes, Pods: &podCount}
 }
 
-// nodeTotalCapacity returns a Node's TOTAL physical capacity (status.capacity) as structured
-// quantities — the counterpart of nodeAllocatable but BEFORE system/kube-reserved is subtracted.
-// The capacity view's Use bar gauges actual usage against this (a node can use into the reserved
-// region — kubelet, the runtime), while requests still gauge against allocatable (the schedulable
-// pool). Mirrors the zero-guard: a node that hasn't reported cpu+mem yet yields nil.
+// nodeTotalCapacity includes the reserved share, because actual usage can reach into it.
 func nodeTotalCapacity(obj runtime.Object) *Resources {
 	n, ok := obj.(*corev1.Node)
 	if !ok {
@@ -364,15 +299,10 @@ func nodeTotalCapacity(obj runtime.Object) *Resources {
 	return nodeResources(n.Status.Capacity)
 }
 
-// podRequests sums a Pod's per-container resource requests into canonical units (nil for non-pods).
-// CPU and memory are independent: a field stays nil unless at least one container sets it, so "no CPU
-// request" reads distinctly from "0" in the capacity view.
 func podRequests(obj runtime.Object) *Resources {
 	return podResources(obj, func(c corev1.Container) corev1.ResourceList { return c.Resources.Requests })
 }
 
-// podLimits sums a Pod's per-container resource limits, with the same nil-vs-set semantics as
-// podRequests.
 func podLimits(obj runtime.Object) *Resources {
 	return podResources(obj, func(c corev1.Container) corev1.ResourceList { return c.Resources.Limits })
 }
@@ -386,9 +316,8 @@ func podResources(obj runtime.Object, which func(corev1.Container) corev1.Resour
 	if !ok {
 		return nil
 	}
-	// The total sums what runs for the pod's whole life: app containers and native sidecars. Regular init
-	// containers and pod overhead are left out. The scheduler's effective request takes a max() over init
-	// peaks instead, which would stop the drawer from subtracting a hidden container's bounds.
+	// Native sidecars run for the pod's whole life, so they count. The scheduler also takes a max() over
+	// the other init containers, but then the drawer could not subtract a hidden container's bounds.
 	containers := make([]corev1.Container, 0, len(p.Spec.Containers)+len(p.Spec.InitContainers))
 	containers = append(containers, p.Spec.Containers...)
 	for _, c := range p.Spec.InitContainers {
@@ -403,8 +332,6 @@ func podResources(obj runtime.Object, which func(corev1.Container) corev1.Resour
 	return &Resources{CPUMilli: cpuMilli, MemBytes: memBytes}
 }
 
-// sumContainerResource totals one resource kind (cpu, mem) across containers, returning a nil pointer
-// for a resource no container sets so the caller can keep "unset" distinct from "0".
 func sumContainerResource(containers []corev1.Container, which func(corev1.Container) corev1.ResourceList) (cpuMilli, memBytes *int64) {
 	for _, c := range containers {
 		list := which(c)
@@ -428,8 +355,6 @@ func addInt64(acc *int64, v int64) *int64 {
 	return &sum
 }
 
-// humanizeBytes renders a byte count as a binary-unit string (Ki/Mi/Gi/Ti), matching how Kubernetes
-// reports memory, so a Node's RAM reads as "16Gi" rather than a raw byte count.
 func humanizeBytes(b int64) string {
 	const unit = 1024
 	if b < unit {

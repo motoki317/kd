@@ -15,23 +15,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// This file is the boundary between the dynamic-informer store (which yields
-// *unstructured.Unstructured for every object, CR or not) and the rest of the graph
-// package's typed per-kind logic (health rules, edge inferrers, spec renderers).
+// typedFactories lists every kind that has typed logic. The dynamic store yields unstructured objects,
+// so a missing kind makes its extractors return nothing live, while typed-fixture tests still pass.
 //
-// For the kinds kd has dedicated logic for, we convert unstructured → the matching typed
-// struct once at the top of Build, so downstream code sees the same typed objects it would
-// from a YAML fixture or a typed clientset's lister. Unknown kinds (CRs without bespoke
-// rules) stay unstructured and flow through the CR-specific paths (CR health heuristic,
-// CR-defined edge inferrer).
-
-// typedFactories enumerates every kind the graph package handles through a typed assertion. The
-// dynamic store yields *unstructured.Unstructured, so omitting a kind makes its live extractor
-// silently return empty even though typed-fixture tests pass. Each factory returns a fresh value;
-// the key is the stringified GVK already exposed by describe().
-//
-// Event is here for GVKOf: the live event list is typed without TypeMeta, and the API layer authorizes
-// each event by its kind.
+// Event is here for GVKOf: the live event list has no TypeMeta, and the API layer authorizes each
+// event by its kind.
 var typedFactories = map[string]func() runtime.Object{
 	"v1/Pod":                                   func() runtime.Object { return &corev1.Pod{} },
 	"v1/ReplicationController":                 func() runtime.Object { return &corev1.ReplicationController{} },
@@ -62,12 +50,10 @@ var typedFactories = map[string]func() runtime.Object{
 
 type typedGVK struct{ kind, apiVersion string }
 
-// Derive the reverse lookup from the factories so typed objects without TypeMeta use the same GVK.
 var typeToGVK = func() map[reflect.Type]typedGVK {
 	m := make(map[reflect.Type]typedGVK, len(typedFactories))
 	for key, factory := range typedFactories {
-		// key is gvkKey's "apiVersion/Kind"; apiVersion itself may contain a slash ("apps/v1"), so the
-		// Kind is the final segment and apiVersion is everything before it.
+		// The apiVersion can contain a slash ("apps/v1").
 		i := strings.LastIndex(key, "/")
 		m[reflect.TypeOf(factory())] = typedGVK{kind: key[i+1:], apiVersion: key[:i]}
 	}
@@ -79,8 +65,6 @@ func kindFromType(obj runtime.Object) (kind, apiVersion string) {
 	return gvk.kind, gvk.apiVersion
 }
 
-// AsTypedSlice copies the slice and converts known unstructured kinds. Typed objects and
-// unknown kinds pass through unchanged; a nil slice stays nil.
 func AsTypedSlice(objs []runtime.Object) []runtime.Object {
 	if objs == nil {
 		return nil
@@ -103,16 +87,12 @@ func toTyped(obj runtime.Object) runtime.Object {
 	}
 	factory, known := typedFactories[gvkKey(u.GroupVersionKind())]
 	if !known {
-		return obj // CR or kind kd doesn't have typed logic for; keep as unstructured
+		return obj
 	}
 	dst := factory()
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, dst); err != nil {
-		// Conversion failures are rare (malformed object); fall back to unstructured so
-		// the graph at least still has a node for this object.
+		// Keep a node for a malformed object.
 		return obj
 	}
-	// FromUnstructured doesn't always populate TypeMeta on the typed struct (api machinery
-	// chooses), but describe() falls back to kindFromType so kind/apiVersion still come
-	// out right downstream.
 	return dst
 }

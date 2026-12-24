@@ -3,7 +3,6 @@ package graph
 import "testing"
 
 func TestSummarizeWorstHealth(t *testing.T) {
-	// A crashing pod dominates a namespace of otherwise-healthy resources.
 	degraded := decodeFixture(t, `
 apiVersion: v1
 kind: Pod
@@ -33,19 +32,14 @@ status:
 	if got := Summarize(degraded); got.Health != HealthDegraded {
 		t.Errorf("Summarize health = %q, want Degraded", got.Health)
 	}
-	// Only the crashing pod is non-healthy; the ready pod must not be counted.
 	if got := Summarize(degraded); got.NonReady != 1 {
 		t.Errorf("Summarize NonReady = %d, want 1", got.NonReady)
 	}
 
-	// The superseded fixture's only non-historical workloads are a ready Deployment, its live
-	// ReplicaSet, and a running pod — all healthy — so it summarizes Healthy (the dropped old
-	// ReplicaSets must not affect the roll-up).
 	if got := Summarize(decodeFixture(t, supersededRSFixture)); got.Health != HealthHealthy || got.NonReady != 0 {
 		t.Errorf("Summarize(superseded) = %+v, want Healthy/0", got)
 	}
 
-	// A lone pending pod rolls up to Progressing.
 	progressing := decodeFixture(t, `
 apiVersion: v1
 kind: Pod
@@ -61,12 +55,7 @@ status:
 	}
 }
 
-// TestSummarizeIgnoresUnknown pins the rule that Unknown resources (unclassifiable custom
-// resources) are noise an operator can't act on, so they affect neither the actionable "not
-// ready" count NOR the dot color — a namespace reads by its actionable resources alone.
 func TestSummarizeIgnoresUnknown(t *testing.T) {
-	// A namespace mixing one real problem with Unknown noise: the count reflects only the
-	// actionable Degraded resource, and the color is Degraded (Unknown doesn't change either).
 	mixed := &Graph{Nodes: []Node{
 		{Namespace: "shop", Health: HealthHealthy},
 		{Namespace: "shop", Health: HealthDegraded},
@@ -77,8 +66,6 @@ func TestSummarizeIgnoresUnknown(t *testing.T) {
 		t.Errorf("SummarizeBuilt(mixed) = %+v, want Degraded/1", got)
 	}
 
-	// Healthy + Unknown reads as Healthy/0: the Unknown resource doesn't drag an otherwise-fine
-	// namespace to a misleading gray.
 	withUnknown := &Graph{Nodes: []Node{
 		{Namespace: "shop", Health: HealthHealthy},
 		{Namespace: "shop", Health: HealthUnknown},
@@ -88,10 +75,7 @@ func TestSummarizeIgnoresUnknown(t *testing.T) {
 	}
 }
 
-// Every namespace's snapshot carries the cluster-scoped Nodes (for placement edges), so a single
-// unhealthy Node — cordoned (Suspended) or NotReady (Degraded) — must not roll into a per-namespace
-// indicator and make every namespace look troubled over one cluster-level event. Nodes surface in
-// the Nodes view, not the sidebar dot.
+// A namespace snapshot can carry cluster-scoped objects for its edges.
 func TestSummarizeIgnoresClusterScopedNodes(t *testing.T) {
 	objs := decodeFixture(t, `
 apiVersion: v1
@@ -121,9 +105,6 @@ status:
 	}
 }
 
-// SummarizeCluster is the inverse of the per-namespace rollup: it counts ONLY cluster-scoped
-// objects, so the __cluster__ sidebar entry reflects node/PV health and a namespaced pod's state
-// must NOT leak into it. (TestSummarizeIgnoresClusterScopedNodes pins the other direction.)
 func TestSummarizeCluster(t *testing.T) {
 	objs := decodeFixture(t, `
 apiVersion: v1
@@ -148,7 +129,6 @@ status:
     - type: Ready
       status: "False"
 `)
-	// The NotReady cluster-scoped Node sets the cluster health; the healthy namespaced pod is excluded.
 	if got := SummarizeCluster(objs); got.Health != HealthDegraded || got.NonReady != 1 {
 		t.Errorf("SummarizeCluster = %+v, want Degraded/1 (only the cluster-scoped Node counts)", got)
 	}

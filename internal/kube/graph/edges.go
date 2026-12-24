@@ -14,8 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
-// index resolves (kind, namespace, name) to a node ID, so inferred edges only ever point at
-// nodes that exist in the graph (no dangling edges). Cluster-scoped objects use namespace "".
+// index resolves names only to nodes in the graph, so no edge dangles. byKey needs a group-qualified
+// kind. unique takes a bare kind and holds "" when several groups share it.
 type index struct {
 	byKey  map[string]string
 	unique map[string]string
@@ -44,16 +44,14 @@ func (i *index) id(kind, namespace, name string) (string, bool) {
 	return id, ok
 }
 
-// edgeBuilder accumulates edges, resolving endpoints through the index and de-duplicating.
 type edgeBuilder struct {
 	idx       *index
 	edges     []Edge
 	seen      map[Edge]bool
-	endpoints map[string]*Endpoints  // service node id -> readiness, populated alongside selects edges
-	pods      map[string]*corev1.Pod // "ns/name" -> typed pod, for named-targetPort resolution
+	endpoints map[string]*Endpoints  // by Service node ID
+	pods      map[string]*corev1.Pod // by "namespace/name"
 }
 
-// add appends an edge, deduplicating via b.seen — the single place the dedup invariant lives.
 func (b *edgeBuilder) add(e Edge) {
 	if b.seen[e] {
 		return
@@ -62,8 +60,7 @@ func (b *edgeBuilder) add(e Edge) {
 	b.edges = append(b.edges, e)
 }
 
-// link adds an edge from a source node to a target identified by (kind, namespace, name),
-// skipping it when either endpoint is missing from the graph.
+// link skips the edge when either end is not in the graph.
 func (b *edgeBuilder) link(fromID string, typ EdgeType, toKind, toNamespace, toName string) {
 	toID, ok := b.idx.id(toKind, toNamespace, toName)
 	if !ok || fromID == "" {
@@ -72,19 +69,15 @@ func (b *edgeBuilder) link(fromID string, typ EdgeType, toKind, toNamespace, toN
 	b.add(Edge{From: fromID, To: toID, Type: typ})
 }
 
-// buildEdges infers every relationship edge from the typed objects, resolving endpoints
-// through idx. Each inferrer is independent, so adding a relationship is adding a case here.
 func buildEdges(nodes []Node, objs []runtime.Object, idx *index) ([]Edge, map[string]*Endpoints) {
 	b := &edgeBuilder{idx: idx, seen: map[Edge]bool{}, endpoints: map[string]*Endpoints{}, pods: map[string]*corev1.Pod{}}
-	// Pod specs by ns/name: serviceEdges resolves named targetPorts against container port names,
-	// which the projected Node doesn't carry.
+	// serviceEdges needs container port names, which Node does not carry.
 	for _, obj := range objs {
 		if p, ok := obj.(*corev1.Pod); ok {
 			b.pods[p.Namespace+"/"+p.Name] = p
 		}
 	}
 
-	// Owner edges come from metadata.ownerReferences (UID is the node ID), independent of kind.
 	uids := make(map[string]bool, len(nodes))
 	for _, n := range nodes {
 		uids[n.ID] = true
@@ -119,9 +112,7 @@ func buildEdges(nodes []Node, objs []runtime.Object, idx *index) ([]Edge, map[st
 		case *networkingv1.NetworkPolicy:
 			b.networkPolicyEdges(id, ns, o, nodes)
 		case *corev1.PersistentVolumeClaim:
-			// A bound PVC carries its target PV's name in spec.volumeName, completing the
-			// Pod → PVC → PV chain in the Volumes view. Modeled as a `mounts`
-			// edge so the volumes view's existing filter picks it up without a new edge type.
+			// Also a `mounts` edge, so that the Volumes view shows the chain Pod → PVC → PV.
 			if o.Spec.VolumeName != "" {
 				b.link(id, EdgeMounts, "PersistentVolume", "", o.Spec.VolumeName)
 			}
@@ -132,31 +123,20 @@ func buildEdges(nodes []Node, objs []runtime.Object, idx *index) ([]Edge, map[st
 			b.link(id, EdgeBinds, o.RoleRef.Kind+"."+rbacv1.GroupName, "", o.RoleRef.Name)
 			b.subjectEdges(id, "", o.Subjects)
 		case *unstructured.Unstructured:
-			// A Gateway API route (HTTPRoute/GRPCRoute/…) declares its backends in
-			// spec.rules[].backendRefs — the Gateway-API analogue of an Ingress's rules. Model
-			// them as EdgeRoutes so they share the Ingress's networking category, and skip the
-			// generic scanners: backends are the route's whole reference surface, and the
-			// convention scanner can't link a kind-less Service backendRef anyway (the common
-			// shape, since Service is the backendRef default).
+			// Backends are all that a route references. The convention scanner would miss the usual
+			// kind-less backendRef and repeat an explicit one as EdgeRefers.
 			if isGatewayRoute(o) {
 				b.gatewayRouteEdges(id, ns, o)
 				break
 			}
-			// A Traefik IngressRoute is the same story as an Ingress: spec.routes[].services name the
-			// backend Services. Emit EdgeRoutes and skip the generic scanners, for the same reasons.
 			if o.GetKind() == "IngressRoute" && isTraefik(o) {
 				b.traefikIngressRouteEdges(id, ns, o)
 				break
 			}
-			// A ServiceMonitor/VMServiceScrape selects the Services it scrapes — its whole reference
-			// surface — so emit EdgeScrapes and skip the generic scanners (they'd find nothing).
 			if o.GetKind() == "ServiceMonitor" || o.GetKind() == "VMServiceScrape" {
 				b.scrapeEdges(id, ns, o, nodes)
 				break
 			}
-			// Custom resource. Try the curated registry first (deterministic, hand-coded
-			// for vendor schemas), then fall back to the convention scanner for the
-			// generic {name, kind, …} shape.
 			b.curatedRefEdges(id, o)
 			b.conventionRefEdges(id, o)
 		}
@@ -218,22 +198,16 @@ func (b *edgeBuilder) containerRefs(id, ns string, c corev1.Container) {
 }
 
 func (b *edgeBuilder) serviceEdges(id, ns string, svc *corev1.Service, nodes []Node) {
-	// An ExternalName service is a pure DNS alias: Kubernetes ignores its selector (the endpoint
-	// controllers never create endpoints for it), so a leftover selector — kubectl's own
-	// `create service externalname` generates one — must not select pods or paint a working
-	// alias Degraded "no endpoints".
+	// Kubernetes ignores the selector of an ExternalName service, but `kubectl create service
+	// externalname` writes one.
 	if svc.Spec.Type == corev1.ServiceTypeExternalName {
 		return
 	}
 	if len(svc.Spec.Selector) == 0 {
-		return // selectorless: endpoints are managed externally, so we report no readiness
+		return // endpoints are managed externally
 	}
-	// Endpoint readiness reuses this selector match (a Healthy pod is a Ready backend). A 0/0 result
-	// for a selector-based service is the meaningful "nothing is serving this" signal, so record it
-	// even when no unfinished pod matches.
-	// A NAMED targetPort only routes to pods whose containers declare that port name; a numeric (or
-	// defaulted) targetPort always routes. Without this check a typo'd port name read "1/1 ready"
-	// while Kubernetes created zero endpoints — the worst kind of wrong.
+	// A named targetPort routes only to pods whose containers declare that name. Without this check, a
+	// Service with a mistyped name looks ready although Kubernetes created no endpoint.
 	var namedPorts []string
 	hasNumeric := false
 	for _, p := range svc.Spec.Ports {
@@ -264,7 +238,7 @@ func (b *edgeBuilder) serviceEdges(id, ns string, svc *corev1.Service, nodes []N
 					}
 				}
 			} else {
-				contributes = true // no spec to check against — don't invent a failure
+				contributes = true // no spec to check against
 			}
 			if n.Health == HealthHealthy && contributes {
 				ep.Ready++
@@ -297,8 +271,6 @@ func (b *edgeBuilder) ingressEdges(id, ns string, ing *networkingv1.Ingress) {
 	}
 }
 
-// isGatewayRoute reports whether a CR is a Gateway API *Route kind, the ones whose backends are a
-// routing relationship (matching the kinds health_cr.go already recognizes).
 func isGatewayRoute(u *unstructured.Unstructured) bool {
 	if u.GroupVersionKind().Group != "gateway.networking.k8s.io" {
 		return false
@@ -310,10 +282,7 @@ func isGatewayRoute(u *unstructured.Unstructured) bool {
 	return false
 }
 
-// gatewayRouteEdges links a Gateway API route to each Service it routes to (spec.rules[].backendRefs),
-// the EdgeRoutes counterpart to ingressEdges. A backendRef defaults to kind Service; a non-Service
-// backend has no node to point at and is skipped. backendRefs may name another namespace (allowed via a
-// ReferenceGrant), so an explicit namespace overrides the route's own.
+// A backendRef can name another namespace, which a ReferenceGrant allows.
 func (b *edgeBuilder) gatewayRouteEdges(id, ns string, u *unstructured.Unstructured) {
 	rules, _, _ := unstructured.NestedSlice(u.Object, "spec", "rules")
 	for _, ri := range rules {
@@ -346,10 +315,8 @@ func (b *edgeBuilder) gatewayRouteEdges(id, ns string, u *unstructured.Unstructu
 	}
 }
 
-// traefikIngressRouteEdges links a Traefik IngressRoute to each Kubernetes Service it routes to
-// (spec.routes[].services). A service entry may instead target a TraefikService (kind: TraefikService)
-// for mirroring/weighting; those are skipped here (no Service node), accepting the loss of that advanced
-// chain in exchange for keeping the common plain-Service case edge-clean.
+// traefikIngressRouteEdges skips TraefikService backends, so mirroring and weighting chains are not
+// drawn.
 func (b *edgeBuilder) traefikIngressRouteEdges(id, ns string, u *unstructured.Unstructured) {
 	routes, _, _ := unstructured.NestedSlice(u.Object, "spec", "routes")
 	for _, ri := range routes {
@@ -379,16 +346,11 @@ func (b *edgeBuilder) traefikIngressRouteEdges(id, ns string, u *unstructured.Un
 	}
 }
 
-// pdbEdges links a PodDisruptionBudget to the Pods its selector guards (EdgeGuards), the counterpart to
-// serviceEdges' selection — so a degraded PDB navigates to the pods that explain it. A PDB selector is a
-// full LabelSelector (matchExpressions, unlike a Service's plain map), matched via the apimachinery
-// helper. An EMPTY selector ({}) guards every pod in the namespace — the common "protect everything
-// here" pattern, and exactly the shape of a real namespace-wide PDB — so it must link to all pods, not
-// be skipped as noise (the Scheduling relationship is opt-in anyway). A nil selector matches nothing.
+// An empty PDB selector guards every pod in the namespace, and a nil selector guards none.
 func (b *edgeBuilder) pdbEdges(id, ns string, pdb *policyv1.PodDisruptionBudget, nodes []Node) {
 	sel, err := metav1.LabelSelectorAsSelector(pdb.Spec.Selector)
 	if err != nil {
-		return // malformed selector — LabelSelectorAsSelector already maps nil → matches-nothing
+		return
 	}
 	for _, n := range nodes {
 		if QualifiedKind(n.APIVersion, n.Kind) == "Pod" && n.Namespace == ns && sel.Matches(labels.Set(n.Labels)) {
@@ -397,11 +359,6 @@ func (b *edgeBuilder) pdbEdges(id, ns string, pdb *policyv1.PodDisruptionBudget,
 	}
 }
 
-// networkPolicyEdges links a NetworkPolicy to the Pods its podSelector applies to (EdgeGoverns),
-// mirroring pdbEdges so a policy connects to the workloads whose traffic it controls instead of
-// floating disconnected. An EMPTY podSelector ({}) applies to EVERY pod in the namespace — the
-// default-deny / namespace-wide shape — so it links to all of them, not skipped as noise (the Network
-// relationship is opt-in). A malformed selector maps to matches-nothing via the apimachinery helper.
 func (b *edgeBuilder) networkPolicyEdges(id, ns string, np *networkingv1.NetworkPolicy, nodes []Node) {
 	sel, err := metav1.LabelSelectorAsSelector(&np.Spec.PodSelector)
 	if err != nil {
@@ -414,19 +371,14 @@ func (b *edgeBuilder) networkPolicyEdges(id, ns string, np *networkingv1.Network
 	}
 }
 
-// scrapeEdges links a ServiceMonitor/VMServiceScrape to each Service in this namespace that its
-// spec.selector matches — the monitoring wiring, otherwise a floating island in topology. The
-// spec.namespaceSelector can point the scrape at OTHER namespaces (matchNames); those Services have
-// no node in a single-namespace snapshot, so when the selector excludes this namespace no local edge
-// is drawn (the drawer's scrape text still names the target namespaces). Uses LabelSelectorAsSelector
-// so matchExpressions match exactly what the drawer's scrape summary describes.
+// A scrape of other namespaces gets no edge, because this snapshot does not have their Services.
 func (b *edgeBuilder) scrapeEdges(id, ns string, u *unstructured.Unstructured, nodes []Node) {
 	if !scrapeSelectsNamespace(u, ns) {
 		return
 	}
 	raw, ok, _ := unstructured.NestedMap(u.Object, "spec", "selector")
 	if !ok {
-		return // no selector → scrape nothing; don't link every Service
+		return // no selector: link nothing, not every Service
 	}
 	var ls metav1.LabelSelector
 	if runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &ls) != nil {
@@ -443,9 +395,7 @@ func (b *edgeBuilder) scrapeEdges(id, ns string, u *unstructured.Unstructured, n
 	}
 }
 
-// scrapeSelectsNamespace reports whether a scrape config's spec.namespaceSelector includes ns. An
-// empty selector defaults to the scrape's own namespace (which is the snapshot's), `any: true` is
-// every namespace; an explicit matchNames list must contain ns.
+// Without a namespaceSelector, a scrape targets its own namespace, which is the snapshot's.
 func scrapeSelectsNamespace(u *unstructured.Unstructured, ns string) bool {
 	if any, _, _ := unstructured.NestedBool(u.Object, "spec", "namespaceSelector", "any"); any {
 		return true
@@ -466,12 +416,10 @@ func (b *edgeBuilder) subjectEdges(id, bindingNS string, subjects []rbacv1.Subje
 			}
 			b.link(id, EdgeBinds, "ServiceAccount", ns, s.Name)
 		}
-		// User/Group subjects are not Kubernetes objects, so they have no node to link to in v1.
+		// Users and Groups are not Kubernetes objects, so they have no node.
 	}
 }
 
-// roleRefNamespace resolves a RoleBinding's roleRef target: a namespaced Role lives in the
-// binding's namespace, a ClusterRole is cluster-scoped.
 func roleRefNamespace(ref rbacv1.RoleRef, bindingNS string) string {
 	if ref.Kind == "ClusterRole" {
 		return ""
@@ -479,7 +427,6 @@ func roleRefNamespace(ref rbacv1.RoleRef, bindingNS string) string {
 	return bindingNS
 }
 
-// labelsMatch reports whether labels satisfy every key/value in selector.
 func labelsMatch(selector, labels map[string]string) bool {
 	for k, v := range selector {
 		if labels[k] != v {

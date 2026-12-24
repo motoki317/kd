@@ -5,8 +5,8 @@ import (
 	"slices"
 )
 
-// Patch is the incremental change between two graphs, sent over the SSE watch feed so the
-// client mutates its store instead of replacing it. See docs/ADR/20260527-realtime-transport-sse.md.
+// Patch lets the SSE feed change the client's store without replacing it. See
+// docs/ADR/20260527-realtime-transport-sse.md.
 type Patch struct {
 	UpsertNodes   []Node   `json:"upsertNodes,omitempty"`
 	RemoveNodeIDs []string `json:"removeNodeIds,omitempty"`
@@ -14,15 +14,11 @@ type Patch struct {
 	RemoveEdges   []Edge   `json:"removeEdges,omitempty"`
 }
 
-// Empty reports whether the patch carries no changes.
 func (p Patch) Empty() bool {
 	return len(p.UpsertNodes) == 0 && len(p.RemoveNodeIDs) == 0 &&
 		len(p.UpsertEdges) == 0 && len(p.RemoveEdges) == 0
 }
 
-// Diff computes the changes needed to turn prev into next: nodes added or changed are upserts,
-// nodes gone are removals, and edges (whose identity is from/to/type) are added or removed.
-// Output is deterministic (sorted), matching the builder's ordering.
 func Diff(prev, next *Graph) Patch {
 	var p Patch
 

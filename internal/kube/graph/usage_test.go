@@ -28,17 +28,14 @@ func rl(cpu, mem string) corev1.ResourceList {
 	}
 }
 
-// joinUsage is the core transform: pod container usages SUM, both pods and nodes key by their
-// resolved UID, and any metric whose object the resolver can't place is dropped (no graph node to
-// attach to).
 func TestJoinUsageSumsAndResolves(t *testing.T) {
 	pods := []metricsv1beta1.PodMetrics{
-		podMetric("shop", "web", rl("250m", "128Mi"), rl("20m", "64Mi")), // two containers → 270m / 192Mi
-		podMetric("shop", "ghost", rl("999m", "1Gi")),                    // resolver returns ok=false → skipped
+		podMetric("shop", "web", rl("250m", "128Mi"), rl("20m", "64Mi")),
+		podMetric("shop", "ghost", rl("999m", "1Gi")), // unresolved
 	}
 	nodes := []metricsv1beta1.NodeMetrics{
 		nodeMetric("worker-1", rl("1500m", "2Gi")),
-		nodeMetric("worker-unknown", rl("500m", "1Gi")), // unresolved node → skipped
+		nodeMetric("worker-unknown", rl("500m", "1Gi")), // unresolved
 	}
 	resolvePod := func(ns, name string) (string, bool) {
 		if ns == "shop" && name == "web" {
@@ -65,15 +62,12 @@ func TestJoinUsageSumsAndResolves(t *testing.T) {
 	}
 }
 
-// Multi-container pods carry a per-container breakdown (name-sorted, so ticks marshal identically
-// regardless of metrics-server's reporting order); single-container pods omit it — the breakdown
-// would repeat the total, and most pods are single-container, so omitting keeps the payload lean.
 func TestJoinUsagePerContainerBreakdown(t *testing.T) {
 	resolve := func(_, name string) (string, bool) { return name + "-uid", true }
 
 	multi := metricsv1beta1.PodMetrics{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web"}}
 	multi.Containers = []metricsv1beta1.ContainerMetrics{
-		{Name: "sidecar", Usage: rl("20m", "64Mi")}, // deliberately out of name order
+		{Name: "sidecar", Usage: rl("20m", "64Mi")}, // out of name order
 		{Name: "app", Usage: rl("250m", "128Mi")},
 	}
 	single := podMetric("shop", "solo", rl("5m", "16Mi"))
@@ -96,8 +90,7 @@ func TestJoinUsagePerContainerBreakdown(t *testing.T) {
 	}
 }
 
-// A pod with no containers resolves to a zero usage (not skipped) — it still has a graph node and an
-// honest zero is a real reading; and an empty input yields an empty (non-nil) map.
+// A pod without containers still has a reading, which is zero.
 func TestJoinUsageEdgeCases(t *testing.T) {
 	resolve := func(_, name string) (string, bool) { return name + "-uid", true }
 

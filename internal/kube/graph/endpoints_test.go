@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// A selector-based Service reports how many of the pods it selects are Ready; a selectorless Service
-// (manual/external endpoints) reports nothing; a selector that matches no pod reports 0/0 — the
-// "nothing is serving this" signal.
 func TestServiceEndpointReadiness(t *testing.T) {
 	const fixture = `
 apiVersion: v1
@@ -162,8 +159,7 @@ spec:
 `
 	g := Build(decodeFixture(t, fixture))
 
-	// web-svc has one ready backend out of three (a pod with no conditions yet is not ready): still
-	// serving, so it stays Healthy (the partial ratio shows in the drawer, not as a topology alarm).
+	// The evicted pod does not count, and a pod with no conditions yet is not ready.
 	web := nodeByName(g, "Service", "web-svc")
 	if web.Endpoints == nil || web.Endpoints.Ready != 1 || web.Endpoints.Total != 3 {
 		t.Errorf("web-svc endpoints = %+v, want 1/3", web.Endpoints)
@@ -172,13 +168,10 @@ spec:
 		t.Errorf("web-svc health = %q, want Healthy (still has a ready backend)", web.Health)
 	}
 
-	// A selectorless Service manages its endpoints externally, so we report nothing and leave it calm.
 	if ep := nodeByName(g, "Service", "managed-svc").Endpoints; ep != nil {
 		t.Errorf("selectorless service should have no endpoints, got %+v", ep)
 	}
 
-	// A selector that matches no pod is a misconfiguration the topology must surface: Degraded with
-	// an explanatory status, since a Service otherwise always reads Healthy.
 	orphan := nodeByName(g, "Service", "orphan-svc")
 	if orphan.Endpoints == nil || orphan.Endpoints.Total != 0 {
 		t.Errorf("orphan-svc endpoints = %+v, want 0/0", orphan.Endpoints)
@@ -187,22 +180,17 @@ spec:
 		t.Errorf("orphan-svc = %q/%q, want Degraded/\"no endpoints\"", orphan.Health, orphan.Status)
 	}
 
-	// A finished pod never becomes an endpoint: the evicted pod is absent from web-svc's 1/2 above, and
-	// a Service that selects only a Succeeded pod has nothing serving it.
 	finished := nodeByName(g, "Service", "finished-svc")
 	if finished.Health != HealthDegraded || finished.Status != "no endpoints" {
 		t.Errorf("finished-svc = %q/%q, want Degraded/\"no endpoints\"", finished.Health, finished.Status)
 	}
 
-	// A Service whose only backend is not ready has no serving endpoints: Degraded, status says 0/N.
 	down := nodeByName(g, "Service", "down-svc")
 	if down.Health != HealthDegraded || down.Status != "0/1 ready" {
 		t.Errorf("down-svc = %q/%q, want Degraded/\"0/1 ready\"", down.Health, down.Status)
 	}
 
-	// An ExternalName service is a DNS alias whose selector Kubernetes ignores (kubectl's generator
-	// emits one anyway) — it must stay calm with no endpoint readiness, even though its selector
-	// happens to match pods.
+	// The selector of alias-svc matches pods, but Kubernetes ignores it.
 	alias := nodeByName(g, "Service", "alias-svc")
 	if alias.Endpoints != nil {
 		t.Errorf("ExternalName service should have no endpoints, got %+v", alias.Endpoints)
@@ -212,9 +200,6 @@ spec:
 	}
 }
 
-// A named targetPort that no selected pod's containers declare creates ZERO Kubernetes endpoints even
-// though the pods are Ready — the typo'd-port shape. The service must read 0/N Degraded with the why,
-// not a false "1/1 ready". A numeric targetPort always routes, and a name declared by the pod is fine.
 func TestServiceNamedTargetPortMismatch(t *testing.T) {
 	const fixture = `
 apiVersion: v1
@@ -290,7 +275,6 @@ spec:
 		t.Errorf("typo-svc message = %q, want the unresolved-port explanation", typo.Message)
 	}
 
-	// The matching name and the numeric port both resolve: 1/1, Healthy, no message.
 	for _, name := range []string{"named-ok-svc", "numeric-svc"} {
 		svc := nodeByName(g, "Service", name)
 		if svc.Endpoints == nil || svc.Endpoints.Ready != 1 || svc.Endpoints.Total != 1 {
@@ -302,8 +286,6 @@ spec:
 	}
 }
 
-// Summarize rolls up the built graph's health, so a namespace whose only fault is a Service with no
-// endpoints is reported troubled in the sidebar — consistent with what the topology shows.
 func TestSummarizeCountsEndpointlessService(t *testing.T) {
 	const fixture = `
 apiVersion: v1
