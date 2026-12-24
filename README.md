@@ -2,7 +2,7 @@
 
 kd is a read-only web dashboard for Kubernetes that draws how your resources connect. Click from a Deployment to its Pods to read their status, logs, and events as they change.
 
-![kd showing a Deployment's ReplicaSet and Pod beside the Pod's usage and logs](https://raw.githubusercontent.com/motoki317/kd/main/docs/images/kd_main.png)
+![The chain from a Deployment to its Pod in kd, beside the usage and logs of the selected ReplicaSet](https://raw.githubusercontent.com/motoki317/kd/main/docs/images/kd_main.png)
 
 ## Try it on your cluster
 

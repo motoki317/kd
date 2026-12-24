@@ -64,6 +64,21 @@ spec:
       containers:
         - name: main
           image: nginx:1.27-alpine
+          # The files, the loop, and the log lines give the usage bars and the log pane something to show.
+          command:
+            - "sh"
+            - "-c"
+            - |
+              dd if=/dev/zero of=/dev/shm/cache bs=1M count=60
+              nginx
+              while true; do
+                for path in /products /cart /products/42 /checkout; do
+                  i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done
+                  echo "level=info msg=\"request served\" path=$path status=200"
+                  sleep 1
+                done
+                echo "level=warn msg=\"slow query\" table=orders took=1.2s"
+              done
           ports:
             - containerPort: 80
           resources:
@@ -179,6 +194,8 @@ kind: Ingress
 metadata:
   name: shop
   namespace: shop
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: shop-rate-limit@kubernetescrd
 spec:
   rules:
     - host: shop.example.com
@@ -191,6 +208,16 @@ spec:
                 name: web
                 port:
                   number: 80
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: rate-limit
+  namespace: shop
+spec:
+  rateLimit:
+    average: 100
+    burst: 50
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
