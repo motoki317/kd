@@ -145,9 +145,6 @@ func buildEdges(nodes []Node, objs []runtime.Object, idx *index) ([]Edge, map[st
 }
 
 func (b *edgeBuilder) podEdges(id, ns string, p *corev1.Pod) {
-	if p.Spec.NodeName != "" {
-		b.link(id, EdgeScheduledOn, "Node", "", p.Spec.NodeName)
-	}
 	if sa := p.Spec.ServiceAccountName; sa != "" {
 		b.link(id, EdgeUsesServiceAccount, "ServiceAccount", ns, sa)
 	}
