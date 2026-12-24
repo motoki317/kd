@@ -2,6 +2,7 @@
 // most actively-developed, geometry-heavy view (see docs/ADR/20260603-nodes-capacity-usage-
 // visualization.md). The relationship/kind graph layouts stay in layout.ts; this module owns the
 // length-encoded bullet-bar geometry, its CAP_* constants, and the CapSeg/CapAggregate/CapRow shapes.
+import { CLUSTER_SCOPE } from './api'
 import type { KNode } from './types'
 import { byName, type Layout, type PositionedNode } from './layout'
 import { resourceOf, type CapResource } from './resource'
@@ -13,10 +14,6 @@ import { resourceOf, type CapResource } from './resource'
 // bars per node — a usage bar (pods sized by live usage) above a requested bar (pods sized by request).
 // Expanding a node unfolds per-pod bullet rows (usage fill + request/limit ticks + overshoot). A
 // single resource is shown at a time (CPU or memory), so the two metrics never fight for one channel.
-
-// CLUSTER_SCOPE_NS mirrors api.ts CLUSTER_SCOPE — the sentinel namespace under which the capacity
-// view treats every pod as "own" (no dimming), since a cluster-scoped view spans all namespaces.
-const CLUSTER_SCOPE_NS = '__cluster__'
 
 // px length of the largest-capacity node's track; everything scales to this. Generous so a node a
 // few× smaller than the biggest still draws a readable bar (the user's "an exceptionally large node
@@ -186,7 +183,6 @@ export interface CapRow {
   useCap?: number // total physical capacity (Use bar ceiling); falls back to allocatable when not reported
   reqTotal: number // Σrequest of ALL pods on the node (own + other namespaces)
   useTotal: number // Σusage of ALL pods on the node
-  ownUseTotal: number // Σusage of just the selected namespace's pods (the bright block)
   ownCount: number // # of the selected namespace's pods on this node (some may be folded into smallUseSeg)
   otherCount: number // # of pods on this node from OTHER namespaces (0 in cluster scope)
   allPodIds: string[] // every pod on the node (own + other), so capRowBoxFor can frame the row a folded pod sits in
@@ -217,7 +213,6 @@ export interface CapRow {
 export interface CapacityLayout extends Layout {
   rows: CapRow[]
   scale: number
-  resource: CapResource
   hasUsage: boolean
 }
 
@@ -231,7 +226,7 @@ export function layoutGraphByCapacity(
   currentNamespace: string,
   expanded: ReadonlySet<string> = new Set(),
 ): CapacityLayout {
-  const base: CapacityLayout = { nodes: [], edges: [], width: 0, height: 0, rows: [], scale: 1, resource, hasUsage: false }
+  const base: CapacityLayout = { nodes: [], edges: [], width: 0, height: 0, rows: [], scale: 1, hasUsage: false }
   if (nodes.length === 0) return base
 
   const hasUsage = !!usage && Object.keys(usage).length > 0
@@ -240,7 +235,7 @@ export function layoutGraphByCapacity(
     return (u ? resourceOf(u, resource) : undefined) ?? 0
   }
 
-  const clusterScope = currentNamespace === '' || currentNamespace === CLUSTER_SCOPE_NS
+  const clusterScope = currentNamespace === '' || currentNamespace === CLUSTER_SCOPE
   const isOwn = (p: KNode) => clusterScope || p.namespace === currentNamespace
 
   const nodeByName = new Map<string, KNode>()
@@ -470,7 +465,6 @@ export function layoutGraphByCapacity(
       useCap,
       reqTotal,
       useTotal,
-      ownUseTotal,
       ownCount: ownPods.length,
       otherCount: otherPods.length,
       allPodIds: all.map((p) => p.id),
@@ -504,7 +498,6 @@ export function layoutGraphByCapacity(
     height: cursorY - CAP_ROW_GAP + CAP_BOTTOM_PAD,
     rows,
     scale,
-    resource,
     hasUsage,
   }
 }

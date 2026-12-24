@@ -29,20 +29,6 @@ describe('layoutGraph', () => {
     expect(l.height).toBeGreaterThan(0)
   })
 
-  it('lays parents above their children (top-to-bottom)', () => {
-    const l = layoutGraph(nodes, edges)
-    const y = (id: string) => l.nodes.find((n) => n.id === id)!.y
-    expect(y('dep')).toBeLessThan(y('rs'))
-    expect(y('rs')).toBeLessThan(y('p1'))
-    expect(y('rs')).toBeLessThan(y('p2'))
-  })
-
-  it('produces routed points for each edge', () => {
-    const l = layoutGraph(nodes, edges)
-    expect(l.edges).toHaveLength(3)
-    for (const e of l.edges) expect(e.points.length).toBeGreaterThanOrEqual(2)
-  })
-
   it('drops edges with a missing endpoint instead of throwing', () => {
     const l = layoutGraph(nodes, [...edges, { from: 'rs', to: 'ghost', type: 'ownerReference' }])
     expect(l.edges).toHaveLength(3)
@@ -59,7 +45,7 @@ describe('layoutGraph', () => {
       many.push({ id: `p${i}`, kind: 'Pod', name: `app-${tag}-0`, health: 'Healthy' })
       manyEdges.push({ from: `d${i}`, to: `p${i}`, type: 'ownerReference' })
     }
-    const l = layoutGraph(many, manyEdges, 'LR')
+    const l = layoutGraph(many, manyEdges)
     expect(l.nodes).toHaveLength(16)
 
     const band = (i: number) => {
@@ -95,35 +81,12 @@ describe('layoutGraph', () => {
       { from: 'da', to: 'pa', type: 'ownerReference' },
       { from: 'db', to: 'pb0', type: 'ownerReference' },
     ]
-    const ay0 = layoutGraph(nodes0, edges0, 'LR').nodes.find((n) => n.id === 'da')!.y
+    const ay0 = layoutGraph(nodes0, edges0).nodes.find((n) => n.id === 'da')!.y
     const nodes1: KNode[] = [...nodes0, { id: 'pb1', kind: 'Pod', name: 'bravo-1', health: 'Healthy' }]
     const edges1: KEdge[] = [...edges0, { from: 'db', to: 'pb1', type: 'ownerReference' }]
-    const l1 = layoutGraph(nodes1, edges1, 'LR')
+    const l1 = layoutGraph(nodes1, edges1)
     expect(l1.nodes.find((n) => n.id === 'da')!.y).toBe(ay0) // alpha kept its row
     expect(l1.nodes.find((n) => n.id === 'da')!.y).toBeLessThan(l1.nodes.find((n) => n.id === 'db')!.y)
-  })
-
-  it('collapses a high-fanout hub to the newest COLLAPSE_VISIBLE + a "+N older" pill, kept compact', () => {
-    // One owner with 20 child pods (fan-OUT): ownerReference edges point owner -> pod. The crowd folds
-    // to the newest COLLAPSE_VISIBLE pods + one pill (the older remainder), grid-wrapped.
-    const hub: KNode = { id: 'owner', kind: 'ReplicaSet', name: 'r1', health: 'Healthy' }
-    const pods: KNode[] = []
-    const e: KEdge[] = []
-    for (let i = 0; i < 20; i++) {
-      pods.push({ id: `p${i}`, kind: 'Pod', name: `pod-${i}`, health: 'Healthy' })
-      e.push({ from: 'owner', to: `p${i}`, type: 'ownerReference' })
-    }
-    const l = layoutGraph([hub, ...pods], e)
-    expect(l.nodes).toHaveLength(1 + COLLAPSE_VISIBLE + 1) // hub + visible + 1 pill
-    const pill = l.nodes.find((n) => n.collapse)!
-    expect(pill.collapse!.hidden).toHaveLength(20 - COLLAPSE_VISIBLE)
-    // A single bundled edge stands in for the folded pods' ownerReference edges, drawn in their real
-    // direction (owner→pod): the owner is the source, so it runs owner → pill.
-    expect(l.edges.some((x) => x.from === 'owner' && x.to === pill.id && x.type === 'ownerReference')).toBe(true)
-    // Wrapping keeps it compact, and no two cards share a center.
-    expect(l.width).toBeLessThan(NODE_WIDTH * 8)
-    const seen = new Set(l.nodes.map((n) => `${Math.round(n.x)},${Math.round(n.y)}`))
-    expect(seen.size).toBe(l.nodes.length)
   })
 
   it('folds a crowded same-kind sibling group even when the siblings own subtrees (status-agnostic)', () => {
@@ -146,7 +109,7 @@ describe('layoutGraph', () => {
         e.push({ from: id, to: `${id}-pod`, type: 'ownerReference' })
       }
     }
-    const l = layoutGraph([tmpl, ...wfs, ...pods], e, 'LR')
+    const l = layoutGraph([tmpl, ...wfs, ...pods], e)
     const pill = l.nodes.find((n) => n.collapse)
     expect(pill).toBeTruthy()
     expect(pill!.collapse!.groupKind).toBe('Workflow')
@@ -162,7 +125,7 @@ describe('layoutGraph', () => {
     expect(pill!.collapse!.hiddenDescendants!.some((n) => n.id === 'wf3-pod')).toBe(true)
     // The pill hangs off the template (one bundled edge), and expanding restores everyone.
     expect(l.edges.some((x) => x.from === 'tmpl' && x.to === pill!.id)).toBe(true)
-    const expanded = layoutGraph([tmpl, ...wfs, ...pods], e, 'LR', new Set([pill!.collapse!.key]))
+    const expanded = layoutGraph([tmpl, ...wfs, ...pods], e, new Set([pill!.collapse!.key]))
     expect(expanded.nodes.filter((n) => n.kind === 'Workflow')).toHaveLength(6) // all shown
     expect(expanded.nodes.some((n) => n.id === 'wf3-pod')).toBe(true) // folded subtree restored
     expect(expanded.nodes.find((n) => n.collapse)!.collapse!.expanded).toBe(true) // pill is now a "show fewer" toggle
@@ -183,7 +146,7 @@ describe('layoutGraph', () => {
       e.push({ from: id, to: `${id}-pod`, type: 'ownerReference' })
     }
     const pods: KNode[] = wfs.map((w) => ({ id: `${w.id}-pod`, kind: 'Pod', name: `${w.id}-pod`, health: 'Healthy' as const }))
-    const l = layoutGraph([tmpl, ...wfs, ...pods], e, 'LR')
+    const l = layoutGraph([tmpl, ...wfs, ...pods], e)
 
     // The visible Workflows AND the pill share ONE collapse frame — no stray __collapse__ group.
     const frames = connGroups(l)
@@ -217,7 +180,7 @@ describe('layoutGraph', () => {
       e.push({ from: id, to: `${id}-pod`, type: 'ownerReference' })
     }
     const pods: KNode[] = wfs.map((w) => ({ id: `${w.id}-pod`, kind: 'Pod', name: `${w.id}-pod`, health: 'Healthy' as const }))
-    const l = layoutGraph([tmpl, ...wfs, ...pods], e, 'LR', new Set(['sib:wt:Workflow']))
+    const l = layoutGraph([tmpl, ...wfs, ...pods], e, new Set(['sib:wt:Workflow']))
     const pill = l.nodes.find((n) => n.collapse)!
     const wfYs = l.nodes.filter((n) => n.kind === 'Workflow').map((n) => n.y)
     expect(l.nodes.filter((n) => n.kind === 'Workflow')).toHaveLength(8) // all shown
@@ -247,7 +210,7 @@ describe('layoutGraph', () => {
 
     const key = 'sib:wt:Workflow'
     for (const [label, exp] of [['collapsed', new Set<string>()], ['expanded', new Set([key])]] as const) {
-      const l = layoutGraph([wt, ...wfs, ...extra], e, 'LR', exp)
+      const l = layoutGraph([wt, ...wfs, ...extra], e, exp)
       const pills = l.nodes.filter((n) => n.collapse)
       expect(pills, `${label}: exactly one pill`).toHaveLength(1)
       expect(pills[0].collapse!.key).toBe(key)
@@ -255,7 +218,7 @@ describe('layoutGraph', () => {
       expect(new Set(connGroups(l).map((f) => f.key))).toEqual(new Set([key]))
     }
     // Expanding reveals all 20 Workflows under that single pill (now a "show fewer" toggle).
-    const expanded = layoutGraph([wt, ...wfs, ...extra], e, 'LR', new Set([key]))
+    const expanded = layoutGraph([wt, ...wfs, ...extra], e, new Set([key]))
     expect(expanded.nodes.filter((n) => n.kind === 'Workflow')).toHaveLength(20)
     expect(expanded.nodes.find((n) => n.collapse)!.collapse!.expanded).toBe(true)
   })
@@ -282,7 +245,7 @@ describe('layoutGraph', () => {
     // while the pill hangs off np — the exact mismatch that stranded the pill at the column's bottom.
     e.push({ from: 'nc', to: 'np', type: 'refers' })
     for (let i = 0; i < 9; i++) e.push({ from: 'nc', to: `claim${i}`, type: 'refers' })
-    const l = layoutGraph([np, nc, ...claims, ...nodes], e, 'LR')
+    const l = layoutGraph([np, nc, ...claims, ...nodes], e)
 
     // Exactly ONE pill, not one per parent.
     const pills = l.nodes.filter((n) => n.collapse)
@@ -302,7 +265,7 @@ describe('layoutGraph', () => {
     expect(new Set(visibleClaims.concat(pills[0]).map((n) => Math.round(n.x))).size).toBe(1) // one column
 
     // Expanding that single key restores ALL claims (and their Node subtrees) — the pill is live.
-    const expanded = layoutGraph([np, nc, ...claims, ...nodes], e, 'LR', new Set([pills[0].collapse!.key]))
+    const expanded = layoutGraph([np, nc, ...claims, ...nodes], e, new Set([pills[0].collapse!.key]))
     expect(expanded.nodes.filter((n) => n.kind === 'NodeClaim')).toHaveLength(9)
     expect(expanded.nodes.filter((n) => n.collapse)).toHaveLength(1) // still just one toggle
   })
@@ -315,20 +278,13 @@ describe('layoutGraph', () => {
     const secret: KNode = { id: 'sec', kind: 'Secret', name: 'shared', health: 'Healthy' }
     const pods = Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, kind: 'Pod', name: `pod-${i}`, health: 'Healthy' as const }))
     const e: KEdge[] = pods.map((p) => ({ from: p.id, to: 'sec', type: 'mounts' as const }))
-    const l = layoutGraph([secret, ...pods], e, 'LR')
+    const l = layoutGraph([secret, ...pods], e)
     expect(l.nodes.filter((n) => n.collapse)).toHaveLength(0) // no pill — nothing folds
     expect(l.nodes.filter((n) => n.kind === 'Pod')).toHaveLength(12) // every parent rendered
     expect(connGroups(l)).toHaveLength(0) // and no grouping frame in the parent column
     const podX = new Set(l.nodes.filter((n) => n.kind === 'Pod').map((n) => Math.round(n.x)))
     expect(podX.size).toBe(1) // all parents share the leftmost depth column
     expect([...podX][0]).toBeLessThan(l.nodes.find((n) => n.id === 'sec')!.x) // left of the Secret
-  })
-
-  it('keeps each tree internally top-to-bottom after packing', () => {
-    const l = layoutGraph(nodes, edges)
-    const y = (id: string) => l.nodes.find((n) => n.id === id)!.y
-    expect(y('dep')).toBeLessThan(y('rs'))
-    expect(y('rs')).toBeLessThan(y('p1'))
   })
 
   it('orders a non-collapsing sibling group top-to-bottom by natural name in LR (StatefulSet pods)', () => {
@@ -344,7 +300,7 @@ describe('layoutGraph', () => {
       { from: 'sts', to: 'web-2', type: 'ownerReference' },
       { from: 'sts', to: 'web-0', type: 'ownerReference' },
     ]
-    const l = layoutGraph([sts, ...podsIn], e, 'LR')
+    const l = layoutGraph([sts, ...podsIn], e)
     const y = (id: string) => l.nodes.find((n) => n.id === id)!.y
     expect(y('web-0')).toBeLessThan(y('web-1')) // top-to-bottom natural order
     expect(y('web-1')).toBeLessThan(y('web-2'))
@@ -364,7 +320,7 @@ describe('layoutGraph', () => {
       ...pods.map((p): KEdge => ({ from: 'sts', to: p.id, type: 'ownerReference' })),
       ...secrets.map((s): KEdge => ({ from: 'es', to: s.id, type: 'ownerReference' })),
     ]
-    const l = layoutGraph([owner, sts, ...pods, ...secrets], e, 'LR')
+    const l = layoutGraph([owner, sts, ...pods, ...secrets], e)
     const y = (id: string) => l.nodes.find((n) => n.id === id)!.y
     const podMid = (y('es-0') + y('es-2')) / 2
     expect(Math.abs(podMid - y('sts'))).toBeLessThan(NODE_HEIGHT) // pods stay centred on their parent
@@ -378,7 +334,7 @@ describe('layoutGraph', () => {
     const owner: KNode = { id: 'es', kind: 'Elasticsearch', name: 'es', health: 'Healthy' }
     const kids: KNode[] = Array.from({ length: 8 }, (_, i) => ({ id: `c-${i}`, kind: i % 2 ? 'ConfigMap' : 'Service', name: `c-${i}`, health: 'Healthy' }))
     const e: KEdge[] = kids.map((k): KEdge => ({ from: 'es', to: k.id, type: 'ownerReference' }))
-    const l = layoutGraph([owner, ...kids], e, 'LR')
+    const l = layoutGraph([owner, ...kids], e)
     const y = (id: string) => l.nodes.find((n) => n.id === id)!.y
     const ys = kids.map((k) => y(k.id))
     const mid = (Math.min(...ys) + Math.max(...ys)) / 2
@@ -403,7 +359,7 @@ describe('layoutGraph', () => {
         e.push({ from: c.id, to: id, type: 'ownerReference' })
       }
     }
-    const l = layoutGraph([tmpl, ...crons, ...wfs], e, 'LR')
+    const l = layoutGraph([tmpl, ...crons, ...wfs], e)
     const ext = (prefix: string) => {
       const cards = l.nodes.filter((n) => n.id.startsWith(prefix))
       return { top: Math.min(...cards.map((n) => n.y - NODE_HEIGHT / 2)), bot: Math.max(...cards.map((n) => n.y + NODE_HEIGHT / 2)) }
@@ -416,7 +372,7 @@ describe('layoutGraph', () => {
   })
 
   it('lays parents left of their children in LR (Ownership view orientation)', () => {
-    const l = layoutGraph(nodes, edges, 'LR')
+    const l = layoutGraph(nodes, edges)
     const x = (id: string) => l.nodes.find((n) => n.id === id)!.x
     expect(x('dep')).toBeLessThan(x('rs'))
     expect(x('rs')).toBeLessThan(x('p1'))
@@ -433,7 +389,7 @@ describe('layoutGraph', () => {
       pods.push({ id: `p${i}`, kind: 'Pod', name: `web-x-${i}`, health: 'Healthy' })
       e.push({ from: 'rs', to: `p${i}`, type: 'ownerReference' })
     }
-    const l = layoutGraph([rs, ...pods], e, 'LR')
+    const l = layoutGraph([rs, ...pods], e)
     expect(l.nodes).toHaveLength(1 + COLLAPSE_VISIBLE + 1) // rs + visible + 1 pill
     const pill = l.nodes.find((n) => n.collapse)!
     expect(pill.collapse!.hidden).toHaveLength(24 - COLLAPSE_VISIBLE)
@@ -458,7 +414,7 @@ describe('layoutGraph', () => {
       ...apps.map((a) => ({ from: 'appset', to: a.id, type: 'ownerReference' as const })),
       ...apps.map((a) => ({ from: 'proj', to: a.id, type: 'refers' as const })),
     ]
-    const l = layoutGraph([appset, proj, ...apps], e, 'LR')
+    const l = layoutGraph([appset, proj, ...apps], e)
     const pill = l.nodes.find((n) => n.collapse)
     expect(pill).toBeTruthy() // the group folded instead of stringing 12 rows down the skeleton
     expect(pill!.collapse!.hidden).toHaveLength(12 - COLLAPSE_VISIBLE)
@@ -479,7 +435,7 @@ describe('layoutGraph', () => {
       { from: 'dep', to: 'rs', type: 'ownerReference' },
       ...pods.map((p) => ({ from: 'rs', to: p.id, type: 'ownerReference' as const })),
     ]
-    const l = layoutGraph([dep, rs, ...pods], e, 'LR')
+    const l = layoutGraph([dep, rs, ...pods], e)
     const x = (id: string) => l.nodes.find((n) => n.id === id)!.x
     expect(l.nodes.find((n) => n.id === 'dep')).toBeTruthy() // a real card, never folded into a pill
     expect(x('dep')).toBeLessThan(x('rs')) // parent left of the hub
@@ -498,7 +454,7 @@ describe('layoutGraph', () => {
     const cms = Array.from({ length: 9 }, (_, i) => ({ id: `cm${i}`, kind: 'ConfigMap', name: `cfg-${i}`, health: 'Healthy' as const }))
     const secrets = Array.from({ length: 2 }, (_, i) => ({ id: `s${i}`, kind: 'Secret', name: `sec-${i}`, health: 'Healthy' as const }))
     const e: KEdge[] = [{ from: 'dep', to: 'pod', type: 'ownerReference' }]
-    const l = layoutGraph([dep, pod, ...cms, ...secrets], e, 'LR')
+    const l = layoutGraph([dep, pod, ...cms, ...secrets], e)
     // 9 ConfigMaps fold: only COLLAPSE_VISIBLE remain as cards + one pill, framed as one block.
     const cmCards = l.nodes.filter((n) => n.kind === 'ConfigMap')
     expect(cmCards).toHaveLength(COLLAPSE_VISIBLE)
@@ -521,10 +477,10 @@ describe('layoutGraph', () => {
     }))
     const e: KEdge[] = pods.map((p) => ({ from: 'owner', to: p.id, type: 'ownerReference' as const }))
     // Without the filter, pod-7 is mid-run and folds away.
-    const plain = layoutGraph([hub, ...pods], e, 'LR')
+    const plain = layoutGraph([hub, ...pods], e)
     expect(plain.nodes.some((n) => n.id === 'p7')).toBe(false)
     // With the filter, pod-7 takes a visible slot; the fold stays the same size (still one pill).
-    const l = layoutGraph([hub, ...pods], e, 'LR', new Set(), (n) => n.health === 'Degraded')
+    const l = layoutGraph([hub, ...pods], e, new Set(), (n) => n.health === 'Degraded')
     expect(l.nodes.some((n) => n.id === 'p7')).toBe(true)
     expect(l.nodes.filter((n) => n.kind === 'Pod')).toHaveLength(COLLAPSE_VISIBLE)
     expect(l.nodes.find((n) => n.collapse)!.collapse!.hidden).toHaveLength(20 - COLLAPSE_VISIBLE)
@@ -546,7 +502,7 @@ describe('layoutGraph', () => {
         e.push({ from: id, to: `${id}-pod`, type: 'ownerReference' })
       }
     }
-    const l = layoutGraph([tmpl, ...wfs, ...pods], e, 'LR', new Set(), (n) => n.health === 'Degraded')
+    const l = layoutGraph([tmpl, ...wfs, ...pods], e, new Set(), (n) => n.health === 'Degraded')
     const drawnWfs = l.nodes.filter((n) => n.kind === 'Workflow').map((n) => n.id)
     expect(drawnWfs).toContain('wf3') // the match surfaced…
     expect(drawnWfs).toHaveLength(COLLAPSE_VISIBLE) // …without growing the fold
@@ -558,9 +514,9 @@ describe('layoutGraph', () => {
     const cms = Array.from({ length: 9 }, (_, i) => ({
       id: `cm${i}`, kind: 'ConfigMap', name: `cfg-${i}`, health: i === 4 ? ('Degraded' as const) : ('Healthy' as const),
     }))
-    const plain = layoutGraph(cms, [], 'LR')
+    const plain = layoutGraph(cms, [])
     expect(plain.nodes.some((n) => n.id === 'cm4')).toBe(false)
-    const l = layoutGraph(cms, [], 'LR', new Set(), (n) => n.health === 'Degraded')
+    const l = layoutGraph(cms, [], new Set(), (n) => n.health === 'Degraded')
     expect(l.nodes.some((n) => n.id === 'cm4')).toBe(true)
     expect(l.nodes.filter((n) => n.kind === 'ConfigMap')).toHaveLength(COLLAPSE_VISIBLE)
     expect(l.nodes.find((n) => n.collapse)!.collapse!.hidden).toHaveLength(9 - COLLAPSE_VISIBLE)
@@ -579,7 +535,7 @@ describe('layoutGraph', () => {
       { from: 'dep', to: 'rs', type: 'ownerReference' },
       ...pods.map((p) => ({ from: 'rs', to: p.id, type: 'ownerReference' as const })),
     ]
-    const l = layoutGraph([dep, rs, ...pods], e, 'LR')
+    const l = layoutGraph([dep, rs, ...pods], e)
     const box = (id: string) => l.nodes.find((n) => n.id === id)!
     for (const ed of l.edges) {
       const src = box(ed.from), dst = box(ed.to)
@@ -601,7 +557,7 @@ describe('layoutGraph', () => {
   it('seats a hub’s wrapped children the same depth-gap from the parent as an ungrouped child', () => {
     // Regression for "grouped children crowd too close / arrows look stunted": a hub's wrapped leaf
     // grid must sit a full rank-gap from the hub card — the SAME horizontal gap a normal Dagre child
-    // gets — not the tighter HUB_GAP it used before. Two disconnected trees, compared:
+    // gets. Two disconnected trees, compared:
     //   solo:  one Service → one Pod      (ungrouped — a plain Dagre rank)
     //   hub:   one Service → six Pods     (grouped — wrapped into a per-kind block + a fold pill)
     const soloParent: KNode = { id: 'sp', kind: 'Service', name: 'solo', health: 'Healthy' }
@@ -612,7 +568,7 @@ describe('layoutGraph', () => {
       { from: 'sp', to: 'sc', type: 'selects' },
       ...leaves.map((l) => ({ from: 'hub', to: l.id, type: 'selects' as const })),
     ]
-    const l = layoutGraph([soloParent, soloChild, hub, ...leaves], edges, 'LR')
+    const l = layoutGraph([soloParent, soloChild, hub, ...leaves], edges)
     const box = (id: string) => l.nodes.find((n) => n.id === id)!
     const rightOf = (b: { x: number; width: number }) => b.x + b.width / 2
     const leftOf = (b: { x: number; width: number }) => b.x - b.width / 2
@@ -625,7 +581,7 @@ describe('layoutGraph', () => {
     const hubGap = leftOf(wrapped[0]) - rightOf(box('hub'))
     expect(wrapped.every((n) => Math.abs(leftOf(n) - leftOf(wrapped[0])) < 0.5)).toBe(true) // one column
     expect(hubGap).toBeCloseTo(soloGap, 0) // grouped children align with the normal child rank
-    expect(hubGap).toBeGreaterThan(60) // and are clearly not crowded at the old ~36px HUB_GAP
+    expect(hubGap).toBeGreaterThan(60) // and are clearly not crowded
   })
 
   it('aligns nodes into depth columns: same graph-depth ⇒ same x, even with shared/fan-in children', () => {
@@ -644,7 +600,7 @@ describe('layoutGraph', () => {
       { from: 'pa', to: 'pvc', type: 'mounts' },
       { from: 'pvc', to: 'pv', type: 'mounts' },
     ]
-    const l = layoutGraph([podA, podB, secret, pvc, pv], edges, 'LR')
+    const l = layoutGraph([podA, podB, secret, pvc, pv], edges)
     const x = (id: string) => l.nodes.find((n) => n.id === id)!.x
     // Depth 0: both pods share one column.
     expect(x('pa')).toBeCloseTo(x('pb'), 3)
@@ -677,7 +633,7 @@ describe('layoutGraph', () => {
       { from: 'a-svc', to: 'p1', type: 'selects' },
       { from: 'a-svc', to: 'p2', type: 'selects' },
     ]
-    const l = layoutGraph(ns, e, 'LR')
+    const l = layoutGraph(ns, e)
     const y = (id: string) => l.nodes.find((n) => n.id === id)!.y
     // The ReplicaSet and Service share a depth but sit on different rows, so "midway" is a real
     // discriminator: the old single-parent centring put the pods exactly on one referrer's row.
@@ -708,7 +664,7 @@ describe('layoutGraph', () => {
         { from: 'a-svc', to: p, type: 'selects' },
       ]),
     ]
-    const l = layoutGraph(ns, e, 'LR')
+    const l = layoutGraph(ns, e)
     const pods = l.nodes.filter((n) => n.kind === 'Pod').sort((a, b) => a.y - b.y)
     expect(pods.map((p) => p.name)).toEqual(['web-x-1', 'web-x-2', 'web-x-3'])
     // Contiguous tight run: sibling gaps, no other group interleaved between them.
@@ -731,7 +687,7 @@ describe('layoutGraph', () => {
       { from: 'pb', to: 'se', type: 'mounts' },
       { from: 'pc', to: 'se', type: 'mounts' },
     ]
-    const l = layoutGraph(ns, e, 'LR')
+    const l = layoutGraph(ns, e)
     const y = (id: string) => l.nodes.find((n) => n.id === id)!.y
     const mean = (y('pa') + y('pb') + y('pc')) / 3
     expect(Math.abs(y('se') - mean)).toBeLessThan(NODE_HEIGHT / 2)
@@ -934,9 +890,9 @@ describe('same-kind collapse (+N more)', () => {
     const rs: KNode = { id: 'rs', kind: 'ReplicaSet', name: 'web', health: 'Healthy' }
     const leaves = pods(12)
     const e: KEdge[] = leaves.map((p) => ({ from: 'rs', to: p.id, type: 'ownerReference' as const }))
-    const collapsed = layoutGraph([rs, ...leaves], e, 'LR')
+    const collapsed = layoutGraph([rs, ...leaves], e)
     expect(collapsed.nodes.some((n) => n.collapse && !n.collapse.expanded)).toBe(true)
-    const expanded = layoutGraph([rs, ...leaves], e, 'LR', new Set(['sib:rs:Pod']))
+    const expanded = layoutGraph([rs, ...leaves], e, new Set(['sib:rs:Pod']))
     expect(expanded.nodes.filter((n) => n.kind === 'Pod')).toHaveLength(12) // every leaf now drawn
     expect(expanded.nodes.some((n) => n.collapse?.expanded)).toBe(true) // show-fewer pill persists
     // No bundled hub→pill edge while expanded — each leaf has its own hub edge instead.
@@ -947,11 +903,11 @@ describe('same-kind collapse (+N more)', () => {
     const rs: KNode = { id: 'rs', kind: 'ReplicaSet', name: 'web', health: 'Healthy' }
     const leaves = pods(12)
     const e: KEdge[] = leaves.map((p) => ({ from: 'rs', to: p.id, type: 'ownerReference' as const }))
-    const frames = connGroups(layoutGraph([rs, ...leaves], e, 'LR'))
+    const frames = connGroups(layoutGraph([rs, ...leaves], e))
     expect(frames.map((f) => f.key)).toEqual(['sib:rs:Pod']) // one per-kind frame
     expect(frames[0].expanded).toBe(false)
     // The frame grows once the kind is unfolded (all its cards now drawn inside it).
-    const expanded = connGroups(layoutGraph([rs, ...leaves], e, 'LR', new Set(['sib:rs:Pod'])))
+    const expanded = connGroups(layoutGraph([rs, ...leaves], e, new Set(['sib:rs:Pod'])))
     expect(expanded[0].expanded).toBe(true)
     expect(expanded[0].height).toBeGreaterThan(frames[0].height) // taller column when unfolded
   })
@@ -965,7 +921,7 @@ describe('same-kind collapse (+N more)', () => {
     const svcs = pods(6).map((p) => ({ ...p, id: `svc-${p.id}`, kind: 'Service', name: `svc-${p.name}` }))
     const kids = [...cms, ...svcs]
     const e: KEdge[] = kids.map((n) => ({ from: 'es', to: n.id, type: 'ownerReference' as const }))
-    const l = layoutGraph([owner, ...kids], e, 'LR')
+    const l = layoutGraph([owner, ...kids], e)
     expect(connGroups(l).map((f) => f.key)).toEqual(['sib:es:Service']) // only the folding kind framed
     expect(l.nodes.filter((n) => n.kind === 'ConfigMap')).toHaveLength(3) // CMs all shown, just unframed
   })
@@ -977,7 +933,7 @@ describe('same-kind collapse (+N more)', () => {
     const svcs = pods(6).map((p) => ({ ...p, id: `svc-${p.id}`, kind: 'Service', name: `svc-${p.name}` }))
     const secrets = pods(9).map((p) => ({ ...p, id: `sec-${p.id}`, kind: 'Secret', name: `sec-${p.name}` }))
     const e: KEdge[] = [...svcs, ...secrets].map((n) => ({ from: 'es', to: n.id, type: 'ownerReference' as const }))
-    const l = layoutGraph([owner, ...svcs, ...secrets], e, 'LR')
+    const l = layoutGraph([owner, ...svcs, ...secrets], e)
     // Two pills (one per kind), folding the older Services (6→3) and Secrets (9→6) separately.
     const pillHidden = l.nodes.filter((n) => n.collapse).map((n) => n.collapse!.hidden.length).sort((a, b) => a - b)
     expect(pillHidden).toEqual([3, 6])
@@ -998,7 +954,7 @@ describe('same-kind collapse (+N more)', () => {
     const cms = pods(2).map((p) => ({ ...p, id: `cm-${p.id}`, kind: 'ConfigMap', name: `cm-${p.name}` }))
     const kids = [...svcs, ...secrets, ...cms]
     const e: KEdge[] = kids.map((n) => ({ from: 'es', to: n.id, type: 'ownerReference' as const }))
-    const l = layoutGraph([owner, ...kids], e, 'LR')
+    const l = layoutGraph([owner, ...kids], e)
     // Every real child card (not the owner, not a pill) sits at the same x column to the owner's right.
     const childXs = l.nodes.filter((n) => n.id !== 'es' && !n.collapse).map((n) => Math.round(n.x))
     expect(new Set(childXs).size).toBe(1) // one depth level for all kinds
@@ -1009,7 +965,7 @@ describe('same-kind collapse (+N more)', () => {
     const rs: KNode = { id: 'rs', kind: 'ReplicaSet', name: 'web', health: 'Healthy' }
     const leaves = pods(4) // below the collapse threshold → nothing folds
     const e: KEdge[] = leaves.map((p) => ({ from: 'rs', to: p.id, type: 'ownerReference' as const }))
-    expect(connGroups(layoutGraph([rs, ...leaves], e, 'LR'))).toHaveLength(0)
+    expect(connGroups(layoutGraph([rs, ...leaves], e))).toHaveLength(0)
   })
 
   it('connectivity: two parents fold their own siblings independently', () => {
@@ -1021,7 +977,7 @@ describe('same-kind collapse (+N more)', () => {
       ...podsA.map((p) => ({ from: 'rsA', to: p.id, type: 'ownerReference' as const })),
       ...podsB.map((p) => ({ from: 'rsB', to: p.id, type: 'ownerReference' as const })),
     ]
-    const l = layoutGraph([rsA, ...podsA, rsB, ...podsB], e, 'LR')
+    const l = layoutGraph([rsA, ...podsA, rsB, ...podsB], e)
     const pills = l.nodes.filter((n) => n.collapse)
     expect(pills.map((p) => p.collapse!.hidden.length).sort((a, b) => a - b)).toEqual([9, 12]) // 12→9, 15→12
   })
@@ -1104,7 +1060,7 @@ describe('layoutGraphByCapacity (Nodes capacity view)', () => {
     const row = l.rows[0]
     expect(row.otherCount).toBe(2)
     expect(row.useTotal).toBe(1000) // node total spans every namespace
-    expect(row.ownUseTotal).toBe(300) // but the bright block is just this namespace
+    expect(row.useSegs.reduce((s, x) => s + x.use, 0)).toBe(300) // but the bright block is just this namespace
     // Only the selected namespace's pod is an individual segment; the other two fold into one block.
     expect(row.useSegs.map((s) => s.node.id)).toEqual(['mine'])
     expect(row.otherUseSeg!.count).toBe(2)

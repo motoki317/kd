@@ -4,7 +4,7 @@
 // A namespace is many small, disconnected trees. We lay out each connected component on its own
 // (so one Dagre graph never smears every tree across a single rank), then stack the components in
 // a single vertical column — one tree per row, left-aligned, never two side by side. Each tree
-// flows left-to-right internally (LR rankdir), so the whole view reads like ArgoCD's resource
+// flows left-to-right internally (LR), so the whole view reads like ArgoCD's resource
 // tree: every tree starts at the same left edge and the eye scans straight down the list.
 //
 // WHY a strict column and not a viewport-aspect bin-pack (the previous design): mixing horizontal
@@ -26,7 +26,6 @@ import {
   type Component,
   EDGE_STUB,
   FANOUT_MIN,
-  HUB_GAP,
   type Layout,
   LEAF_GAP_X,
   LEAF_GAP_Y,
@@ -37,12 +36,12 @@ import {
   type PositionedNode,
 } from './core'
 import { foldSiblingSubtrees, pillNode, splitForFold } from './collapse'
-import { blockDims, findHubs, type Hub, hubArea, type LeafBlock } from './hubs'
+import { blockDims, findHubs, type Hub, type LeafBlock } from './hubs'
 import { type KindGroup, kindGroups, layoutGraphByKind } from './kind'
 
 // placeSkeletonNode positions a single skeleton card at (cx, cy) and lifts a pre-fold pill's
 // _collapse tag onto the PositionedNode (real cards have no _collapse, so they pass straight
-// through). Used by both placers so a foldSiblingSubtrees pill carries its CollapseMeta into render.
+// through), so a foldSiblingSubtrees pill carries its CollapseMeta into render.
 function placeSkeletonNode(n: KNode, cx: number, cy: number): PositionedNode {
   const { _collapse, _pillSlot, ...rest } = n as KNode & { _collapse?: CollapseMeta; _pillSlot?: number }
   return { ...rest, x: cx, y: cy, width: NODE_WIDTH, height: NODE_HEIGHT, ...(_collapse ? { collapse: _collapse } : {}) }
@@ -74,12 +73,10 @@ function orphanBlock(kind: string, list: KNode[], expanded: ReadonlySet<string>,
 
 // layoutGraph lays out each connected component on its own, then stacks the components in a single
 // vertical column (see packComponents). Edges with a missing endpoint are dropped defensively (the
-// server should not emit them). `rankdir` switches the per-component direction — 'LR' (what every
-// relationship view passes) reads left-to-right so a parent's children fan out to its right, like
-// an ArgoCD tree; 'TB' (the default, kept for callers/tests) reads top-down. `prioritize` (the active
-// health filter) reaches every fold site — sibling-subtree pills, orphan blocks, hub leaf grids — so
-// triage never hides a matching card behind a "+N more" pill.
-export function layoutGraph(nodes: KNode[], edges: KEdge[], rankdir: 'TB' | 'LR' = 'TB', expanded: ReadonlySet<string> = new Set(), prioritize?: (n: KNode) => boolean): Layout {
+// server should not emit them). `prioritize` (the active health filter) reaches every fold site —
+// sibling-subtree pills, orphan blocks, hub leaf grids — so triage never hides a matching card behind
+// a "+N more" pill.
+export function layoutGraph(nodes: KNode[], edges: KEdge[], expanded: ReadonlySet<string> = new Set(), prioritize?: (n: KNode) => boolean): Layout {
   // Fold crowded same-kind sibling subtrees (e.g. many Workflows under one WorkflowTemplate) before
   // anything else, so the rest of the pipeline lays out the reduced graph + its pills normally.
   ;({ nodes, edges } = foldSiblingSubtrees(nodes, edges, expanded, prioritize))
@@ -111,7 +108,7 @@ export function layoutGraph(nodes: KNode[], edges: KEdge[], rankdir: 'TB' | 'LR'
   // ordering by it would shuffle trees arbitrarily; the smallest kind/name in a component is stable
   // (adding/removing a pod doesn't change it) and reads sensibly (workload roots sort near the top).
   groups.sort((a, b) => componentKey(a.nodes).localeCompare(componentKey(b.nodes)))
-  const components = groups.map((g) => layoutComponent(g.nodes, g.edges, rankdir, expanded, prioritize))
+  const components = groups.map((g) => layoutComponent(g.nodes, g.edges, expanded, prioritize))
 
   // Grouped orphan blocks pack after the connectivity trees, so the tree backbone reads first.
   return packComponents([...components, ...orphanComponents])
@@ -140,7 +137,7 @@ export function layoutGraphWithOrphans(
   expanded: ReadonlySet<string> = new Set(),
   prioritize?: (n: KNode) => boolean,
 ): OrphanLayout {
-  const rel = layoutGraph(connected, edges, 'LR', expanded, prioritize)
+  const rel = layoutGraph(connected, edges, expanded, prioritize)
   if (orphans.length === 0) return { ...rel, orphanGroups: [] }
   // Orphans have no edges between them (that is what makes them orphans), so the Kind layout's
   // cross-kind edges resolve to nothing — pass an empty edge set.
@@ -200,29 +197,15 @@ function connectedComponents(nodes: KNode[], edges: KEdge[]): { nodes: KNode[]; 
 }
 
 // orthRoute builds an orthogonal ("blocky") connector between two card boxes — only horizontal and
-// vertical segments, the ArgoCD resource-tree look. In LR every link leaves the source's RIGHT edge
+// vertical segments, the ArgoCD resource-tree look. Every link leaves the source's RIGHT edge
 // and enters the target's LEFT edge, so a parent's links all fan out of its right side and a child's
 // all arrive at its left side; that single rule is what makes a dense graph's arrows legible. The
 // common forward edge (target clearly to the right — guaranteed by hub wrapping keeping parents on
 // the left) becomes a three-segment "S": horizontal out to a mid-x gutter, vertical to the target's
 // row, horizontal in. A same-row edge collapses to one straight line. A rare edge whose target is
 // not clearly to the right detours through a mid-y lane via outward stubs so it still leaves-right /
-// enters-left rather than cutting back through a box. TB mirrors the whole thing onto the y axis
-// (bottom→top) for the test-only vertical layout.
-function orthRoute(a: Box, b: Box, rankdir: 'TB' | 'LR'): Point[] {
-  if (rankdir === 'TB') {
-    const start = { x: a.x, y: a.y + a.height / 2 }
-    const end = { x: b.x, y: b.y - b.height / 2 }
-    if (Math.abs(start.x - end.x) < 0.5) return [start, end]
-    if (end.y - start.y >= 2 * EDGE_STUB) {
-      const midY = (start.y + end.y) / 2
-      return [start, { x: start.x, y: midY }, { x: end.x, y: midY }, end]
-    }
-    const oy = start.y + EDGE_STUB
-    const iy = end.y - EDGE_STUB
-    const midX = (start.x + end.x) / 2
-    return [start, { x: start.x, y: oy }, { x: midX, y: oy }, { x: midX, y: iy }, { x: end.x, y: iy }, end]
-  }
+// enters-left rather than cutting back through a box.
+function orthRoute(a: Box, b: Box): Point[] {
   const start = { x: a.x + a.width / 2, y: a.y }
   const end = { x: b.x - b.width / 2, y: b.y }
   if (Math.abs(start.y - end.y) < 0.5) return [start, end]
@@ -296,7 +279,7 @@ interface ColUnit {
   place: (left: number, top: number) => void
 }
 
-// placeColumns is the LR layout: strict depth columns. Every node sits in the column of its graph
+// placeColumns lays out one component in strict depth columns. Every node sits in the column of its graph
 // depth (computeRanks over the full graph), so the most-parent resources share the leftmost column,
 // their children the next, and so on — the alignment an operator expects even when relationships fan
 // out (the Volumes "boxes everywhere" report). A column's WIDTH grows to fit the widest unit in it, so
@@ -372,7 +355,7 @@ function placeColumns(nodes: KNode[], edges: KEdge[], hubs: Hub[], wrapped: Set<
   for (const hub of hubs) {
     const hr = rank.get(hub.id) ?? 0
     const r = hr + 1 // children sit one column right of the hub
-    const areaH = hubArea(hub.blocks, 'LR').h
+    const areaH = hub.blocks.reduce((s, b) => s + b.h, 0) + (hub.blocks.length - 1) * BLOCK_GAP
     let top = (seedY.get(hub.id) ?? 0) - areaH / 2 // seed only; the block stack is re-centred on the hub below
     for (const b of hub.blocks) {
       const block = b
@@ -469,66 +452,14 @@ function placeColumns(nodes: KNode[], edges: KEdge[], hubs: Hub[], wrapped: Set<
   return out
 }
 
-// placeWithDagre is the TB (test/legacy) placement: Dagre lays the skeleton, reserving a tall box per
-// hub so its leaf grid stacks below the card. The LR connectivity views use placeColumns instead.
-function placeWithDagre(nodes: KNode[], edges: KEdge[], hubs: Hub[], wrapped: Set<string>, rankdir: 'TB' | 'LR'): PositionedNode[] {
-  const hubById = new Map(hubs.map((h) => [h.id, h]))
-  const areaById = new Map(hubs.map((h) => [h.id, hubArea(h.blocks, rankdir)]))
-  const skeleton = nodes.filter((n) => !wrapped.has(n.id))
-  const skeletonEdges = edges.filter((e) => !wrapped.has(e.from) && !wrapped.has(e.to))
-  const ranksep = rankdir === 'LR' ? 80 : 52
-  const hubGap = rankdir === 'LR' ? ranksep : HUB_GAP
-  const g = new dagre.graphlib.Graph()
-  g.setGraph({ rankdir, nodesep: 24, ranksep, marginx: 0, marginy: 0 })
-  g.setDefaultEdgeLabel(() => ({}))
-  for (const n of skeleton) {
-    const hub = hubById.get(n.id)
-    if (hub) {
-      const area = areaById.get(n.id)!
-      if (rankdir === 'LR') {
-        g.setNode(n.id, { width: NODE_WIDTH + hubGap + area.w, height: Math.max(NODE_HEIGHT, area.h) })
-      } else {
-        g.setNode(n.id, { width: Math.max(NODE_WIDTH, area.w), height: NODE_HEIGHT + hubGap + area.h })
-      }
-    } else {
-      g.setNode(n.id, { width: NODE_WIDTH, height: NODE_HEIGHT })
-    }
-  }
-  for (const e of skeletonEdges) g.setEdge(e.from, e.to)
-  dagre.layout(g)
-
-  const positioned: PositionedNode[] = []
-  for (const n of skeleton) {
-    const p = g.node(n.id)
-    const hub = hubById.get(n.id)
-    if (!hub) {
-      positioned.push(placeSkeletonNode(n, p.x, p.y))
-      continue
-    }
-    const area = areaById.get(n.id)!
-    const boxH = NODE_HEIGHT + hubGap + area.h
-    const top = p.y - boxH / 2
-    const cardY = top + NODE_HEIGHT / 2
-    const gridTop = top + NODE_HEIGHT + hubGap
-    positioned.push({ ...n, x: p.x, y: cardY, width: NODE_WIDTH, height: NODE_HEIGHT })
-    placeBlocksTB(hub, p.x, gridTop, area.w, positioned)
-  }
-  return positioned
-}
-
 // layoutComponent lays out one connected component at origin (0,0) and returns its bounding size.
-// rankdir picks the strategy: 'LR' (every connectivity view) uses placeColumns — strict depth columns
-// with grid-wrapped hubs; 'TB' (test/legacy) uses placeWithDagre. Edge routing, bundled hub↔pill
-// edges, and normalization are shared across both.
-function layoutComponent(nodes: KNode[], edges: KEdge[], rankdir: 'TB' | 'LR' = 'TB', expanded: ReadonlySet<string> = new Set(), prioritize?: (n: KNode) => boolean): Component {
+function layoutComponent(nodes: KNode[], edges: KEdge[], expanded: ReadonlySet<string>, prioritize?: (n: KNode) => boolean): Component {
   const { hubs, wrapped } = findHubs(nodes, edges, expanded, prioritize)
-  const positioned = rankdir === 'LR'
-    ? placeColumns(nodes, edges, hubs, wrapped)
-    : placeWithDagre(nodes, edges, hubs, wrapped, rankdir)
+  const positioned = placeColumns(nodes, edges, hubs, wrapped)
 
   const posById = new Map(positioned.map((n) => [n.id, n]))
   const positionedEdges: PositionedEdge[] = []
-  // Route every edge orthogonally between its two card boxes — right-of-parent → left-of-child (LR).
+  // Route every edge orthogonally between its two card boxes — right-of-parent → left-of-child.
   // Wrapped hub↔leaf edges and Dagre skeleton edges resolve through the SAME box-to-box routing: we
   // discard Dagre's spline interior, because a blocky line in the empty inter-rank gutter reads far
   // better than a diagonal and the gutter is clear by construction (cards live within ranks, not the
@@ -538,7 +469,7 @@ function layoutComponent(nodes: KNode[], edges: KEdge[], rankdir: 'TB' | 'LR' = 
   for (const e of edges) {
     const a = posById.get(e.from)
     const b = posById.get(e.to)
-    if (a && b) positionedEdges.push({ ...e, points: orthRoute(a, b, rankdir) })
+    if (a && b) positionedEdges.push({ ...e, points: orthRoute(a, b) })
   }
 
   // Bundled hub→pill edges (D6): one orthogonal connector standing in for the many edges to the
@@ -548,7 +479,7 @@ function layoutComponent(nodes: KNode[], edges: KEdge[], rankdir: 'TB' | 'LR' = 
     if (!posById.has(hub.id)) continue
     for (const pill of hub.pills) {
       if (!posById.has(pill.id)) continue
-      positionedEdges.push({ from: hub.id, to: pill.id, type: pill.type, points: orthRoute(posById.get(hub.id)!, posById.get(pill.id)!, rankdir) })
+      positionedEdges.push({ from: hub.id, to: pill.id, type: pill.type, points: orthRoute(posById.get(hub.id)!, posById.get(pill.id)!) })
     }
   }
 
@@ -578,16 +509,6 @@ function placeBlockCells(b: LeafBlock, blockLeft: number, blockTop: number, out:
     const y = blockTop + row * (NODE_HEIGHT + LEAF_GAP_Y) + NODE_HEIGHT / 2
     out.push({ ...cell, x, y, width: NODE_WIDTH, height: NODE_HEIGHT })
   })
-}
-
-// placeBlocksTB lays a hub's per-kind blocks left-to-right below the hub at a single y (all children
-// on the same level), the whole row centered on the hub's centerX, each block filling its column down.
-function placeBlocksTB(hub: Hub, centerX: number, gridTop: number, areaW: number, out: PositionedNode[]): void {
-  let x = centerX - areaW / 2
-  for (const b of hub.blocks) {
-    placeBlockCells(b, x, gridTop, out)
-    x += b.w + BLOCK_GAP
-  }
 }
 
 // packComponents stacks each component in a single vertical column — one per row, left-aligned,
