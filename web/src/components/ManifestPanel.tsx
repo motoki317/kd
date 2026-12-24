@@ -172,7 +172,6 @@ export default function ManifestPanel(props: {
     setManifestMatchIdx(0)
     if (manifestQuery() && manifestMatchCount() > 0) queueMicrotask(() => scrollManifestMatch(0))
   }))
-  let findInput: HTMLInputElement | undefined
 
   return (
     <section
@@ -219,7 +218,6 @@ export default function ManifestPanel(props: {
             the matches (scrolling each into view), Esc clears without leaving the drawer. */}
         <input
           class="manifest-find"
-          ref={findInput}
           placeholder="find in manifest…"
           aria-label="Find in manifest"
           value={manifestQuery()}

@@ -2296,7 +2296,7 @@ describe('Topology', () => {
   })
 
   it('auto-expands the fold when navigation selects a hidden node (so it gets its .selected marker)', () => {
-    // Enter-cycle / j-k stepping / deep-links walk the FULL node set, so a target is often a node
+    // Enter-cycle / ↑↓ stepping / deep-links walk the FULL node set, so a target is often a node
     // folded behind a "+N more" pill — the drawer opens but the card isn't drawn, leaving no on-canvas
     // cue. Selecting a hidden node must auto-expand its containing fold so the card renders, .selected.
     const owner: KNode = { id: 'd', kind: 'Deployment', name: 'web', health: 'Healthy' }

@@ -6,7 +6,7 @@
 import { createEffect, createSignal, type Accessor } from 'solid-js'
 import { resourceKind, type ContextsResponse } from './api'
 import type { CapResource } from './resource'
-import { GROUP_OPTIONS } from './components/Topology'
+import { GROUP_OPTIONS } from './components/topology/Toolbar'
 import { toggleInSet } from './filterToggle'
 import { readPref, readRawPref, writePref } from './prefs'
 import { parseRels } from './relationships'
@@ -15,8 +15,8 @@ import type { GroupBy, KNode, RelCategory } from './types'
 // Group-by is the layout strategy — how resources are arranged on the canvas. It replaced the old
 // fixed view tabs: grouping is now orthogonal to *which relationships are drawn* (the composable
 // relationship filter, see relationships.ts). The segmented control that sets it lives in the
-// Topology toolbar (GROUP_OPTIONS is shared from there); App keeps the signal, the URL/localStorage
-// persistence, the number-key shortcuts (1..3), and the help overlay listing.
+// Topology toolbar (GROUP_OPTIONS is shared from there); App keeps the signal and the
+// URL/localStorage persistence.
 const GROUP_IDS = GROUP_OPTIONS.map((g) => g.id)
 export const DEFAULT_RELS = (): Set<RelCategory> => new Set<RelCategory>(['ownership'])
 

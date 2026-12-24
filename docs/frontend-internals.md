@@ -22,8 +22,8 @@ Two orthogonal, composable client controls replaced the old fixed server-side vi
 - **Group-by** (`GroupBy = relationship | nodes | kind`, default `relationship`) selects the layout:
   `relationship` → `layoutGraph` (LR depth-column tree), `nodes` → `layoutGraphByCapacity`,
   `kind` → `layoutGraphByKind`. Add a grouping = new `GroupBy` value + a `layout()` case in
-  `Topology.tsx`. `GROUP_OPTIONS` is defined in `topology/Toolbar.tsx` (re-exported by
-  `Topology.tsx`) so App's number-key shortcuts (1–3) + help overlay share one source of truth with the segmented control.
+  `Topology.tsx`. `GROUP_OPTIONS` in `topology/Toolbar.tsx` drives both the segmented
+  control and `urlState.ts`'s `?group=` validation.
 - **Relationship filter** chips (`RelCategory = ownership/network/volumes/rbac/scheduling`,
   `relationships.ts` maps each → EdgeTypes) re-project which edges are drawn. Add a dimension = a new
   `relationships.ts` category. The `scheduling` id is labelled **"Disruption"** and maps to `guards`
@@ -190,7 +190,7 @@ edges.
   search ∩ health ∩ related-subtree. Keep that order if you add a filter.
 - **Ghost selections don't spotlight.** When the selected resource has no card on canvas (it was
   deleted; see the drawer terminal state below), `related()` returns null — an empty spotlight
-  subtree would fade EVERYTHING. The 'f'-refit and edge spotlight degrade the same way.
+  subtree would fade EVERYTHING. The double-click refit and edge spotlight degrade the same way.
 
 ## Drawer resource gauges (`resourceBars.ts` + `UsageGauges`)
 

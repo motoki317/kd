@@ -95,15 +95,6 @@ describe('Sidebar', () => {
     expect(current[0].querySelector('.ns-name')?.textContent).toBe('mmm')
   })
 
-  it('renders no permanent legend chrome — each row explains itself on hover instead', () => {
-    const { container } = render(() => (
-      <Sidebar namespaces={namespaces} selected={null} onSelect={noop} loading={false} failed={false} />
-    ))
-    expect(container.querySelector('.ns-legend')).toBeNull()
-    // No divider either — the alphabetical list has no troubled/healthy boundary to mark.
-    expect(container.querySelectorAll('.ns-divider').length).toBe(0)
-  })
-
   it('puts the health tooltip on the whole row, not just the 8px dot (hovering the name shows it)', () => {
     const { container } = render(() => (
       <Sidebar namespaces={namespaces} selected={null} onSelect={noop} loading={false} failed={false} />

@@ -15,7 +15,7 @@ import type { KNode } from '../types'
 
 // The viewport box a bullet-card click asks the host to zoom to (the card's bar region, not the
 // full capacity-width card — see the focusBox comment at the click site).
-export type CapFocusBox = { x: number; y: number; width: number; height: number }
+type CapFocusBox = { x: number; y: number; width: number; height: number }
 
 // Drawn width of a stacked segment: shave a half-pixel so adjacent segments read as separate cells,
 // floored so a sub-pixel segment still paints. (CapBulletBar's 1px floor is a different rule.)

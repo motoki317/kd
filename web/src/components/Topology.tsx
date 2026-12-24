@@ -43,10 +43,6 @@ const EMPTY_IDS: ReadonlySet<string> = new Set()
 // 'network' relationship category so it never drifts from relationships.ts.
 const NETWORK_EDGE_TYPES = new Set(REL_CATEGORIES.find((c) => c.id === 'network')?.edges ?? [])
 
-// The group-by options live with the toolbar's segmented control (topology/Toolbar.tsx); re-exported
-// here so App's keyboard shortcuts (1–3), urlState, and the help overlay keep one import path.
-export { GROUP_OPTIONS } from './topology/Toolbar'
-
 interface Props {
   nodes: KNode[]
   edges: KEdge[]
@@ -135,9 +131,8 @@ interface Props {
 // zoomed to the floor on its first resources instead of fitting everything into an unreadable speck.
 const MIN_FIT_SCALE = 0.55
 
-// Blueprint-grid cell sizes (px at scale 1), kept in sync with the .topology background-image in
-// topology.css. The inline background-size below scales these by the live zoom so the grid pans and
-// zooms WITH the cards; a single source for the multiplier keeps the two sides aligned.
+// Blueprint-grid cell sizes (px at scale 1). The inline background-size below scales these by the live
+// zoom so the grid pans and zooms WITH the cards.
 const GRID_MINOR = 26
 const GRID_MAJOR = 130
 
@@ -227,7 +222,7 @@ export default function Topology(props: Props) {
       return layoutGraphByCapacity(props.capacity?.nodes ?? [], props.capacity?.usage?.items, capResource(), props.namespace ?? '', expandedClusters())
     return withLiveNodes(relGeometry()!, liveNodes())
   })
-  // Auto-expand the single fold hiding a navigated-to selection (Enter-cycle / j-k / deep-link
+  // Auto-expand the single fold hiding a navigated-to selection (Enter-cycle / ↑↓ / deep-link
   // targets are often folded behind a "+N more" pill) — see topology/collapseState.ts.
   autoExpandSelection({ selectedId: () => props.selectedId, layoutNodes: () => layout().nodes, setExpandedClusters })
   // Kind grouping draws a faint kind-label band above each kind box so the operator can scan
@@ -303,19 +298,12 @@ export default function Topology(props: Props) {
   // the long tail) rather than centring an unreadable whole.
   const fitCapRowExpanded = (r: { x: number; y: number; width: number; height: number }) => {
     if (!svg) return
-    const rect = svg.getBoundingClientRect()
-    const topInset = toolbarEl?.getBoundingClientRect().height ?? 0
-    const availH = Math.max(1, rect.height - topInset)
-    const padding = FIT_PADDING
-    const scale = Math.max(MIN_FIT_SCALE, Math.min(1.2, (rect.width - padding * 2) / r.width))
-    const cx = r.x + r.width / 2
-    const tx = rect.width / 2 - cx * scale
-    const fits = r.height * scale <= availH - padding * 2
-    const ty = fits
-      ? topInset + availH / 2 - (r.y + r.height / 2) * scale
-      : topInset + padding - r.y * scale
+    const target = computeFitFloored(r.x, r.y, r.x + r.width, r.y + r.height, {
+      maxScale: 1.2,
+      focus: { x: r.x + r.width / 2, y: r.y },
+    })
     cancelAnimationFrame(selFitFrame)
-    selFitFrame = requestAnimationFrame(() => animateTo({ scale, tx, ty }))
+    selFitFrame = requestAnimationFrame(() => animateTo(target))
   }
   // fitCapBox animates the viewport to frame a capacity-view box (a node row, or a single expanded pod
   // card). Takes a top-left box; selectionMaxScale lets a small pod card zoom in close while a tall
@@ -778,7 +766,7 @@ export default function Topology(props: Props) {
   // graph can drift off-screen. Closing the drawer is the dominant trigger, and the operator's zoom
   // must survive it (see the deselect branch above) — so preserve the current scale and only
   // re-clamp the translate into the resized viewport, rather than re-fitting to fit-all and throwing
-  // the zoom away. `f` / double-click still fit on demand. A pending selection fit owns the drawer
+  // the zoom away. The Fit button / double-click still fit on demand. A pending selection fit owns the drawer
   // opening; an already-selected resource still needs this clamp. Debounce via rAF so a continuous
   // resize (window drag) doesn't fight the animation.
   // Guarded for jsdom (no ResizeObserver).
@@ -842,7 +830,7 @@ export default function Topology(props: Props) {
   // related()) — answers the user's "zoom to selected + related" without requiring a manual Fit.
   // Selection cleared → keep the current pan/zoom untouched. Clicking the canvas to close the drawer
   // is the operator's way of saying "show me the next resource", so re-fitting to fit-all here just
-  // throws the viewport away and forces them to re-zoom (`f` / double-click still fit on demand).
+  // throws the viewport away and forces them to re-zoom (the Fit button / double-click still fit on demand).
   createEffect(
     on(
       () => props.selectedId,
@@ -964,6 +952,26 @@ export default function Topology(props: Props) {
     )
   }
 
+  // Zoom toward a screen point, keeping the graph point under it fixed.
+  function zoomAt(clientX: number, clientY: number, factor: number) {
+    const rect = svg!.getBoundingClientRect()
+    const mx = clientX - rect.left
+    const my = clientY - rect.top
+    const oldScale = scale()
+    const view = currentView(rect)
+    const bounds = scaleBounds(view)
+    const s = Math.min(Math.max(oldScale * factor, bounds.min), bounds.max)
+    const c = clampTranslate(
+      mx - ((mx - tx()) / oldScale) * s,
+      my - ((my - ty()) / oldScale) * s,
+      s,
+      view,
+    )
+    setTx(c.tx)
+    setTy(c.ty)
+    setScale(s)
+  }
+
   // Wheel handling distinguishes three gestures, matching the conventions Mac users expect (see
   // github.com/arto-app/Arto renderer/src/base-viewer-controller.ts for the same exp() smoothing):
   //   1. Trackpad pinch — arrives as a wheel event with ctrlKey=true synthesized by macOS.
@@ -980,25 +988,8 @@ export default function Topology(props: Props) {
     const isPinch = e.ctrlKey || e.metaKey
     const isMouseWheel = e.deltaMode !== 0 // LINE/PAGE deltas come from classic mice
     if (isPinch || isMouseWheel) {
-      // Zoom toward the cursor, keeping the graph point under it fixed.
       const k = isPinch ? 0.012 : 0.006 // pinch is small-step; mouse wheel ticks are coarser
-      const factor = Math.exp(-e.deltaY * deltaScale * k)
-      const rect = svg!.getBoundingClientRect()
-      const mx = e.clientX - rect.left
-      const my = e.clientY - rect.top
-      const oldScale = scale()
-      const view = currentView(rect)
-      const bounds = scaleBounds(view)
-      const s = Math.min(Math.max(oldScale * factor, bounds.min), bounds.max)
-      const c = clampTranslate(
-        mx - ((mx - tx()) / oldScale) * s,
-        my - ((my - ty()) / oldScale) * s,
-        s,
-        view,
-      )
-      setTx(c.tx)
-      setTy(c.ty)
-      setScale(s)
+      zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * deltaScale * k))
     } else {
       // Trackpad 2-finger scroll: pan in both axes. Both deltas are in pixel units already.
       // Clamp live so a flick can't scroll the graph entirely off-canvas.
@@ -1040,26 +1031,7 @@ export default function Topology(props: Props) {
     if (pinchPts.size >= 2) {
       const [a, b] = [...pinchPts.values()]
       const dist = Math.hypot(b.x - a.x, b.y - a.y)
-      if (pinchDist > 0 && dist > 0) {
-        // Zoom toward the fingers' midpoint, keeping the graph point between them fixed — the
-        // same anchored-zoom math as the wheel path, factored by the finger-distance ratio.
-        const rect = svg!.getBoundingClientRect()
-        const mx = (a.x + b.x) / 2 - rect.left
-        const my = (a.y + b.y) / 2 - rect.top
-        const oldScale = scale()
-        const view = currentView(rect)
-        const bounds = scaleBounds(view)
-        const s = Math.min(Math.max(oldScale * (dist / pinchDist), bounds.min), bounds.max)
-        const c = clampTranslate(
-          mx - ((mx - tx()) / oldScale) * s,
-          my - ((my - ty()) / oldScale) * s,
-          s,
-          view,
-        )
-        setTx(c.tx)
-        setTy(c.ty)
-        setScale(s)
-      }
+      if (pinchDist > 0 && dist > 0) zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, dist / pinchDist)
       pinchDist = dist
       return
     }
@@ -1179,8 +1151,7 @@ export default function Topology(props: Props) {
     return true
   }
 
-  // Double-clicking empty canvas re-fits the view. A common gesture in graph editors; cheaper to
-  // discover than the 'f' shortcut for new operators.
+  // Double-clicking empty canvas re-fits the view, a common gesture in graph editors.
   function onBackgroundDblClick(e: MouseEvent) {
     if (isBackgroundClick(e.target)) resetView()
   }
@@ -1188,10 +1159,10 @@ export default function Topology(props: Props) {
   function resetView() {
     const l = layout()
     if (!svg || l.width === 0) return
-    // When a selection is active, 'f' re-frames the selection's connected subtree
-    // (same set the click-into-selection effect targets). Otherwise it falls back to the
+    // When a selection is active, re-frame the selection's connected subtree
+    // (same set the click-into-selection effect targets). Otherwise fall back to the
     // filter-aware fit-all. Without this, the operator who manually panned
-    // away from their selected subtree would lose it on 'f' — they'd have to click the
+    // away from their selected subtree would lose it on double-click — they'd have to click the
     // selection again to recover the frame.
     if (props.selectedId) {
       const capRow = capRowFor(props.selectedId)
@@ -1239,7 +1210,7 @@ export default function Topology(props: Props) {
   // deliberately does NOT auto-fit while typing (per-keystroke jumps; see the filter auto-fit effect),
   // so after typing, the matches sit lit but off-screen behind faded cards with no obvious way to
   // reach them but Enter (keyboard) or Fit (whose match-scoping isn't discoverable from the count).
-  // This makes the count itself the affordance: click it to fly to the matches. Unlike resetView('f')
+  // This makes the count itself the affordance: click it to fly to the matches. Unlike resetView
   // it ignores any active selection and always frames the lit subset, so the count answers "where are
   // my matches?" predictably. No scale floor — an explicit gesture, like the manual Fit, may zoom to a
   // speck when matches are scattered; only the AUTOMATIC filter-fit keeps the floor.

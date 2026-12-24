@@ -186,11 +186,10 @@ export default function LogViewer(props: Props) {
     setHiddenGroups(new Set<string>())
   }
   let pre: HTMLPreElement | undefined
-  let filterInput: HTMLInputElement | undefined
 
   // Jump-to-error: error-level lines are the triage target, but finding the first one
   // in a 2000-line buffer of INFO chatter means scrolling forever. errorIndices are the positions of
-  // error lines in the visible set; the button/Shift+E steps through them, wrapping. The badge
+  // error lines in the visible set; the button steps through them, wrapping. The badge
   // classifier already runs per visible line for the inline badge, so this is reusing that signal.
   const errorIndices = createMemo(() => {
     const vl = visibleLines()
@@ -396,7 +395,6 @@ export default function LogViewer(props: Props) {
         </button>
         <Show when={lines().length > 0 || filter()}>
           <input
-            ref={filterInput}
             class="logs-filter"
             placeholder="filter…"
             aria-label="Filter log lines"
@@ -447,7 +445,7 @@ export default function LogViewer(props: Props) {
         </Show>
         <span class="logs-right">
           {/* Jump-to-error: only present when the visible buffer holds error lines.
-              Clicking (or Shift+E) steps to the next one, wrapping — fast triage past INFO chatter. */}
+              Clicking steps to the next one, wrapping — fast triage past INFO chatter. */}
           <Show when={errorIndices().length > 0}>
             <button
               class="logs-errjump"
@@ -538,8 +536,7 @@ export default function LogViewer(props: Props) {
                 const src = grouped() ? `${groupKey(l)} | ` : ''
                 // Optional-chain the whole chain: in a non-secure context `navigator.clipboard` is
                 // undefined, so `?.writeText(…)` is undefined and a bare `.then` would throw a
-                // TypeError synchronously (the `.catch` can't catch a sync throw). Same guard as the
-                // App-level y-yank.
+                // TypeError synchronously (the `.catch` can't catch a sync throw).
                 navigator.clipboard
                   ?.writeText(`${src}${ts}${l.line}`)
                   ?.then(() => {

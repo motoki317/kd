@@ -147,10 +147,10 @@ export default function DetailDrawer(props: Props) {
     const next = e.relatedTarget
     if (!(next instanceof Node) || !asideEl?.contains(next)) focusWasInLogs = false
   }
-  // WAI-ARIA tabs keyboard model (scoped to focus inside the tablist, unlike the global [ / ]):
+  // WAI-ARIA tabs keyboard model (scoped to focus inside the tablist):
   // ←/→ move to the previous/next tab (wrapping), Home/End jump to the first/last. Activation
   // follows focus (the APG "automatic activation" variant) — cheap here since switching just toggles
-  // a hidden class, and it matches the [ / ] shortcut's immediate switch.
+  // a hidden class.
   const onTablistKey = (e: KeyboardEvent) => {
     const list = tabs()
     const next = nextRovingIndex(e.key, list.indexOf(tab()), list.length)
@@ -392,8 +392,7 @@ export default function DetailDrawer(props: Props) {
           <div class="drawer-tabbar">
             {/* Proper WAI-ARIA tabs (not aria-pressed toggle buttons): a screen reader announces
                 "tab, selected, 2 of 3" and associates each panel with its tab, and roving tabindex +
-                arrow keys give the expected in-widget keyboard model. (The global [ / ] shortcut still
-                cycles tabs from anywhere in the drawer; the arrows work once focus is on the tablist.) */}
+                arrow keys give the expected in-widget keyboard model. */}
             <nav class="drawer-tabs" role="tablist" aria-label="Resource details" onKeyDown={onTablistKey}>
               <For each={tabs()}>
                 {(t) => (
