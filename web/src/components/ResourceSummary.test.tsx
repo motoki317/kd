@@ -581,6 +581,26 @@ describe('ResourceSummary pod usage gauges', () => {
     expect(limVal()).toBe('250m / 500m')
     localStorage.removeItem('kd:workloadGaugeBy')
   })
+  it('keeps replicas whose short names collide as separate legend items', () => {
+    const db: KNode = { id: 'db', kind: 'Database', name: 'db', health: 'Healthy' }
+    const workloadUsage = {
+      usage: { cpuMilli: 300 },
+      limits: { cpuMilli: 600 },
+      podCount: 2,
+      meteredPods: 2,
+      pods: [
+        { name: 'db-primary-0', cpuMilli: 200, limCpu: 400 },
+        { name: 'db-replica-0', cpuMilli: 100, limCpu: 200 },
+      ],
+    }
+    const { container } = render(() => <ResourceSummary node={db} {...base} workloadUsage={workloadUsage} />)
+    const items = [...container.querySelectorAll('.metric-legend-item')] as HTMLElement[]
+    expect(items.map((e) => e.textContent)).toEqual(['…-0', '…-0'])
+    items[0].click()
+    expect(items.map((e) => e.classList.contains('legend-off'))).toEqual([true, false])
+    expect(items[1].title).toContain('db-replica-0')
+    expect(container.querySelector('.metric-val')?.textContent).toBe('100m / 200m')
+  })
   it('caption notes partial metering when some replicas have no reading yet', () => {
     const dep: KNode = { id: 'd2', kind: 'StatefulSet', name: 'db', health: 'Healthy' }
     const workloadUsage = {
