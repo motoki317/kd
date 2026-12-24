@@ -1773,6 +1773,17 @@ describe('Topology', () => {
     expect(container.querySelectorAll('.cap-bullet .cap-burst-overlay.use').length).toBe(0) // under its limit
   })
 
+  it('leaving the Nodes view does not fade cluster Nodes out as cards', () => {
+    const [groupBy, setGroupBy] = createSignal<'nodes' | 'relationship'>('nodes')
+    const capacity = { nodes: [{ id: 'n1', kind: 'Node', name: 'worker-1', health: 'Healthy' } as KNode] }
+    const { container } = render(() => (
+      <Topology nodes={nodes} edges={edges} search="" {...base} groupBy={groupBy()} namespace="shop" capacity={capacity} />
+    ))
+    setGroupBy('relationship')
+    expect(container.querySelectorAll('g.node.exiting')).toHaveLength(0)
+    expect(container.querySelectorAll('g.node')).toHaveLength(3)
+  })
+
   it('Nodes view: an expandable node row is a keyboard-operable button (role/aria-expanded + Enter)', () => {
     const nodesV: KNode[] = [
       { id: 'node-a', kind: 'Node', name: 'host-1', health: 'Healthy', allocatable: { cpuMilli: 4000 } },

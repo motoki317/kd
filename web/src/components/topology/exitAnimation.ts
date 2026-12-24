@@ -14,8 +14,14 @@ export function createExitAnimation(src: {
   // We snapshot the prior layout each time createEffect runs and diff against the new one.
   const [exiting, setExiting] = createSignal<PositionedNode[]>([])
   let prevPositioned: PositionedNode[] = []
+  let prevGroupBy = src.groupBy()
   const exitTimers = new Map<string, number>()
   createEffect(() => {
+    // Another grouping lays out other nodes at other places, so a node missing from it has not left.
+    if (src.groupBy() !== prevGroupBy) {
+      prevGroupBy = src.groupBy()
+      prevPositioned = []
+    }
     const cur = src.layoutNodes()
     const curIds = new Set(cur.map((n) => n.id))
     // Collapse pills are synthetic — never play an exit animation when one folds away on expand.
