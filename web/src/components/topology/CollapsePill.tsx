@@ -18,11 +18,9 @@ export default function CollapsePill(props: {
   // is not a search match.
   const matchCount = createMemo(() => {
     const q = props.query.trim()
-    const hit = (n: KNode): boolean => {
-      if (q) return kindOk(n.kind) && nodeMatches(n, q)
-      if (props.healthFilter) return n.health === props.healthFilter
-      return false
-    }
+    if (!q && !props.healthFilter) return 0
+    const hit = (n: KNode): boolean =>
+      kindOk(n.kind) && (!q || nodeMatches(n, q)) && (!props.healthFilter || n.health === props.healthFilter)
     return props.meta.hidden.filter(hit).length
   })
   // An unfiltered view must also show that a fold hides an unhealthy resource.

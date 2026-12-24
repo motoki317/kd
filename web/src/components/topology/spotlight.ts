@@ -48,10 +48,11 @@ export function createSpotlight(src: {
     // Not activeKinds(): it is declared later, and this memo runs immediately.
     const kf = src.kindFilter()
     const kindOk = (kind: string) => !kf || kf.size === 0 || kf.has(kind)
+    const hf = src.healthFilter()
     const m = new Set<string>()
     // Folded nodes count, because Enter expands their fold. Hidden orphans cannot be reached.
     for (const n of src.visibleNodes()) {
-      if (kindOk(n.kind) && nodeMatches(n, q)) m.add(n.id)
+      if (kindOk(n.kind) && (!hf || n.health === hf) && nodeMatches(n, q)) m.add(n.id)
     }
     return m
   })
