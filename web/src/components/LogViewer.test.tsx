@@ -189,6 +189,21 @@ describe('LogViewer', () => {
     expect(eventSources).toHaveLength(1)
   })
 
+  it('resets the container choice when the same pod name is selected in another namespace', () => {
+    const [ns, setNs] = createSignal('shop')
+    const { container } = render(() => (
+      <LogViewer ctx="test-ctx" namespace={ns()} kind="Pod" name="redis-0" aggregated={false} containers={['app', 'metrics']} restarts={0} />
+    ))
+    const select = () => container.querySelector('.logs-container') as HTMLSelectElement
+    fireEvent.change(select(), { target: { value: 'metrics' } })
+    setNs('team-a')
+    const url = new URL(eventSources.at(-1)!.url, window.location.origin)
+    expect(url.pathname).toContain('/namespaces/team-a/')
+    expect(url.searchParams.get('container')).toBe('__all__')
+    expect(select().value).toBe('__all__')
+    expect(eventSources).toHaveLength(3) // mount, pick, switch: the reset must not reconnect twice
+  })
+
   it('requests timestamps without showing the time column or restarting when toggled', () => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
     const es = eventSources.at(-1)!
