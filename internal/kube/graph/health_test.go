@@ -664,6 +664,44 @@ func TestStatefulSetStartupIsProgressing(t *testing.T) {
 	}
 }
 
+// A partition or OnDelete leaves pods on the old revision until an operator acts, so the updated count
+// may stay short forever while the rollout has done all it may do.
+func TestHeldRolloutHealth(t *testing.T) {
+	three, partition := int32(3), int32(2)
+	sts := func(us appsv1.StatefulSetUpdateStrategy, ready, updated int32) *appsv1.StatefulSet {
+		return &appsv1.StatefulSet{
+			Spec:   appsv1.StatefulSetSpec{Replicas: &three, UpdateStrategy: us},
+			Status: appsv1.StatefulSetStatus{Replicas: 3, ReadyReplicas: ready, UpdatedReplicas: updated},
+		}
+	}
+	ds := func(typ appsv1.DaemonSetUpdateStrategyType, ready int32) *appsv1.DaemonSet {
+		return &appsv1.DaemonSet{
+			Spec:   appsv1.DaemonSetSpec{UpdateStrategy: appsv1.DaemonSetUpdateStrategy{Type: typ}},
+			Status: appsv1.DaemonSetStatus{DesiredNumberScheduled: 3, NumberReady: ready},
+		}
+	}
+	partitioned := appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType,
+		RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{Partition: &partition}}
+	onDelete := appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+	for name, tc := range map[string]struct {
+		obj  runtime.Object
+		want Health
+	}{
+		"partition reached":                 {sts(partitioned, 3, 1), HealthHealthy},
+		"partition not reached":             {sts(partitioned, 3, 0), HealthProgressing},
+		"partition reached, pod down":       {sts(partitioned, 2, 1), HealthProgressing},
+		"OnDelete StatefulSet":              {sts(onDelete, 3, 0), HealthHealthy},
+		"OnDelete StatefulSet, pod down":    {sts(onDelete, 2, 0), HealthProgressing},
+		"OnDelete DaemonSet":                {ds(appsv1.OnDeleteDaemonSetStrategyType, 3), HealthHealthy},
+		"OnDelete DaemonSet, pod down":      {ds(appsv1.OnDeleteDaemonSetStrategyType, 2), HealthProgressing},
+		"RollingUpdate DaemonSet, outdated": {ds(appsv1.RollingUpdateDaemonSetStrategyType, 3), HealthProgressing},
+	} {
+		if got := health(tc.obj); got != tc.want {
+			t.Errorf("%s = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
 // A ReplicaSet that cannot create its pods at all (quota, missing ServiceAccount, admission
 // denial) reports the ReplicaFailure condition — the one genuinely-stuck state the API declares
 // for an RS, and the Degraded path that remains after count-based red was dropped. Without it a
