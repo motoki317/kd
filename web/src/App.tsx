@@ -224,6 +224,8 @@ export default function App() {
   // A URL-seeded "Kind/name" selection to restore once its node appears in the graph (UIDs aren't
   // stable across reloads, so we key the link on the stable identity).
   let pendingSel = initialSel
+  const linkedCtx = ctx()
+  const linkedNamespace = namespace()
 
   // Mirror the view state back into the URL (replace, not push) — see urlState.ts.
   createUrlSync({ ctx, contextsInfo, namespace, groupBy, relFilter, capResource, showOrphaned, kindFilter, selectedNode })
@@ -244,6 +246,12 @@ export default function App() {
   // only in capById (the cluster-scope Nodes case), which the graph snapshot never holds.
   createEffect(() => {
     if (!pendingSel) return
+    // Once the operator selects something or leaves the linked place, a late match would steal the selection.
+    const left = (linkedCtx && ctx() !== linkedCtx) || (linkedNamespace && namespace() !== linkedNamespace)
+    if (selectedId() || left) {
+      pendingSel = null
+      return
+    }
     const match =
       uniqueSelection([...Object.values(graph.nodes), ...capById().values()], pendingSel, namespace())
     if (match) {
