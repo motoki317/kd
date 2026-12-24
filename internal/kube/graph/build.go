@@ -12,26 +12,16 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// Build assembles the relationship graph from a snapshot of Kubernetes objects. It is pure:
-// the same input always yields the same graph, with nodes and edges in a deterministic order.
-//
-// Input objects may be typed (corev1.Pod, …) or *unstructured.Unstructured (the shape the
-// dynamic-informer store yields). Known kinds are converted to their typed struct at the
-// entry boundary so per-kind logic (health rules, edge inferrers) keeps working as-is;
-// unknown kinds (custom resources) stay unstructured and flow through the CR-specific paths.
+// Build is pure, and its nodes and edges have a deterministic order. It accepts typed and unstructured
+// objects, and converts the kinds in typedFactories to typed ones.
 func Build(objs []runtime.Object) *Graph { return buildGraph(objs, nil, false) }
 
-// BuildWithLogSources builds the displayed objects while using sourcePods only to determine which
-// visible resources can resolve logs.
+// BuildWithLogSources uses sourcePods only to decide which displayed resources have logs.
 func BuildWithLogSources(objs, sourcePods []runtime.Object) *Graph {
 	return buildGraph(objs, sourcePods, false)
 }
 
-// BuildForLogs is Build but keeps completed controller-pods — the finished Job/CronJob/Workflow runs
-// whose logs are the entire reason to inspect them (the displayed topology drops them as clutter, but
-// log aggregation MUST reach them or a completed run's Logs tab is silently empty). Superseded
-// ReplicaSets are still dropped, so a Deployment's aggregated logs don't pull in its old revisions'
-// pods. Used only for log/pod resolution (podsForResource), never for the displayed graph.
+// BuildForLogs keeps completed controller pods, because a finished run has its logs only there.
 func BuildForLogs(objs []runtime.Object) *Graph { return buildGraph(objs, nil, true) }
 
 func loggableFloor(kind string) bool {
@@ -123,7 +113,7 @@ func buildGraph(objs, sourcePods []runtime.Object, keepCompletedPods bool) *Grap
 
 	var endpoints map[string]*Endpoints
 	g.Edges, endpoints = buildEdges(g.Nodes, objs, newIndex(g.Nodes))
-	// buildEdges returns nil when nothing relates; preserve the `[]` wire contract above.
+	// Send `[]` on the wire, not null.
 	if g.Edges == nil {
 		g.Edges = []Edge{}
 	}
@@ -185,16 +175,10 @@ func excludedFromBuild(obj runtime.Object, keepCompletedPods bool) bool {
 	return isHistorical(obj, keepCompletedPods) || isAutoInjectedNoise(obj)
 }
 
-// isHistorical reports whether an object is finished/superseded clutter that the topology drops
-// unconditionally (rather than behind a toggle), because it dominates real namespaces and never
-// reflects current state:
-//   - ReplicaSets scaled to zero with no pods (Deployment revision history, ~10 kept by default).
-//   - Pods that ran to completion under a controller (Job/CronJob/Workflow leftovers). Failed pods
-//     are kept (they are actionable) and ownerless succeeded pods are kept (someone ran them).
-//
-// keepCompletedPods overrides the pod rule for log aggregation (BuildForLogs): a finished run's
-// completed pod IS its logs, so it must survive even though the topology hides it. The ReplicaSet
-// rule still applies, so a Deployment's old revisions never leak into its aggregated logs.
+// isHistorical drops finished objects that crowd a real namespace: old ReplicaSets at zero and
+// completed controller pods. Failed pods stay because they need action, and ownerless succeeded pods
+// stay because someone ran them. keepCompletedPods still drops the ReplicaSets, so that old revisions
+// stay out of a Deployment's logs.
 func isHistorical(obj runtime.Object, keepCompletedPods bool) bool {
 	switch o := obj.(type) {
 	case *appsv1.ReplicaSet:
@@ -210,29 +194,18 @@ func isHistorical(obj runtime.Object, keepCompletedPods bool) bool {
 	}
 }
 
-// isAutoInjectedNoise reports whether an object is cluster machinery that every namespace carries
-// identically and an operator never manages — currently the kube-root-ca.crt ConfigMap that the
-// root-ca-cert-publisher controller injects into every namespace and the kubelet auto-mounts into
-// every pod's projected SA-token volume. Dropping its node keeps it out of the graph entirely (no
-// node → its mount edges drop with it, since `link` skips unknown targets), so it can't appear as a
-// star hub wired to every pod NOR as the lone orphan ConfigMap it otherwise floated as — pure noise
-// the operator asked to hide. Filtered here, the single source of truth, rather than re-checked per
-// edge inferrer.
+// Kubernetes injects kube-root-ca.crt into every namespace and mounts it into every pod, so it would
+// be a hub with an edge to every pod.
 func isAutoInjectedNoise(obj runtime.Object) bool {
 	cm, ok := obj.(*corev1.ConfigMap)
 	return ok && cm.Name == "kube-root-ca.crt"
 }
 
-// GVKOf returns an object's apiVersion and kind, recovered from the Go type when it came from an
-// informer lister (whose TypeMeta is empty). Lets a caller stamp the GVK back onto a manifest so the
-// served YAML/JSON carries apiVersion/kind and applies cleanly.
 func GVKOf(obj runtime.Object) (apiVersion, kind string) {
 	k, av, _, _ := describe(obj)
 	return av, k
 }
 
-// creationTime renders an object's creation timestamp as RFC3339, or "" when unset (e.g. fixtures),
-// so the client can show a relative age.
 func creationTime(m metav1.Object) string {
 	t := m.GetCreationTimestamp()
 	if t.IsZero() {
@@ -241,7 +214,6 @@ func creationTime(m metav1.Object) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// nodeID is the object UID, falling back to a stable synthetic id when UID is absent.
 func nodeID(kind string, m metav1.Object) string {
 	if uid := string(m.GetUID()); uid != "" {
 		return uid
@@ -249,9 +221,7 @@ func nodeID(kind string, m metav1.Object) string {
 	return kind + "/" + m.GetNamespace() + "/" + m.GetName()
 }
 
-// describe extracts the kind, apiVersion, and metadata accessor for an object. Kind/apiVersion
-// come from TypeMeta when set (e.g. decoded fixtures) and fall back to the Go type otherwise
-// (e.g. objects from informer listers, whose TypeMeta is empty).
+// describe falls back to the Go type for objects without TypeMeta, such as the items of a typed list.
 func describe(obj runtime.Object) (kind, apiVersion string, m metav1.Object, ok bool) {
 	m, err := meta.Accessor(obj)
 	if err != nil {
@@ -265,8 +235,6 @@ func describe(obj runtime.Object) (kind, apiVersion string, m metav1.Object, ok 
 	return kind, apiVersion, m, kind != ""
 }
 
-// sortGraph orders nodes by (kind, namespace, name, id) and edges by (type, from, to) so the
-// builder's output is stable and assertions/diffs are deterministic.
 func sortGraph(g *Graph) {
 	slices.SortFunc(g.Nodes, func(a, b Node) int {
 		return cmp.Or(

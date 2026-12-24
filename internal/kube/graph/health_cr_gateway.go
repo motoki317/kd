@@ -1,17 +1,10 @@
 package graph
 
-// Health rules for the Gateway API (gateway.networking.k8s.io) — standard metav1 conditions but with
-// kind-specific types (Accepted/Programmed/ResolvedRefs, never Ready/Available), plus the per-parent
-// status fold a *Route needs.
-
 import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// gatewayAPIHealth maps Gateway API resources. They use standard metav1 conditions but with
-// kind-specific types (Accepted/Programmed/ResolvedRefs, never Ready/Available), so the generic
-// heuristic would call them all Unknown. A Gateway is ready once Programmed=True (data plane
-// provisioned, address assigned); a *Route once every parent accepts it and its refs resolve.
+// Gateway API kinds have Accepted, Programmed, and ResolvedRefs conditions, never Ready or Available.
 func gatewayAPIHealth(u *unstructured.Unstructured, kind string) Health {
 	switch kind {
 	case "Gateway":
@@ -21,7 +14,7 @@ func gatewayAPIHealth(u *unstructured.Unstructured, kind string) Health {
 		if crConditionStatus(u, "Programmed") == "True" {
 			return HealthHealthy
 		}
-		return HealthProgressing // accepted but not yet programmed, or status not written yet
+		return HealthProgressing
 	case "GatewayClass":
 		switch crConditionStatus(u, "Accepted") {
 		case "True":
@@ -38,10 +31,8 @@ func gatewayAPIHealth(u *unstructured.Unstructured, kind string) Health {
 	}
 }
 
-// gatewayRouteHealth folds a *Route's per-parent status (status.parents[].conditions[]): healthy
-// only when every parent both Accepts the route and resolves its backend refs. Any Accepted=False
-// / ResolvedRefs=False, or a PartiallyInvalid=True (some rules dropped as invalid), degrades it.
-// No parents written yet → still attaching (Progressing).
+// PartiallyInvalid means that the controller dropped some rules. A route without parents is still
+// attaching.
 func gatewayRouteHealth(u *unstructured.Unstructured) Health {
 	parents, found, _ := unstructured.NestedSlice(u.Object, "status", "parents")
 	if !found || len(parents) == 0 {
@@ -75,8 +66,6 @@ func gatewayRouteHealth(u *unstructured.Unstructured) Health {
 	return HealthHealthy
 }
 
-// gatewayStatusSummary names a Gateway API resource's attach state in one word, mirroring the
-// condition crHealth read.
 func gatewayStatusSummary(u *unstructured.Unstructured, kind string) string {
 	switch kind {
 	case "Gateway":

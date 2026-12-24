@@ -1,8 +1,5 @@
 package graph
 
-// cert-manager essence — what a Certificate covers, who signs it, when it expires, and what backs an
-// Issuer/ClusterIssuer (where prod-vs-staging ACME must be unmissable).
-
 import (
 	"net/url"
 	"strings"
@@ -11,9 +8,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// certNames extracts the names a cert-manager Certificate secures — spec.commonName plus
-// spec.dnsNames, deduplicated, in declaration order. "What does this cert cover?" is the first
-// question at a TLS failure, and it lived only in the manifest.
 func certNames(obj runtime.Object) string {
 	u := asUnstructuredKind(obj, "Certificate")
 	if u == nil {
@@ -38,8 +32,6 @@ func certNames(obj runtime.Object) string {
 	return strings.Join(names, ", ")
 }
 
-// certIssuer extracts a Certificate's issuerRef name — naming it in the drawer catches the classic
-// staging-vs-production issuer mix-up without opening the manifest.
 func certIssuer(obj runtime.Object) string {
 	u := asUnstructuredKind(obj, "Certificate")
 	if u == nil {
@@ -49,9 +41,6 @@ func certIssuer(obj runtime.Object) string {
 	return name
 }
 
-// certExpiry extracts a Certificate's status.notAfter (RFC3339) — empty until cert-manager issues
-// the first certificate. The client renders it relative ("in 84d"); an already-expired cert is
-// flagged by the Ready condition's health, not by this chip.
 func certExpiry(obj runtime.Object) string {
 	u := asUnstructuredKind(obj, "Certificate")
 	if u == nil {
@@ -61,11 +50,6 @@ func certExpiry(obj runtime.Object) string {
 	return notAfter
 }
 
-// issuerConfig summarizes a cert-manager Issuer or ClusterIssuer's backing CA — the answer to "what
-// actually signs my certs?", which lived only in the manifest. The spec carries exactly one of acme/
-// ca/vault/selfSigned/venafi; for ACME the server URL is the load-bearing fact (Let's Encrypt's
-// staging endpoint issues UNTRUSTED certs — the #1 cert-manager mistake — so prod vs staging must be
-// obvious). "" for other kinds.
 func issuerConfig(obj runtime.Object) string {
 	u := asUnstructuredKind(obj, "Issuer", "ClusterIssuer")
 	if u == nil {
@@ -87,9 +71,7 @@ func issuerConfig(obj runtime.Object) string {
 	return ""
 }
 
-// acmeServerName turns an ACME directory URL into the operator-meaningful label, making the
-// untrusted-staging-vs-trusted-prod Let's Encrypt distinction unmissable; an unknown ACME server
-// falls back to its host so a private ACME (step-ca, ZeroSSL) still reads.
+// acmeServerName marks Let's Encrypt staging, because clients do not trust its certificates.
 func acmeServerName(server string) string {
 	switch {
 	case server == "":

@@ -1,8 +1,5 @@
 package graph
 
-// RBAC essence — what a Role/ClusterRole grants and who a binding grants it to, the "who can do
-// what" audit answers the RBAC view shows without opening manifests.
-
 import (
 	"strings"
 
@@ -10,10 +7,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// roleRules formats a Role/ClusterRole's policy rules as "resources: verbs" rows (nil otherwise), so
-// the RBAC view answers "what does this grant?" at a glance instead of in the manifest. Resources are
-// shown kubectl-style ("deployments.apps", core group bare), resourceNames in [brackets], and a
-// non-resource-URL rule (ClusterRole) as "url: verbs".
 func roleRules(obj runtime.Object) []string {
 	var rules []rbacv1.PolicyRule
 	switch o := obj.(type) {
@@ -50,9 +43,6 @@ func roleRules(obj runtime.Object) []string {
 	return out
 }
 
-// bindingRoleRef renders a RoleBinding/ClusterRoleBinding's target role as "Kind/name" ("" otherwise).
-// The binding→role edge already shows an in-namespace Role, but a roleRef to a cluster-scoped
-// ClusterRole has no node in a namespace graph, so this is the only place that target is visible.
 func bindingRoleRef(obj runtime.Object) string {
 	switch o := obj.(type) {
 	case *rbacv1.RoleBinding:
@@ -64,9 +54,7 @@ func bindingRoleRef(obj runtime.Object) string {
 	}
 }
 
-// bindingSubjects renders who a RoleBinding/ClusterRoleBinding grants to as "Kind: [namespace/]name"
-// rows (nil otherwise). User and Group subjects aren't Kubernetes objects, so they have no node and
-// are invisible in the topology — this surfaces them, the core "who got access" audit answer.
+// bindingSubjects includes Users and Groups, which have no node.
 func bindingSubjects(obj runtime.Object) []string {
 	var subjects []rbacv1.Subject
 	switch o := obj.(type) {

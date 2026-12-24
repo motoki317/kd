@@ -7,15 +7,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// PodIdentity identifies a pod across a multi-namespace snapshot.
 type PodIdentity struct {
 	Namespace string
 	Name      string
 }
 
-// DescendantPods returns every Pod reachable from the given node by following ownerReference edges
-// downward, qualified by namespace for multi-namespace snapshots. BuildForLogs keeps completed pods
-// reachable here even though the displayed graph drops them.
+// DescendantPods returns the Pods that id owns at any depth, or id itself when it is a Pod.
 func (g *Graph) DescendantPods(id string) []PodIdentity {
 	byID := make(map[string]Node, len(g.Nodes))
 	for _, n := range g.Nodes {
@@ -37,8 +34,6 @@ func QualifiedKind(apiVersion, kind string) string {
 	return schema.FromAPIVersionAndKind(apiVersion, kind).GroupKind().String()
 }
 
-// NodeID returns the id of the node with the given kind and name, or "" if none — a small helper for
-// API handlers resolving a {kind}/{name} request path to a graph node.
 func (g *Graph) NodeID(namespace, kind, name string) string {
 	for _, n := range g.Nodes {
 		if n.Namespace == namespace && QualifiedKind(n.APIVersion, n.Kind) == kind && n.Name == name {
@@ -48,9 +43,7 @@ func (g *Graph) NodeID(namespace, kind, name string) string {
 	return ""
 }
 
-// DescendantIDs returns the given node's id plus every node reachable from it through
-// ownerReference edges (the whole subtree). Used to aggregate a controller's events across its
-// ReplicaSets and Pods, where the actionable events (scheduling, image pull) actually land.
+// DescendantIDs returns id and everything that it owns at any depth, sorted.
 func (g *Graph) DescendantIDs(id string) []string {
 	children := map[string][]string{}
 	for _, e := range g.Edges {

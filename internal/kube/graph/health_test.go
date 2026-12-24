@@ -119,10 +119,7 @@ func TestPodHealthFailingInitContainer(t *testing.T) {
 	}
 }
 
-// A crash-looping container oscillates between Waiting:CrashLoopBackOff and Terminated:Error
-// (the window between the crash and the next backoff restart). Both windows are the same failure;
-// without the Terminated check the pod read blue every other SSE patch — and once workload counts
-// stopped producing Degraded, nothing was red at all during the Error window.
+// A crash-looping container alternates between CrashLoopBackOff and Terminated.
 func TestPodHealthTerminatedError(t *testing.T) {
 	crashed := &corev1.Pod{Status: corev1.PodStatus{
 		Phase:             corev1.PodRunning,
@@ -140,9 +137,7 @@ func TestPodHealthTerminatedError(t *testing.T) {
 		t.Errorf("health(init Terminated:Error) = %q, want Degraded", got)
 	}
 
-	// A Succeeded pod stays Healthy even with a non-zero container exit: an Argo Workflow step
-	// pod reports phase Succeeded when its main container failed (the wait sidecar completes the
-	// pod) — the Workflow's own health carries that failure, not the finished pod.
+	// An Argo Workflow step pod is Succeeded even when its main container failed.
 	argoStep := &corev1.Pod{Status: corev1.PodStatus{
 		Phase:             corev1.PodSucceeded,
 		ContainerStatuses: []corev1.ContainerStatus{{Name: "main", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1}}}},
@@ -152,10 +147,7 @@ func TestPodHealthTerminatedError(t *testing.T) {
 	}
 }
 
-// isFailureReason is a curated allowlist of terminal container-waiting reasons. The contract that
-// matters: TRANSIENT reasons (a pod still pulling/creating/initializing) must NOT be treated as a
-// failure, or every starting pod would flash Degraded. Pin both the recognized failures and the
-// transient reasons that must stay healthy.
+// A transient reason in the list would show every starting pod as Degraded.
 func TestIsFailureReason(t *testing.T) {
 	for _, r := range []string{
 		"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull",
@@ -186,12 +178,8 @@ func TestNodeHealthAndStatus(t *testing.T) {
 	}{
 		{"ready", node(corev1.ConditionTrue, false), HealthHealthy, "Ready"},
 		{"not ready", node(corev1.ConditionFalse, false), HealthDegraded, "NotReady"},
-		// Cordoned is an intentional hold (drain/maintenance), surfaced like a paused Deployment.
 		{"cordoned but ready", node(corev1.ConditionTrue, true), HealthSuspended, "Ready,SchedulingDisabled"},
-		// A real fault outranks the cordon: a cordoned node that's also down is Degraded, not Suspended.
 		{"cordoned and not ready", node(corev1.ConditionFalse, true), HealthDegraded, "NotReady,SchedulingDisabled"},
-		// Pressure on a Ready node: the status text must carry the cause so it agrees with the Degraded
-		// dot instead of reading a contradictory bare "Ready".
 		{
 			"memory pressure",
 			node(corev1.ConditionTrue, false, corev1.NodeCondition{Type: corev1.NodeMemoryPressure, Status: corev1.ConditionTrue}),
@@ -204,7 +192,6 @@ func TestNodeHealthAndStatus(t *testing.T) {
 				corev1.NodeCondition{Type: corev1.NodePIDPressure, Status: corev1.ConditionTrue}),
 			HealthDegraded, "Ready · DiskPressure, PIDPressure",
 		},
-		// NotReady carries the kubelet reason (e.g. a network/CNI fault) instead of a pressure suffix.
 		{
 			"not ready with reason",
 			&corev1.Node{Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
@@ -225,9 +212,6 @@ func TestNodeHealthAndStatus(t *testing.T) {
 	}
 }
 
-// A Terminating namespace (the classic "stuck namespace" when a finalizer blocks it) reads as
-// Progressing with a "Terminating" status, so it doesn't hide as a calm Active green; an Active
-// namespace is healthy by existence and carries no status badge (every namespace is normally Active).
 func TestNamespaceHealthAndStatus(t *testing.T) {
 	active := &corev1.Namespace{Status: corev1.NamespaceStatus{Phase: corev1.NamespaceActive}}
 	if got := health(active); got != HealthHealthy {
@@ -287,7 +271,6 @@ func TestPVHealthAndStatus(t *testing.T) {
 	}{
 		{"available", pv(corev1.VolumeAvailable, "20Gi"), HealthHealthy, "Available 20Gi"},
 		{"bound", pv(corev1.VolumeBound, "20Gi"), HealthHealthy, "Bound 20Gi"},
-		// Released + Delete: the controller is about to remove it — genuinely transient.
 		{"released", pv(corev1.VolumeReleased, ""), HealthProgressing, "Released"},
 		{"failed", pv(corev1.VolumeFailed, ""), HealthDegraded, "Failed"},
 	}
@@ -302,9 +285,6 @@ func TestPVHealthAndStatus(t *testing.T) {
 		})
 	}
 
-	// Released + Retain waits on an OPERATOR forever (clear claimRef or delete) — amber Suspended,
-	// not a blue "in progress" that promises motion; the message names the stale claim blocking
-	// any new bind.
 	retained := pv(corev1.VolumeReleased, "")
 	retained.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
 	retained.Spec.ClaimRef = &corev1.ObjectReference{Namespace: "team-a", Name: "old-claim"}
@@ -358,16 +338,10 @@ func TestPDBHealthAndStatus(t *testing.T) {
 		wantHealth Health
 		wantStatus string
 	}{
-		// At the floor → Healthy; satisfied, so just the count (no inverted "8/8" fraction).
 		{"meets floor exactly", pdb(8, 8), HealthHealthy, "8 healthy"},
-		// Above the floor (current can exceed the minimum) → Healthy, count only — a "10/8" fraction
-		// would read as an impossible "10 of 8"; the headroom lives on the "can disrupt" chip.
 		{"above floor", pdb(10, 8), HealthHealthy, "10 healthy"},
-		// Below the floor → Degraded, and HERE the fraction reads correctly as the shortfall.
 		{"below floor", pdb(6, 8), HealthDegraded, "6/8 healthy"},
-		// A zero floor (e.g. a maxUnavailable PDB over one replica) drops the noisy "/0" denominator.
 		{"zero floor with a healthy pod", pdb(1, 0), HealthHealthy, "1 healthy"},
-		// A PDB matching no pods (zero floor, zero healthy) is satisfied, not alarmed.
 		{"no pods", pdb(0, 0), HealthHealthy, "0 healthy"},
 	}
 	for _, tc := range tests {
@@ -382,10 +356,7 @@ func TestPDBHealthAndStatus(t *testing.T) {
 	}
 }
 
-// A real PDB whose DisruptionAllowed condition is False for a benign reason (its workload's controller
-// lacks the scale subresource → SyncFailed) but whose currentHealthy still meets the floor must read
-// Healthy, NOT Degraded — health keys on the floor, not the disruption condition. This is the exact
-// shape seen live (a PDB over Argo-Workflow pods) that motivated the rule.
+// SyncFailed here means that the pods' controller has no scale subresource, as with Argo Workflow pods.
 func TestPDBHealthIgnoresBenignDisruptionBlocked(t *testing.T) {
 	p := &policyv1.PodDisruptionBudget{Status: policyv1.PodDisruptionBudgetStatus{
 		CurrentHealthy: 10, DesiredHealthy: 8, DisruptionsAllowed: 0,
@@ -397,13 +368,11 @@ func TestPDBHealthIgnoresBenignDisruptionBlocked(t *testing.T) {
 }
 
 func TestStatusMessage(t *testing.T) {
-	// Healthy resources carry no message, whatever their status fields say (keeps the payload lean).
 	healthyPod := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	if got := statusMessage(healthyPod, HealthHealthy); got != "" {
 		t.Errorf("statusMessage(healthy) = %q, want \"\"", got)
 	}
 
-	// A Pod's blocking condition (Unschedulable) carries the WHY the container statuses can't.
 	unsched := &corev1.Pod{Status: corev1.PodStatus{
 		Phase: corev1.PodPending,
 		Conditions: []corev1.PodCondition{{
@@ -415,8 +384,6 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(unschedulable pod) = %q", got)
 	}
 
-	// ContainersNotReady is suppressed — "containers with unready status: [main]" restates what the
-	// status summary and the per-container cards already say.
 	crashing := &corev1.Pod{Status: corev1.PodStatus{
 		Phase: corev1.PodRunning,
 		Conditions: []corev1.PodCondition{{
@@ -428,7 +395,6 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(crash-looping pod) = %q, want \"\" (tautology suppressed)", got)
 	}
 
-	// A CR's status.message is the canonical failure reason (Argo Workflow / Rollout / many controllers).
 	wf := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1", "kind": "Workflow",
 		"status": map[string]any{"phase": "Failed", "message": "child 'step-2' failed"},
@@ -437,7 +403,6 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(failed Workflow) = %q, want the status.message", got)
 	}
 
-	// A Deployment surfaces its degraded condition's message (ProgressDeadlineExceeded).
 	deploy := &appsv1.Deployment{Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
 		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
 		Message: "ReplicaSet \"web-abc\" has timed out progressing.",
@@ -446,8 +411,7 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(stuck Deployment) = %q", got)
 	}
 
-	// ReplicaFailure beats Available=False whatever the array order: it names the creation-failure
-	// cause (here a quota denial) while Available's message is the unactionable tautology.
+	// The array order must not decide.
 	quotaBlocked := &appsv1.Deployment{Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{
 		{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionFalse,
 			Message: "Deployment does not have minimum availability."},
@@ -458,9 +422,6 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(quota-blocked Deployment) = %q, want the ReplicaFailure cause", got)
 	}
 
-	// With no ReplicaFailure, a False Progressing ("timed out progressing" — the rollout gave up)
-	// beats the False Available tautology whatever the array order; Available's message survives
-	// only when it is the sole one (live stuck-rollout dogfooding: array order picked the tautology).
 	stuckRollout := &appsv1.Deployment{Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{
 		{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionFalse, Reason: "MinimumReplicasUnavailable",
 			Message: "Deployment does not have minimum availability."},
@@ -478,8 +439,6 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(only Available=False) = %q, want the Available message as the fallback", got)
 	}
 
-	// The owning RS carries the same ReplicaFailure cause — the red RS card next to the red
-	// Deployment must explain itself too.
 	rsBlocked := &appsv1.ReplicaSet{Status: appsv1.ReplicaSetStatus{Conditions: []appsv1.ReplicaSetCondition{
 		{Type: appsv1.ReplicaSetReplicaFailure, Status: corev1.ConditionTrue, Reason: "FailedCreate",
 			Message: "pods \"api-b-abc\" is forbidden: exceeded quota: tiny"},
@@ -488,9 +447,6 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(quota-blocked ReplicaSet) = %q, want the ReplicaFailure cause", got)
 	}
 
-	// An evicted pod's WHY is pod-level status.message (kubelet writes the node-pressure cause
-	// there); the card's bare "Evicted" reason said nothing actionable. Fixture mirrors real
-	// kubelet output. Conditions still win when present.
 	evicted := &corev1.Pod{Status: corev1.PodStatus{
 		Phase:   corev1.PodFailed,
 		Reason:  "Evicted",
@@ -500,8 +456,6 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(evicted pod) = %q, want the eviction cause from status.message", got)
 	}
 
-	// A pod stuck Terminating names the finalizer holding it — the cause lives only in the manifest
-	// otherwise, and it beats the unready-containers mechanics while deleting.
 	now := metav1.Now()
 	zombie := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now, Finalizers: []string{"example.com/cleanup"}},
@@ -513,8 +467,6 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(finalizer-stuck pod) = %q, want the finalizer name", got)
 	}
 
-	// A broken HPA explains itself: its fault lives in ScalingActive (not Ready/Available), so the
-	// generic CR condition reader left a red card with no words.
 	hpa := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
 		"status": map[string]any{"conditions": []any{
@@ -527,7 +479,6 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(broken HPA) = %q, want the ScalingActive message", got)
 	}
 
-	// A failed Job says it has terminally given up — "0/1 · failed 2" alone reads as still retrying.
 	deadJob := &batchv1.Job{Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
 		{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded",
 			Message: "Job has reached the specified backoff limit"},
@@ -536,8 +487,6 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(failed Job) = %q, want the Failed condition message", got)
 	}
 
-	// A degraded PDB surfaces its DisruptionAllowed condition message — the WHY behind "can disrupt 0"
-	// (here the controller can't evaluate the budget at all, the misconfigured-empty-selector case).
 	pdbSync := &policyv1.PodDisruptionBudget{Status: policyv1.PodDisruptionBudgetStatus{
 		CurrentHealthy: 0, DesiredHealthy: 3,
 		Conditions: []metav1.Condition{{
@@ -548,8 +497,6 @@ func TestStatusMessage(t *testing.T) {
 	if got := statusMessage(pdbSync, HealthDegraded); got != "workflows.argoproj.io does not implement the scale subresource" {
 		t.Errorf("statusMessage(SyncFailed PDB) = %q, want the condition message", got)
 	}
-	// When the condition carries only a reason (no message), fall back to the reason so the operator
-	// still learns the app is below its floor rather than seeing nothing.
 	pdbFloor := &policyv1.PodDisruptionBudget{Status: policyv1.PodDisruptionBudgetStatus{
 		CurrentHealthy: 1, DesiredHealthy: 3,
 		Conditions: []metav1.Condition{{Type: "DisruptionAllowed", Status: metav1.ConditionFalse, Reason: "InsufficientPods"}},
@@ -558,7 +505,6 @@ func TestStatusMessage(t *testing.T) {
 		t.Errorf("statusMessage(InsufficientPods PDB) = %q, want the reason fallback", got)
 	}
 
-	// Over-long messages are rune-capped so a pathological status can't bloat the payload.
 	long := &unstructured.Unstructured{Object: map[string]any{
 		"status": map[string]any{"message": strings.Repeat("x", 500)},
 	}}
@@ -579,8 +525,6 @@ func TestDeploymentHealth(t *testing.T) {
 	three := int32(3)
 	tru := true
 
-	// A rollout that blew its progress deadline is a failure, even while old replicas keep serving
-	// (so replica counts alone would read it as Progressing forever).
 	stuck := &appsv1.Deployment{
 		Spec: appsv1.DeploymentSpec{Replicas: &three},
 		Status: appsv1.DeploymentStatus{
@@ -593,12 +537,10 @@ func TestDeploymentHealth(t *testing.T) {
 	if got := health(stuck); got != HealthDegraded {
 		t.Errorf("health(deadline-exceeded Deployment) = %q, want Degraded", got)
 	}
-	// "3/3" in red would be misleading; the chip should say the rollout failed.
 	if got := statusSummary(stuck); got != "rollout failed" {
 		t.Errorf("statusSummary(deadline-exceeded Deployment) = %q, want \"rollout failed\"", got)
 	}
 
-	// A normal in-progress rollout (new pods not all ready yet) is Progressing, not a failure.
 	rolling := &appsv1.Deployment{
 		Spec:   appsv1.DeploymentSpec{Replicas: &three},
 		Status: appsv1.DeploymentStatus{Replicas: 3, ReadyReplicas: 3, UpdatedReplicas: 1},
@@ -607,7 +549,6 @@ func TestDeploymentHealth(t *testing.T) {
 		t.Errorf("health(rolling Deployment) = %q, want Progressing", got)
 	}
 
-	// A fully rolled-out Deployment is Healthy.
 	ready := &appsv1.Deployment{
 		Spec:   appsv1.DeploymentSpec{Replicas: &three},
 		Status: appsv1.DeploymentStatus{Replicas: 3, ReadyReplicas: 3, UpdatedReplicas: 3},
@@ -616,7 +557,6 @@ func TestDeploymentHealth(t *testing.T) {
 		t.Errorf("health(ready Deployment) = %q, want Healthy", got)
 	}
 
-	// A paused Deployment is deliberately held, not unhealthy.
 	paused := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: &three, Paused: tru}}
 	if got := health(paused); got != HealthSuspended {
 		t.Errorf("health(paused Deployment) = %q, want Suspended", got)
@@ -625,14 +565,10 @@ func TestDeploymentHealth(t *testing.T) {
 		t.Errorf("statusSummary(paused Deployment) = %q, want Paused", got)
 	}
 
-	// A normal Deployment still shows ready/desired.
 	if got := statusSummary(ready); got != "3/3" {
 		t.Errorf("statusSummary(ready Deployment) = %q, want 3/3", got)
 	}
 
-	// Zero ready is still Progressing, not Degraded: counts can't tell a fresh deploy (pods
-	// pulling images) from a total outage, and the controller declares the real failures —
-	// ProgressDeadlineExceeded above — while crash-looping pods carry their own red.
 	allDown := &appsv1.Deployment{
 		Spec:   appsv1.DeploymentSpec{Replicas: &three},
 		Status: appsv1.DeploymentStatus{Replicas: 3, ReadyReplicas: 0, UpdatedReplicas: 3},
@@ -642,9 +578,7 @@ func TestDeploymentHealth(t *testing.T) {
 	}
 }
 
-// The user-visible bug behind this rule: a StatefulSet creates pods one at a time (OrderedReady),
-// so during a normal first rollout it sits at ready=0 with the pod merely Progressing — and the
-// card read Degraded red. Startup and outage are count-indistinguishable; only the pods know.
+// OrderedReady creates pods one at a time, so a normal first rollout stays at zero ready for a while.
 func TestStatefulSetStartupIsProgressing(t *testing.T) {
 	three := int32(3)
 	starting := &appsv1.StatefulSet{
@@ -654,7 +588,6 @@ func TestStatefulSetStartupIsProgressing(t *testing.T) {
 	if got := health(starting); got != HealthProgressing {
 		t.Errorf("health(starting StatefulSet) = %q, want Progressing", got)
 	}
-	// Scale-up from zero hits the same shape: desired jumped, nothing ready yet.
 	scaling := &appsv1.StatefulSet{
 		Spec:   appsv1.StatefulSetSpec{Replicas: &three},
 		Status: appsv1.StatefulSetStatus{Replicas: 0, ReadyReplicas: 0, UpdatedReplicas: 0},
@@ -664,8 +597,6 @@ func TestStatefulSetStartupIsProgressing(t *testing.T) {
 	}
 }
 
-// A partition or OnDelete leaves pods on the old revision until an operator acts, so the updated count
-// may stay short forever while the rollout has done all it may do.
 func TestHeldRolloutHealth(t *testing.T) {
 	three, partition := int32(3), int32(2)
 	sts := func(us appsv1.StatefulSetUpdateStrategy, ready, updated int32) *appsv1.StatefulSet {
@@ -702,10 +633,6 @@ func TestHeldRolloutHealth(t *testing.T) {
 	}
 }
 
-// A ReplicaSet that cannot create its pods at all (quota, missing ServiceAccount, admission
-// denial) reports the ReplicaFailure condition — the one genuinely-stuck state the API declares
-// for an RS, and the Degraded path that remains after count-based red was dropped. Without it a
-// quota-blocked RS would read Progressing forever with no pods to carry the alarm.
 func TestReplicaSetFailureIsDegraded(t *testing.T) {
 	three := int32(3)
 	blocked := &appsv1.ReplicaSet{
@@ -719,7 +646,6 @@ func TestReplicaSetFailureIsDegraded(t *testing.T) {
 	if got := health(blocked); got != HealthDegraded {
 		t.Errorf("health(ReplicaFailure RS) = %q, want Degraded", got)
 	}
-	// The ordinary not-all-ready RS stays Progressing (same replicaHealth rule as above).
 	waiting := &appsv1.ReplicaSet{
 		Spec:   appsv1.ReplicaSetSpec{Replicas: &three},
 		Status: appsv1.ReplicaSetStatus{Replicas: 3, ReadyReplicas: 0},
@@ -730,14 +656,12 @@ func TestReplicaSetFailureIsDegraded(t *testing.T) {
 }
 
 func TestDaemonSetHealth(t *testing.T) {
-	// A DaemonSet wanting pods on no nodes (its nodeSelector matches nothing) is deliberately
-	// scheduled nowhere, not unhealthy — desired 0 reads Healthy rather than "0/0" alarm.
+	// The nodeSelector matches no node.
 	noTargets := &appsv1.DaemonSet{Status: appsv1.DaemonSetStatus{DesiredNumberScheduled: 0}}
 	if got := health(noTargets); got != HealthHealthy {
 		t.Errorf("health(no-target DaemonSet) = %q, want Healthy", got)
 	}
 
-	// Every desired pod ready AND updated → fully rolled out, Healthy.
 	ready := &appsv1.DaemonSet{Status: appsv1.DaemonSetStatus{
 		DesiredNumberScheduled: 3, NumberReady: 3, UpdatedNumberScheduled: 3,
 	}}
@@ -745,10 +669,6 @@ func TestDaemonSetHealth(t *testing.T) {
 		t.Errorf("health(ready DaemonSet) = %q, want Healthy", got)
 	}
 
-	// Pods wanted but none ready yet is Progressing, not Degraded: a freshly-created DaemonSet
-	// (agents still pulling images on every node) has identical counts to a total outage, so
-	// red here false-alarmed every rollout-from-zero. When the agents are genuinely failing,
-	// the pods themselves report Degraded (CrashLoopBackOff & co) and carry the red.
 	down := &appsv1.DaemonSet{Status: appsv1.DaemonSetStatus{
 		DesiredNumberScheduled: 3, NumberReady: 0, UpdatedNumberScheduled: 0,
 	}}
@@ -756,7 +676,6 @@ func TestDaemonSetHealth(t *testing.T) {
 		t.Errorf("health(none-ready DaemonSet) = %q, want Progressing", got)
 	}
 
-	// A rollout in flight — all old pods ready but not all on the new revision — is Progressing.
 	rolling := &appsv1.DaemonSet{Status: appsv1.DaemonSetStatus{
 		DesiredNumberScheduled: 3, NumberReady: 3, UpdatedNumberScheduled: 1,
 	}}
@@ -764,7 +683,6 @@ func TestDaemonSetHealth(t *testing.T) {
 		t.Errorf("health(rolling DaemonSet) = %q, want Progressing", got)
 	}
 
-	// Some-but-not-all ready (partial outage) is also Progressing, not Degraded (some pods serve).
 	partial := &appsv1.DaemonSet{Status: appsv1.DaemonSetStatus{
 		DesiredNumberScheduled: 3, NumberReady: 2, UpdatedNumberScheduled: 2,
 	}}
@@ -802,7 +720,6 @@ func TestStatusSummaryJobAndCronJob(t *testing.T) {
 		t.Errorf("health(active CronJob) = %q, want Healthy", got)
 	}
 
-	// A Job's terminal condition drives its health: Complete → Healthy, Failed → Degraded.
 	complete := &batchv1.Job{Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
 		{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
 	}}}
@@ -816,8 +733,6 @@ func TestStatusSummaryJobAndCronJob(t *testing.T) {
 		t.Errorf("health(failed Job) = %q, want Degraded", got)
 	}
 
-	// A condition that isn't True is ignored (a JobFailed=False is not a failure); with no TRUE
-	// terminal condition and not suspended, a running Job is Progressing.
 	running := &batchv1.Job{Status: batchv1.JobStatus{Active: 1, Conditions: []batchv1.JobCondition{
 		{Type: batchv1.JobFailed, Status: corev1.ConditionFalse},
 	}}}
@@ -864,7 +779,6 @@ func TestContainerImages(t *testing.T) {
 		t.Errorf("containerImages(pod) = %v, want [nginx:1.25 envoy:1.29] (deduped, ordered)", got)
 	}
 
-	// Workloads expose their pod template's images, not just bare pods.
 	deploy := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "app:v2"}}},
 	}}}
@@ -876,9 +790,7 @@ func TestContainerImages(t *testing.T) {
 		t.Errorf("containerImages(non-workload) = %v, want nil", got)
 	}
 
-	// Every workload kind podSpecOf knows must surface its template's image — especially CronJob,
-	// whose spec nests the template one level deeper (JobTemplate.Spec.Template.Spec) and is the
-	// easiest path to get wrong. tmpl is the shared `Spec.Template.Spec` payload.
+	// CronJob nests its template one level deeper than the other kinds.
 	tmpl := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "tmpl:v1"}}}}
 	workloads := map[string]runtime.Object{
 		"ReplicaSet":  &appsv1.ReplicaSet{Spec: appsv1.ReplicaSetSpec{Template: tmpl}},
@@ -899,8 +811,6 @@ func TestContainerNames(t *testing.T) {
 		InitContainers: []corev1.Container{{Name: "init-fs"}, {Name: "init-migrate"}},
 		Containers:     []corev1.Container{{Name: "app"}, {Name: "sidecar"}},
 	}}
-	// App and init containers are reported separately, each in spec order, so the picker can label
-	// the two groups and a failed init container's logs stay reachable.
 	if got := containerNames(pod); len(got) != 2 || got[0] != "app" || got[1] != "sidecar" {
 		t.Errorf("containerNames(pod) = %v, want [app sidecar]", got)
 	}
@@ -908,8 +818,6 @@ func TestContainerNames(t *testing.T) {
 		t.Errorf("initContainerNames(pod) = %v, want [init-fs init-migrate]", got)
 	}
 
-	// A pod with no init containers reports nil (so the wire omits the field, and the picker stays a
-	// flat list); a non-pod reports nil for both.
 	plain := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "only"}}}}
 	if got := initContainerNames(plain); got != nil {
 		t.Errorf("initContainerNames(no-init pod) = %v, want nil", got)
@@ -929,20 +837,16 @@ func TestContainerStateString(t *testing.T) {
 		want  string
 	}{
 		{"running", corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}, "Running"},
-		// A reason is the actionable bit (CrashLoopBackOff, ImagePullBackOff) — surface it with the state.
 		{"waiting with reason", corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}, "Waiting: CrashLoopBackOff"},
 		{"waiting no reason", corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{}}, "Waiting"},
-		// A waiting message is the root cause (the missing image/configmap) — appended after the reason…
 		{"waiting with reason and message", corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "nginx:9.9.9: not found"}}, "Waiting: ErrImagePull — nginx:9.9.9: not found"},
-		// …except CrashLoopBackOff's, which is mechanical backoff state (delay + pod UID), not a cause.
 		{"crashloop message suppressed", corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "back-off 5m0s restarting failed container=main pod=api-1_shop(uid)"}}, "Waiting: CrashLoopBackOff"},
 		{"terminated with reason (clean exit, no code)", corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error"}}, "Terminated: Error"},
-		// A non-zero exit code is appended — exit 1 vs 137 (OOM/SIGKILL) is the actionable difference.
 		{"terminated with reason and exit code", corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1}}, "Terminated: Error (exit 1)"},
 		{"terminated OOMKilled with exit code", corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}, "Terminated: OOMKilled (exit 137)"},
 		{"terminated exit code only, no reason", corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 2}}, "Terminated: exit 2"},
 		{"terminated no reason", corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}, "Terminated"},
-		// The zero state (no field set) is the brief window before kubelet reports — "Unknown", not a crash.
+		// The kubelet has not reported yet.
 		{"empty", corev1.ContainerState{}, "Unknown"},
 	}
 	for _, c := range cases {
@@ -954,13 +858,11 @@ func TestContainerStateString(t *testing.T) {
 
 func TestPodRestarts(t *testing.T) {
 	pod := &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
-		{RestartCount: 3}, {RestartCount: 5}, // sums across containers
+		{RestartCount: 3}, {RestartCount: 5},
 	}}}
 	if got := podRestarts(pod); got != 8 {
 		t.Errorf("podRestarts = %d, want 8", got)
 	}
-	// An init-crashloop: the init container restarts while app containers never start. The total must
-	// reflect it, so the crash signal shows and the "previous logs" button appears.
 	initLoop := &corev1.Pod{Status: corev1.PodStatus{
 		InitContainerStatuses: []corev1.ContainerStatus{{RestartCount: 4}},
 		ContainerStatuses:     nil,

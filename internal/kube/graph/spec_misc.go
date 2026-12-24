@@ -1,8 +1,6 @@
 package graph
 
-// Extractors without a domain sibling (yet) — ArgoCD Application destination/revision, CRD and
-// PriorityClass summaries, and Prometheus-Operator/VictoriaMetrics scrape configs. Prefer growing a
-// real spec_<domain>.go over this file.
+// Extractors without a domain file. Prefer a new spec_<domain>.go to more code here.
 
 import (
 	"strconv"
@@ -13,8 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// argoApp returns the unstructured object when it is an ArgoCD Application — the group guard
-// matters because "Application" is a generic kind name other operators also use.
+// Other operators also define a kind named Application.
 func argoApp(obj runtime.Object) *unstructured.Unstructured {
 	u := asUnstructuredKind(obj, "Application")
 	if u == nil || u.GroupVersionKind().Group != "argoproj.io" {
@@ -23,10 +20,6 @@ func argoApp(obj runtime.Object) *unstructured.Unstructured {
 	return u
 }
 
-// argoAppDest renders where an ArgoCD Application deploys — its destination namespace, prefixed
-// with the cluster when it targets a remote one ("prod-cluster/shop"). kd's graph is namespace-
-// scoped, so an Application card otherwise gives no pointer from the argocd namespace to where its
-// workloads (and their trouble) actually live.
 func argoAppDest(obj runtime.Object) string {
 	u := argoApp(obj)
 	if u == nil {
@@ -51,10 +44,7 @@ func argoAppDest(obj runtime.Object) string {
 	}
 }
 
-// argoAppRevision renders the revision an Application last synced to — "what's actually deployed".
-// A 40-hex git SHA is shortened to 8 chars (what an operator pastes into git log); other revision
-// forms (a chart version, a tag) pass through. Multi-source apps (status.sync.revisions) are
-// omitted rather than half-rendered.
+// argoAppRevision returns "" for a multi-source app, which has status.sync.revisions instead.
 func argoAppRevision(obj runtime.Object) string {
 	u := argoApp(obj)
 	if u == nil {
@@ -69,12 +59,6 @@ func argoAppRevision(obj runtime.Object) string {
 	return rev
 }
 
-// priorityClassSummary renders a PriorityClass's essence — its priority value (the number that decides
-// preemption: higher wins), whether it's the cluster's globalDefault (the priority pods get when they
-// name none — the single most useful fact for "why did my pod get this priority"), and a "never
-// preempts" note when preemptionPolicy is Never. The value is comma-grouped because these are often
-// billions (system-cluster-critical = 2,000,000,000) and a raw 2000000000 hides the magnitude. Empty
-// for any other kind. A PriorityClass arrives unstructured (scheduling.k8s.io types aren't typed here).
 func priorityClassSummary(obj runtime.Object) string {
 	u := asUnstructuredKind(obj, "PriorityClass")
 	if u == nil {
@@ -94,8 +78,6 @@ func priorityClassSummary(obj runtime.Object) string {
 	return strings.Join(parts, " · ")
 }
 
-// groupThousands formats an integer with comma thousands-separators ("2000000000" → "2,000,000,000"),
-// so a large magnitude reads at a glance. Sign-aware.
 func groupThousands(n int64) string {
 	s := strconv.FormatInt(n, 10)
 	neg := strings.HasPrefix(s, "-")
@@ -115,11 +97,6 @@ func groupThousands(n int64) string {
 	return b.String()
 }
 
-// crdSummary renders a CustomResourceDefinition's essence — the Kind it defines, its scope, and its
-// served versions — as "Kind · Scope · v1[, v1beta1]", the answer to "what custom resource does this
-// enable, and is it namespaced?" A CRD's own name is only `plural.group`, so the Kind and (crucially)
-// the Cluster-vs-Namespaced scope are otherwise invisible without opening the manifest. Empty for any
-// other kind. A CRD arrives unstructured (apiextensions types aren't in kd's typed factories).
 func crdSummary(obj runtime.Object) string {
 	u := asUnstructuredKind(obj, "CustomResourceDefinition")
 	if u == nil {
@@ -151,12 +128,6 @@ func crdSummary(obj runtime.Object) string {
 	return strings.Join(parts, " · ")
 }
 
-// scrapeConfig renders a Prometheus-Operator ServiceMonitor or a VictoriaMetrics VMServiceScrape's
-// scrape target — the operator's "what does this scrape, on which port/path, how often?", otherwise
-// buried in the manifest. Both CRs share the same spec shape (a service selector + a list of
-// endpoints), so one extractor covers both. The first row is the target ("selects k=v [in ns,…]");
-// each endpoint follows as ":port/path every interval". Empty for any other kind. Both are CRDs, so
-// they arrive unstructured.
 func scrapeConfig(obj runtime.Object) []string {
 	u := asUnstructuredKind(obj, "ServiceMonitor", "VMServiceScrape")
 	if u == nil {
@@ -176,9 +147,7 @@ func scrapeConfig(obj runtime.Object) []string {
 	return out
 }
 
-// scrapeEndpoint renders one scrape endpoint as ":port/path every interval", dropping any part the
-// endpoint leaves unset (a port-less endpoint scrapes the pod's declared port; a missing path defaults
-// to /metrics in both operators).
+// Both operators default the path to /metrics.
 func scrapeEndpoint(ep map[string]any) string {
 	port, _ := ep["port"].(string)
 	if port == "" {
@@ -198,9 +167,6 @@ func scrapeEndpoint(ep map[string]any) string {
 	return row
 }
 
-// unstructuredSelectorSummary reads a LabelSelector out of an unstructured spec by field path and
-// formats it with selectorSummary. An empty/absent selector means "all services" here (a monitor with
-// no selector scrapes everything), not selectorSummary's pod-centric "all pods".
 func unstructuredSelectorSummary(obj map[string]any, fields ...string) string {
 	raw, ok, _ := unstructured.NestedMap(obj, fields...)
 	if !ok {
@@ -210,8 +176,6 @@ func unstructuredSelectorSummary(obj map[string]any, fields ...string) string {
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &sel); err != nil {
 		return "all services"
 	}
-	// Test emptiness structurally (the same predicate selectorSummary uses) rather than by matching
-	// its "all pods" output string — a monitor with no selector scrapes every service here.
 	if len(sel.MatchLabels) == 0 && len(sel.MatchExpressions) == 0 {
 		return "all services"
 	}

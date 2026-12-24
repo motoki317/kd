@@ -218,7 +218,6 @@ func TestBuildInferredEdges(t *testing.T) {
 		{"pod mounts configmap via projected source", EdgeMounts, "Pod", "web-1", "ConfigMap", "web-projcm"},
 		{"pod mounts secret via projected source", EdgeMounts, "Pod", "web-1", "Secret", "web-projsec"},
 		{"pod mounts pvc", EdgeMounts, "Pod", "web-1", "PersistentVolumeClaim", "web-data"},
-		// PVC's volumeName completes the Pod → PVC → PV chain.
 		{"pvc binds to pv", EdgeMounts, "PersistentVolumeClaim", "web-data", "PersistentVolume", "web-pv"},
 		{"pod uses serviceaccount", EdgeUsesServiceAccount, "Pod", "web-1", "ServiceAccount", "web-sa"},
 		{"rolebinding binds role", EdgeBinds, "RoleBinding", "web-rb", "Role", "web-role"},
@@ -230,10 +229,7 @@ func TestBuildInferredEdges(t *testing.T) {
 		}
 	}
 
-	// The auto-injected root-CA bundle every namespace carries is pure noise (a lone orphan ConfigMap,
-	// or a star hub wired to every pod via its projected SA-token volume), so its node is dropped from
-	// the graph entirely. With no node, no mount edge to it can survive either. The fixture includes a
-	// real kube-root-ca.crt ConfigMap object AND a pod projecting it, so this exercises both.
+	// The fixture has the ConfigMap and a pod that projects it.
 	for _, n := range g.Nodes {
 		if n.Kind == "ConfigMap" && n.Name == "kube-root-ca.crt" {
 			t.Error("auto-injected kube-root-ca.crt must be dropped from the graph, not emitted as a node")
@@ -244,10 +240,6 @@ func TestBuildInferredEdges(t *testing.T) {
 	}
 }
 
-// The big fixture routes Ingress via HTTP-path backends and binds a namespaced Role to a
-// namespaced subject. These RBAC/ingress branches it doesn't reach: an Ingress DEFAULT backend, a
-// RoleBinding → ClusterRole (cluster-scoped roleRef), and a subject ServiceAccount with no explicit
-// namespace (which must fall back to the binding's namespace).
 func TestRBACAndIngressEdgeCases(t *testing.T) {
 	const fixture = `
 apiVersion: networking.k8s.io/v1
@@ -303,20 +295,14 @@ subjects:
 	if !hasEdge(g, EdgeRoutes, "Ingress", "default-only", "Service", "fallback-svc") {
 		t.Error("an Ingress default backend should route to its Service")
 	}
-	// roleRef Kind=ClusterRole → cluster-scoped (roleRefNamespace returns ""), so the binds edge
-	// targets the cluster-scoped ClusterRole, not a namespaced Role.
 	if !hasEdge(g, EdgeBinds, "RoleBinding", "bind-cluster", "ClusterRole", "viewer") {
 		t.Error("a RoleBinding should bind its cluster-scoped ClusterRole roleRef")
 	}
-	// The namespace-less subject resolves to the binding's namespace and links to that ServiceAccount.
 	if !hasEdge(g, EdgeBinds, "RoleBinding", "bind-cluster", "ServiceAccount", "robot") {
 		t.Error("a subject without a namespace should fall back to the binding's namespace")
 	}
 }
 
-// TestPDBGuardsEdges proves a PodDisruptionBudget links to the pods its selector matches (so a degraded
-// PDB navigates to the failing pods), via a full LabelSelector with matchExpressions, and that an
-// empty-selector PDB (the namespace-wide "protect everything" shape) guards every pod in its namespace.
 func TestPDBGuardsEdges(t *testing.T) {
 	const fixture = `
 apiVersion: policy/v1
@@ -367,7 +353,6 @@ spec:
 	if hasEdge(g, EdgeGuards, "PodDisruptionBudget", "web-pdb", "Pod", "other-1") {
 		t.Error("a PDB must NOT guard a pod failing its matchExpressions (tier=backend)")
 	}
-	// An empty selector guards every pod in the namespace (the "protect everything here" pattern).
 	if !hasEdge(g, EdgeGuards, "PodDisruptionBudget", "all-pdb", "Pod", "web-1") ||
 		!hasEdge(g, EdgeGuards, "PodDisruptionBudget", "all-pdb", "Pod", "other-1") {
 		t.Error("an empty-selector PDB should guard every pod in its namespace")
@@ -421,7 +406,6 @@ spec:
 	if hasEdge(g, EdgeGoverns, "NetworkPolicy", "api-np", "Pod", "web-1") {
 		t.Error("a NetworkPolicy must NOT govern a pod its podSelector doesn't match")
 	}
-	// An empty podSelector applies to every pod in the namespace (the default-deny shape).
 	if !hasEdge(g, EdgeGoverns, "NetworkPolicy", "deny-all", "Pod", "api-1") ||
 		!hasEdge(g, EdgeGoverns, "NetworkPolicy", "deny-all", "Pod", "web-1") {
 		t.Error("an empty-podSelector NetworkPolicy should govern every pod in its namespace")
@@ -429,7 +413,6 @@ spec:
 }
 
 func TestNoDanglingEdges(t *testing.T) {
-	// Every edge endpoint must be a real node in the graph.
 	g := Build(decodeFixture(t, relationshipsFixture))
 	ids := map[string]bool{}
 	for _, n := range g.Nodes {

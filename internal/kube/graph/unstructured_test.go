@@ -9,11 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// TestBuildUnstructuredParity proves that feeding Build a snapshot of
-// *unstructured.Unstructured (the shape the dynamic-informer store yields in production)
-// produces the same Graph as feeding it the equivalent typed objects (the shape YAML
-// fixtures decode into). The conversion shim at the top of Build is the only thing
-// keeping the typed per-kind logic working under the dynamic-informer store.
+// The dynamic informers yield unstructured objects, but the other fixtures decode to typed ones.
 func TestBuildUnstructuredParity(t *testing.T) {
 	typed := decodeFixture(t, ownershipFixture)
 	uns := toUnstructuredSlice(t, typed)
@@ -25,9 +21,6 @@ func TestBuildUnstructuredParity(t *testing.T) {
 	}
 }
 
-// TestPersistentVolumeUnstructuredRoundTrip verifies that a PV coming through the dynamic
-// store (as *unstructured.Unstructured) is correctly converted back to *corev1.PersistentVolume
-// so pvHealth and pvStatus can run their typed path rather than falling through to crHealth.
 func TestPersistentVolumeUnstructuredRoundTrip(t *testing.T) {
 	pvU := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",
@@ -80,7 +73,6 @@ func TestAsTypedSlice(t *testing.T) {
 	if out[2] != alreadyTyped {
 		t.Error("an already-typed object must pass through by identity")
 	}
-	// The input slice's elements must be untouched (AsTypedSlice returns a new slice).
 	if in[0] != podU {
 		t.Error("AsTypedSlice mutated its input slice")
 	}
@@ -89,9 +81,6 @@ func TestAsTypedSlice(t *testing.T) {
 	}
 }
 
-// toUnstructuredSlice converts typed objects to their unstructured-map form via the
-// default converter, mirroring what an informer's reflector would yield through the
-// dynamic factory.
 func toUnstructuredSlice(t *testing.T, typed []runtime.Object) []runtime.Object {
 	t.Helper()
 	out := make([]runtime.Object, 0, len(typed))
@@ -100,9 +89,7 @@ func toUnstructuredSlice(t *testing.T, typed []runtime.Object) []runtime.Object 
 		if err != nil {
 			t.Fatalf("ToUnstructured: %v", err)
 		}
-		// The converter drops apiVersion/kind when TypeMeta is empty (which is the
-		// case for scheme-decoded fixtures): re-stamp from the Go type so the round-trip
-		// preserves them, matching what an informer would produce.
+		// The converter leaves out apiVersion and kind when TypeMeta is empty, as in decoded fixtures.
 		u := &unstructured.Unstructured{Object: m}
 		if u.GetKind() == "" {
 			apiVersion, kind := GVKOf(obj)
