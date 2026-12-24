@@ -72,12 +72,6 @@ type API struct {
 	debounce time.Duration
 	// namespacesRefresh throttles the sidebar health rollup, which spans every visible namespace.
 	namespacesRefresh time.Duration
-	// heartbeatInterval lets the hanging-metrics test observe a resumed graph loop without waiting
-	// for the production heartbeat cadence.
-	heartbeatInterval time.Duration
-	// usageTimeout keeps a slow metrics call from blocking graph events: one 15s heartbeat interval
-	// plus this 10s bound remains below the client's shared 40s stale-stream threshold.
-	usageTimeout time.Duration
 
 	closing      context.Context
 	closeStreams context.CancelFunc
@@ -91,8 +85,6 @@ func New(contexts Contexts, enforcer *rbac.Enforcer) *API {
 		enforcer:          enforcer,
 		debounce:          300 * time.Millisecond,
 		namespacesRefresh: 15 * time.Second,
-		heartbeatInterval: sseHeartbeatInterval,
-		usageTimeout:      10 * time.Second,
 		closing:           closing,
 		closeStreams:      closeStreams,
 	}

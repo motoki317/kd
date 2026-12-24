@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	metricsversioned "k8s.io/metrics/pkg/client/clientset/versioned"
 
 	"github.com/motoki317/kd/internal/kube/graph"
 )
@@ -126,8 +127,8 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 		return full, graph.SummarizeBuilt(full, clusterScope)
 	}
 
-	// Nodes, log sources, and metric UID resolvers must use the same viewer-scoped snapshot.
-	buildCapacity := func() capacityPayload {
+	// Nodes, log sources, and usage must use the same viewer-scoped snapshot.
+	buildCapacity := func(usage *graph.Usage) capacityPayload {
 		snap := store.SnapshotNodesAndPods()
 		sourcePods := authorizedLogSourcePods(snap, canReadPodLogs)
 		// The capacity view shows LIVE utilization, so drop terminal (Succeeded/Failed) pods: a
@@ -137,17 +138,7 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 		// Failed pods — they're actionable there; capacity is about what's running now.)
 		snap = slices.DeleteFunc(snap, stoppedPod)
 		g := graph.BuildWithLogSources(snap, sourcePods)
-		var usage *graph.Usage
-		if mc := store.MetricsClient(); mc != nil {
-			resolvePod, resolveNode := uidResolvers(snap)
-			ctx, cancel := context.WithTimeout(r.Context(), a.usageTimeout)
-			u, err := graph.BuildUsage(ctx, mc, resolvePod, resolveNode)
-			cancel()
-			if err == nil {
-				usage = u
-			}
-		}
-		return capacityPayload{Nodes: g.Nodes, Usage: usage}
+		return capacityPayload{Nodes: g.Nodes, Usage: joinUsage(usage, snap, uidOf)}
 	}
 
 	prev, prevSummary := build()
@@ -157,21 +148,23 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 	if !writeSSE(w, "summary", prevSummary) {
 		return
 	}
-	// Flush the topology snapshot+summary NOW — it's the primary payload and must not wait on the
-	// capacity build below. buildCapacity snapshots the whole cluster's nodes/pods and calls
-	// metrics-server; when that is slow (or hangs), gating the flush behind it left small-snapshot
-	// namespaces (few resources, so the write stays under the HTTP buffer and never auto-flushes)
-	// stuck on "connecting…" indefinitely, while large namespaces happened to auto-flush and looked
-	// fine. Decoupling the flush makes the graph appear immediately for every namespace; capacity
-	// follows when ready (and the Nodes view falls back to requests until then).
-	flusher.Flush()
-	// Send the capacity payload so the Nodes view isn't blank until the first tick.
-	if !writeSSE(w, "capacity", buildCapacity()) {
-		return
-	}
 	flusher.Flush()
 
-	heartbeat := time.NewTicker(a.heartbeatInterval)
+	// A metrics LIST covers the whole cluster and can hang, so it runs beside the loop. Each result
+	// triggers a capacity payload, and patches in between reuse the last one.
+	var usage *graph.Usage
+	samples := make(chan *graph.Usage)
+	requestSample := func() {
+		go func() {
+			select {
+			case samples <- sampleUsage(r.Context(), store.MetricsClient()):
+			case <-r.Context().Done():
+			}
+		}()
+	}
+	requestSample()
+
+	heartbeat := time.NewTicker(sseHeartbeatInterval)
 	defer heartbeat.Stop()
 	// The capacity view is refreshed on its own cadence: metrics-server samples ~every 15s, and a
 	// usage push is independent of graph-change debouncing.
@@ -213,15 +206,19 @@ func (a *API) handleGraphStream(w http.ResponseWriter, r *http.Request) {
 			}
 			prev, prevSummary = next, nextSummary
 			// Unrelated cache churn must not resend the cluster-wide payload on every debounce tick.
-			// The usage timer picks up changes outside this namespace.
+			// The next usage sample picks up changes outside this namespace.
 			if graphChanged {
-				if !writeSSE(w, "capacity", buildCapacity()) {
+				if !writeSSE(w, "capacity", buildCapacity(usage)) {
 					return
 				}
 				flusher.Flush()
 			}
 		case <-usageTick.C:
-			if !writeSSE(w, "capacity", buildCapacity()) {
+			requestSample()
+		case sample := <-samples:
+			// Resolved once: a recreated pod can reuse the name that an old sample measured.
+			usage = joinUsage(sample, store.SnapshotNodesAndPods(), usageKeyOf)
+			if !writeSSE(w, "capacity", buildCapacity(usage)) {
 				return
 			}
 			flusher.Flush()
@@ -258,38 +255,49 @@ func authorizedLogSourcePods(objs []runtime.Object, canRead func(string) bool) [
 	return pods
 }
 
-// uidResolvers builds (namespace, name) → UID lookups over a cache snapshot for the usage feed:
-// one for namespaced Pods and one for cluster-scoped Nodes (whose namespace is ""). metrics-server
-// reports metrics by name, but the graph keys nodes by UID, so usage must be re-keyed via these.
-func uidResolvers(snapshot []runtime.Object) (resolvePod, resolveNode graph.UIDResolver) {
-	type key struct{ ns, name string }
-	pods := map[key]string{}
-	nodes := map[string]string{}
+// usageTimeout ends a hanging metrics call before the next one starts.
+const usageTimeout = 10 * time.Second
+
+// sampleUsage reads the whole cluster's live usage, keyed by usageKey because metrics-server
+// reports no UIDs. It returns nil when usage is unavailable.
+func sampleUsage(ctx context.Context, mc metricsversioned.Interface) *graph.Usage {
+	if mc == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, usageTimeout)
+	defer cancel()
+	byName := func(ns, name string) (string, bool) { return usageKey(ns, name), true }
+	sample, err := graph.BuildUsage(ctx, mc, byName, byName)
+	if err != nil {
+		return nil
+	}
+	return sample
+}
+
+// usageKey identifies a Pod, or a Node when ns is empty.
+func usageKey(ns, name string) string { return ns + "/" + name }
+
+func usageKeyOf(u *unstructured.Unstructured) string { return usageKey(u.GetNamespace(), u.GetName()) }
+
+func uidOf(u *unstructured.Unstructured) string { return string(u.GetUID()) }
+
+// joinUsage keys usage by UID, matching its present keys with keyOf. Only objects in the viewer's
+// snapshot get an entry, so usage never reveals an object that the viewer may not see.
+func joinUsage(usage *graph.Usage, snapshot []runtime.Object, keyOf func(*unstructured.Unstructured) string) *graph.Usage {
+	if usage == nil {
+		return nil
+	}
+	items := map[string]graph.ResourceUsage{}
 	for _, obj := range snapshot {
 		u, ok := obj.(*unstructured.Unstructured)
-		if !ok {
+		if !ok || u.GetUID() == "" {
 			continue
 		}
-		uid := string(u.GetUID())
-		if uid == "" {
-			continue
-		}
-		switch u.GetKind() {
-		case "Pod":
-			pods[key{u.GetNamespace(), u.GetName()}] = uid
-		case "Node":
-			nodes[u.GetName()] = uid
+		if item, ok := usage.Items[keyOf(u)]; ok {
+			items[uidOf(u)] = item
 		}
 	}
-	resolvePod = func(ns, name string) (string, bool) {
-		uid, ok := pods[key{ns, name}]
-		return uid, ok
-	}
-	resolveNode = func(_, name string) (string, bool) {
-		uid, ok := nodes[name]
-		return uid, ok
-	}
-	return resolvePod, resolveNode
+	return &graph.Usage{Items: items}
 }
 
 // stoppedPod reports whether a pod has reached a terminal phase (Succeeded or Failed) and so no longer
