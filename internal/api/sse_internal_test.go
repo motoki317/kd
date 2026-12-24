@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -30,6 +32,7 @@ import (
 
 	"github.com/motoki317/kd/internal/auth"
 	"github.com/motoki317/kd/internal/kube/discovery"
+	"github.com/motoki317/kd/internal/kube/graph"
 	"github.com/motoki317/kd/internal/kube/registry"
 	"github.com/motoki317/kd/internal/kube/store"
 	"github.com/motoki317/kd/internal/rbac"
@@ -39,35 +42,25 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestGraphStreamMetricsTimeoutKeepsEventsFlowing(t *testing.T) {
-	metricsRequested := make(chan struct{}, 1)
-	hangSrv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case metricsRequested <- struct{}{}:
-		default:
-		}
-		<-r.Context().Done()
-	}))
-	t.Cleanup(hangSrv.Close)
-	metricsClient, err := metricsversioned.NewForConfig(&rest.Config{Host: hangSrv.URL})
+// openGraphStream serves the shop graph over a real metrics client that talks to metrics. next returns
+// the data of the next event with the given name; pods changes the namespace.
+func openGraphStream(t *testing.T, metrics http.HandlerFunc) (next func(event string) string, pods testPods) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	metricsSrv := httptest.NewServer(metrics)
+	metricsClient, err := metricsversioned.NewForConfig(&rest.Config{Host: metricsSrv.URL})
 	if err != nil {
 		t.Fatalf("create metrics client: %v", err)
 	}
-
-	seed := []runtime.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}}
-	typed := fake.NewSimpleClientset(seed...)
-	dyn := dynamicfake.NewSimpleDynamicClient(scheme.Scheme, seed...)
-	resources := []discovery.Resource{
-		{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}, Kind: "Namespace", Namespaced: false},
-		{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}, Kind: "Node", Namespaced: false},
-		{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}, Kind: "Pod", Namespaced: true},
-	}
+	podsGVR := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	resources := []discovery.Resource{{GVR: podsGVR, Kind: "Pod", Namespaced: true}}
+	dyn := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
+	pods = testPods{t, dyn.Resource(podsGVR).Namespace("shop")}
+	pods.add("web-0", "web-0-uid")
 	reg := registry.NewInCluster(
-		registry.Clients{Typed: typed, Dynamic: dyn, Metrics: metricsClient},
+		registry.Clients{Typed: fake.NewSimpleClientset(), Dynamic: dyn, Metrics: metricsClient},
 		store.Options{Discoverer: discovery.Static(resources)},
 	)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	if err := reg.Prewarm(ctx, registry.InClusterContext); err != nil {
 		t.Fatalf("prewarm registry: %v", err)
 	}
@@ -76,69 +69,105 @@ func TestGraphStreamMetricsTimeoutKeepsEventsFlowing(t *testing.T) {
 		t.Fatalf("parse policy: %v", err)
 	}
 	a := New(FromRegistry(reg), rbac.NewEnforcer(p))
-	a.usageTimeout = 50 * time.Millisecond
-	a.heartbeatInterval = 50 * time.Millisecond
+	a.debounce = 10 * time.Millisecond
 	srv := httptest.NewServer(auth.Config{UserHeader: "X-Forwarded-User"}.Middleware(a.Routes()))
-	t.Cleanup(srv.Close)
-
-	reqCtx, reqCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer reqCancel()
-	req, err := http.NewRequestWithContext(
-		reqCtx,
-		http.MethodGet,
-		srv.URL+"/api/v1/contexts/"+registry.InClusterContext+"/namespaces/shop/graph/stream",
-		nil,
-	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		srv.URL+"/api/v1/contexts/"+registry.InClusterContext+"/namespaces/shop/graph/stream", nil)
 	if err != nil {
 		t.Fatalf("create graph stream request: %v", err)
 	}
 	req.Header.Set("X-Forwarded-User", "alice")
-	started := time.Now()
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("open graph stream: %v", err)
 	}
-	defer resp.Body.Close()
-
-	var event string
-	sawSnapshot, sawCapacity, sawPing := false, false, false
+	t.Cleanup(func() {
+		cancel()
+		_ = resp.Body.Close()
+		srv.Close()
+		metricsSrv.Close()
+	})
 	sc := bufio.NewScanner(resp.Body)
-	for sc.Scan() {
-		line := sc.Text()
-		switch {
-		case strings.HasPrefix(line, "event: "):
-			event = strings.TrimPrefix(line, "event: ")
-		case strings.HasPrefix(line, "data: "):
-			data := strings.TrimPrefix(line, "data: ")
-			switch event {
-			case "snapshot":
-				sawSnapshot = true
-			case "capacity":
-				if !sawCapacity && time.Since(started) > 2*time.Second {
-					t.Errorf("initial capacity arrived after %v, want under 2s", time.Since(started))
-				}
-				sawCapacity = true
-				if strings.Contains(data, `"usage"`) {
-					t.Errorf("timed-out capacity payload includes usage: %s", data)
-				}
-			case "ping":
-				sawPing = true
+	return func(event string) string {
+		t.Helper()
+		for sc.Scan() {
+			if sc.Text() == "event: "+event && sc.Scan() {
+				return strings.TrimPrefix(sc.Text(), "data: ")
 			}
 		}
-		if sawSnapshot && sawCapacity && sawPing {
-			break
+		t.Fatalf("stream ended before a %s event: %v", event, sc.Err())
+		return ""
+	}, pods
+}
+
+type testPods struct {
+	t      *testing.T
+	client dynamic.ResourceInterface
+}
+
+func (p testPods) add(name, uid string) {
+	p.t.Helper()
+	pod := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"namespace": "shop", "name": name, "uid": uid},
+	}}
+	if _, err := p.client.Create(p.t.Context(), pod, metav1.CreateOptions{}); err != nil {
+		p.t.Fatalf("create pod: %v", err)
+	}
+}
+
+func TestGraphStreamDoesNotWaitForMetrics(t *testing.T) {
+	requested := make(chan struct{}, 1)
+	next, pods := openGraphStream(t, func(_ http.ResponseWriter, r *http.Request) {
+		requested <- struct{}{}
+		<-r.Context().Done()
+	})
+	next("snapshot")
+	<-requested
+	pods.add("web-1", "web-1-uid")
+	if patch := next("patch"); !strings.Contains(patch, "web-1") {
+		t.Errorf("patch = %s, want web-1", patch)
+	}
+	if capacity := next("capacity"); !strings.Contains(capacity, "web-1") || strings.Contains(capacity, `"usage"`) {
+		t.Errorf("capacity = %s, want web-1 and no usage", capacity)
+	}
+}
+
+func TestGraphStreamPatchesReuseMetricsSample(t *testing.T) {
+	var lists atomic.Int32
+	next, pods := openGraphStream(t, func(w http.ResponseWriter, r *http.Request) {
+		lists.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/nodes") {
+			_, _ = io.WriteString(w, `{"kind":"NodeMetricsList","apiVersion":"metrics.k8s.io/v1beta1","items":[]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"kind":"PodMetricsList","apiVersion":"metrics.k8s.io/v1beta1","items":[
+			{"metadata":{"namespace":"shop","name":"web-0"},"containers":[{"name":"main","usage":{"cpu":"250m"}}]}]}`)
+	})
+	next("capacity")
+	for _, name := range []string{"web-1", "web-2", "web-3"} {
+		pods.add(name, name+"-uid")
+		next("patch")
+		if capacity := next("capacity"); !strings.Contains(capacity, `"web-0-uid":{"cpuMilli":250}`) {
+			t.Errorf("capacity after a patch = %s, want the sampled usage", capacity)
 		}
 	}
-	if err := sc.Err(); err != nil && reqCtx.Err() == nil {
-		t.Fatalf("read graph stream: %v", err)
+
+	// A StatefulSet reuses the name, but the sample measured the old pod.
+	if err := pods.client.Delete(t.Context(), "web-0", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete pod: %v", err)
 	}
-	select {
-	case <-metricsRequested:
-	default:
-		t.Error("graph stream never called the hanging metrics server")
+	pods.add("web-0", "recreated-uid")
+	capacity := next("capacity")
+	for !strings.Contains(capacity, "recreated-uid") {
+		capacity = next("capacity")
 	}
-	if !sawSnapshot || !sawCapacity || !sawPing {
-		t.Errorf("graph stream events: snapshot=%v capacity=%v ping=%v, want all", sawSnapshot, sawCapacity, sawPing)
+	if !strings.Contains(capacity, `"usage":{"items":{}}`) {
+		t.Errorf("capacity after a recreate = %s, want no usage for either web-0", capacity)
+	}
+	if got := lists.Load(); got != 2 {
+		t.Errorf("metrics LISTs = %d after the patches, want the first sample's 2", got)
 	}
 }
 
@@ -513,48 +542,38 @@ func TestSuperviseLogStreamsReportsResourceGone(t *testing.T) {
 	}
 }
 
-func TestUIDResolvers(t *testing.T) {
+func TestJoinUsageCoversOnlyTheSnapshot(t *testing.T) {
 	obj := func(kind, ns, name, uid string) *unstructured.Unstructured {
-		md := map[string]any{"name": name}
-		if ns != "" {
-			md["namespace"] = ns
-		}
-		if uid != "" {
-			md["uid"] = uid
-		}
-		return &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "v1", "kind": kind, "metadata": md,
-		}}
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": kind}}
+		u.SetNamespace(ns)
+		u.SetName(name)
+		u.SetUID(types.UID(uid))
+		return u
 	}
 	snapshot := []runtime.Object{
 		obj("Pod", "shop", "web", "pod-uid"),
+		obj("Pod", "shop", "unmeasured", "unmeasured-uid"),
+		obj("Pod", "shop", "ghost", ""),
 		obj("Node", "", "worker-1", "node-uid"),
-		obj("Pod", "shop", "ghost", ""),          // no UID → not indexed
-		obj("Service", "shop", "web", "svc-uid"), // non-Pod/Node → ignored
-		&corev1.Pod{},                            // non-unstructured → skipped, must not panic
+		&corev1.Pod{}, // not unstructured: skipped, must not panic
 	}
-	resolvePod, resolveNode := uidResolvers(snapshot)
-
-	if uid, ok := resolvePod("shop", "web"); !ok || uid != "pod-uid" {
-		t.Errorf("resolvePod(shop/web) = (%q, %v), want (pod-uid, true)", uid, ok)
+	sample := &graph.Usage{Items: map[string]graph.ResourceUsage{
+		usageKey("shop", "web"):   {CPUMilli: 1},
+		usageKey("shop", "ghost"): {CPUMilli: 2},
+		usageKey("team-b", "web"): {CPUMilli: 3}, // a namespace outside the viewer's snapshot
+		usageKey("", "worker-1"):  {CPUMilli: 4},
+	}}
+	resolved := joinUsage(sample, snapshot, usageKeyOf)
+	got := resolved.Items
+	if len(got) != 2 || got["pod-uid"].CPUMilli != 1 || got["node-uid"].CPUMilli != 4 {
+		t.Errorf("joined usage = %+v, want only shop/web and worker-1", got)
 	}
-	// Namespace is part of the key: a same-named pod in another namespace must not match.
-	if _, ok := resolvePod("other", "web"); ok {
-		t.Error("resolvePod must key on namespace too, not name alone")
+	// Pods can finish or disappear while later payloads reuse the resolved usage.
+	if later := joinUsage(resolved, snapshot[3:], uidOf).Items; len(later) != 1 || later["node-uid"].CPUMilli != 4 {
+		t.Errorf("reused usage = %+v, want only worker-1", later)
 	}
-	// A pod without a UID is skipped entirely (no graph node to attach usage to).
-	if _, ok := resolvePod("shop", "ghost"); ok {
-		t.Error("resolvePod should not resolve a UID-less pod")
-	}
-	// A Service named "web" must not leak into the pod resolver despite sharing the pod's name.
-	if uid, _ := resolvePod("shop", "web"); uid == "svc-uid" {
-		t.Error("a non-Pod must not populate the pod resolver")
-	}
-	if uid, ok := resolveNode("", "worker-1"); !ok || uid != "node-uid" {
-		t.Errorf("resolveNode(worker-1) = (%q, %v), want (node-uid, true)", uid, ok)
-	}
-	if _, ok := resolveNode("", "absent"); ok {
-		t.Error("resolveNode(absent) should be (_, false)")
+	if joinUsage(nil, snapshot, usageKeyOf) != nil {
+		t.Error("no sample must stay distinct from an empty one")
 	}
 }
 
