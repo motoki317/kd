@@ -267,6 +267,22 @@ describe('streamNamespaces watchdog', () => {
     close()
   })
 
+  it('holds no connection while the page waits in the back/forward cache', () => {
+    const close = streamNamespaces('ctx', { namespaces: () => {} })
+    const first = MockEventSource.last
+    first.emit('open')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(first.closed).toBe(true)
+    vi.advanceTimersByTime(120_000)
+    expect(MockEventSource.count).toBe(1)
+
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    expect(MockEventSource.count).toBe(2)
+    close()
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    expect(MockEventSource.count).toBe(2)
+  })
+
   it('stops watching visibility after close (no reconnect, no leaked listener)', () => {
     const close = streamNamespaces('ctx', { namespaces: () => {} })
     MockEventSource.last.emit('open')
