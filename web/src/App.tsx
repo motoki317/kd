@@ -207,7 +207,7 @@ export default function App() {
     selectionAnnouncement,
     drawerNode,
     selectionDeleted,
-  } = createSelectionDetails({ selectedId, graph, capacity, nodes })
+  } = createSelectionDetails({ selectedId, graph, capacity, nodes, live: connected })
 
   // Keep the lazy drawer subtree off the render-blocking initial load: don't mount it (and thus
   // don't fetch its chunk) until either a node is selected or the browser goes idle after first

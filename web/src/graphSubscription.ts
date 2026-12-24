@@ -73,9 +73,9 @@ export function createGraphSubscription(deps: {
   // closes the old SSE stream and opens a fresh one against the new cluster's cache. Grouping and
   // relationship-filter changes do NOT resubscribe — the server streams the full graph and the
   // client re-projects it locally, so they're pure client-side relayouts.
-  // The first run keeps URL-seeded filters (?kinds=) — only an actual change resets them.
-  let firstSubscribe = true
-  let lastSubscribedCtx: string | null = null
+  // Only an actual scope change resets the view: the first run keeps URL-seeded filters (?kinds=), and a
+  // manual reconnect keeps the operator's graph, selection and filters until the new snapshot lands.
+  let lastScope: { ctx: string; ns: string } | null = null
   createEffect(() => {
     const c = ctx()
     const ns = namespace()
@@ -85,23 +85,22 @@ export function createGraphSubscription(deps: {
     // it away: if the new cluster never answers (dead credentials), the stale selection ghosted
     // into the drawer with a false "Deleted from the cluster" banner — the resource is fine, the
     // cluster is unreachable (D79).
-    const ctxChanged = lastSubscribedCtx !== null && lastSubscribedCtx !== c
-    lastSubscribedCtx = c
+    const ctxChanged = lastScope !== null && lastScope.ctx !== c
+    const scopeChanged = ctxChanged || (lastScope !== null && lastScope.ns !== ns)
+    lastScope = { ctx: c, ns }
     if (ctxChanged) setSelectedId(null)
-    if (!firstSubscribe) {
-      // A stale search/health/kind filter would fade the whole new graph. Cleared only on
-      // real transitions — initial mount keeps URL-seeded filters.
+    if (scopeChanged) {
+      // A stale search/health/kind filter would fade the whole new graph.
       setSearch('')
       setHealthFilter(null)
       setKindFilter(new Set<string>())
       setSelectionHistory([]) // history points at IDs that no longer exist in the new graph
+      setGraph(reconcile(emptyState()))
+      setCapacity(null) // the previous stream's capacity feed belongs to the previous scope
     }
-    firstSubscribe = false
-    setGraph(reconcile(emptyState()))
     // NB: no per-switch reset of the live summary — the cache is keyed by namespace and gated by
     // context + poll generation (liveHealth.ts), so a just-left namespace keeps its last real-time
     // value (no revert-to-stale flap) until the next poll supersedes it.
-    setCapacity(null) // the previous stream's capacity feed belongs to the previous scope
     setConnState('connecting')
     const close = streamGraph(c, ns, {
       snapshot: (g) => {

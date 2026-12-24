@@ -269,7 +269,8 @@ over the last-known facts — the final status and log lines are exactly what a 
 to keep reading. Owner chips derive from the ghost, so the surviving ReplicaSet/Job chip is the
 one-click path to the replacement (in the rollout case the OLD ReplicaSet leaves the graph too —
 `isHistorical` drops superseded RS — so no chip there). Any new selection, explicit deselect, or
-namespace switch clears the ghost. The banner is a **sibling** of `.drawer-header`, not a child: a
+namespace switch clears the ghost. The banner shows only while the graph is live, because an empty or
+stale graph cannot prove a deletion. The banner is a **sibling** of `.drawer-header`, not a child: a
 zero-basis flex item "fits" on a 100%-width sibling's wrapped line and collapses to 0px wide.
 
 ## Phone-width overlay layers (≤640px)
