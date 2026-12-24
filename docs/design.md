@@ -38,5 +38,5 @@ is a labeled bar, not a gray bar. Pair icons with text; compact or relocate an o
 - **Keep resting chrome sparse:** search, layout, health, and namespaces. Narrowing facets live in
   Filters; permanent legends do not. A folded control badges active state.
 - **Keep four keyboard bindings:** `/`, `↑↓`, `Esc`, `?` (`web/src/appKeyboard.ts`). Every action also has
-  a visible, clickable control. Do not add a shortcut without removing one; keep the help card one
-  small column.
+  a visible, clickable control. `↑↓` keep their native meaning in a focused select, log body or manifest
+  body. Do not add a shortcut without removing one; keep the help card one small column.
