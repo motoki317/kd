@@ -206,7 +206,6 @@ func TestBuildInferredEdges(t *testing.T) {
 		fromKind, fromName string
 		toKind, toName     string
 	}{
-		{"pod scheduled on node", EdgeScheduledOn, "Pod", "web-1", "Node", "node-1"},
 		{"service selects pod", EdgeSelects, "Service", "web-svc", "Pod", "web-1"},
 		{"ingress routes to service", EdgeRoutes, "Ingress", "web-ing", "Service", "web-svc"},
 		{"pod mounts configmap", EdgeMounts, "Pod", "web-1", "ConfigMap", "web-config"},

@@ -4,7 +4,6 @@ export type Health = 'Healthy' | 'Progressing' | 'Degraded' | 'Suspended' | 'Unk
 
 export type EdgeType =
   | 'ownerReference'
-  | 'scheduledOn'
   | 'selects'
   | 'routes'
   | 'mounts'
