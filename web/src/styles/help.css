@@ -4,7 +4,7 @@
   background: rgba(0, 0, 0, 0.4);
   display: grid;
   place-items: center;
-  z-index: 20;
+  z-index: 50;
 }
 /* One small card, one column, no internal scroll — help fits in a glance. Top to bottom: an About
    block (logo, name, description, build identity — reference content, see App.tsx) then the keyboard
