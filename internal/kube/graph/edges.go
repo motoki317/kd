@@ -370,7 +370,11 @@ func (b *edgeBuilder) traefikIngressRouteEdges(id, ns string, u *unstructured.Un
 			if k, _ := s["kind"].(string); k != "" && k != "Service" {
 				continue
 			}
-			b.link(id, EdgeRoutes, "Service", ns, name)
+			toNS := ns
+			if n, _ := s["namespace"].(string); n != "" {
+				toNS = n
+			}
+			b.link(id, EdgeRoutes, "Service", toNS, name)
 		}
 	}
 }

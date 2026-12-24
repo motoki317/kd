@@ -1,6 +1,8 @@
 package graph
 
 import (
+	"strings"
+
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -107,6 +109,10 @@ func (b *edgeBuilder) curatedRefEdges(fromID string, u *unstructured.Unstructure
 		name, found, _ := unstructured.NestedString(u.Object, path...)
 		if !found || name == "" {
 			continue
+		}
+		path[len(path)-1] = "kind"
+		if kind, _, _ := unstructured.NestedString(u.Object, path...); kind != "" && !strings.HasPrefix(rule.toKind, kind+".") {
+			continue // names another kind, such as a ClusterIssuer that shares the Issuer's name
 		}
 		b.link(fromID, EdgeRefers, rule.toKind, u.GetNamespace(), name)
 	}

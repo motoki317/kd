@@ -52,6 +52,36 @@ func TestCuratedRefEdges_CertManager(t *testing.T) {
 	}
 }
 
+// A reference that names its kind must not link a same-named object of another kind: a Certificate on
+// ClusterIssuer "letsencrypt" has nothing to do with a local Issuer "letsencrypt".
+func TestCuratedRefEdges_HonorsKind(t *testing.T) {
+	obj := func(apiVersion, kind, name string, spec map[string]any) runtime.Object {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": apiVersion, "kind": kind,
+			"metadata": map[string]any{"name": name, "namespace": "shop", "uid": kind + "-" + name},
+			"spec":     spec,
+		}}
+	}
+	for _, tc := range []struct{ apiVersion, kind, refField, target, other string }{
+		{"cert-manager.io/v1", "Certificate", "issuerRef", "Issuer", "ClusterIssuer"},
+		{"external-secrets.io/v1", "ExternalSecret", "secretStoreRef", "SecretStore", "ClusterSecretStore"},
+	} {
+		for refKind, want := range map[string]bool{"": true, tc.target: true, tc.other: false} {
+			ref := map[string]any{"name": "shared"}
+			if refKind != "" {
+				ref["kind"] = refKind
+			}
+			g := Build([]runtime.Object{
+				obj(tc.apiVersion, tc.kind, "from", map[string]any{tc.refField: ref}),
+				obj(tc.apiVersion, tc.target, "shared", nil),
+			})
+			if got := hasEdge(g, EdgeRefers, tc.kind, "from", tc.target, "shared"); got != want {
+				t.Errorf("%s with %s kind %q links the local %s: got %v, want %v", tc.kind, tc.refField, refKind, tc.target, got, want)
+			}
+		}
+	}
+}
+
 // TestConventionRefEdges_GenericRef proves the convention scanner finds a {name, kind}
 // reference in an arbitrary CR's spec, without per-CRD config. Uses a made-up CR so the
 // curated registry can't accidentally claim the edge.
@@ -140,18 +170,24 @@ func TestTraefikIngressRouteEdges(t *testing.T) {
 			"routes": []any{
 				map[string]any{"match": "Host(`a`)", "services": []any{
 					map[string]any{"name": "api-svc", "port": int64(80)},
-					map[string]any{"name": "split", "kind": "TraefikService"}, // not a Service node → skipped
+					map[string]any{"name": "split", "kind": "TraefikService"},             // not a Service node → skipped
+					map[string]any{"name": "web", "namespace": "edge", "port": int64(80)}, // not shop's own "web"
 				}},
 			},
 		},
 	}}
-	svc := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1", "kind": "Service",
-		"metadata": map[string]any{"name": "api-svc", "namespace": "shop", "uid": "api-uid"},
-	}}
-	g := Build([]runtime.Object{ir, svc})
+	svc := func(name string) runtime.Object {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "Service",
+			"metadata": map[string]any{"name": name, "namespace": "shop", "uid": name + "-uid"},
+		}}
+	}
+	g := Build([]runtime.Object{ir, svc("api-svc"), svc("web")})
 	if !hasEdge(g, EdgeRoutes, "IngressRoute", "app", "Service", "api-svc") {
 		t.Errorf("missing EdgeRoutes IngressRoute/app -> Service/api-svc; edges = %+v", g.Edges)
+	}
+	if hasEdge(g, EdgeRoutes, "IngressRoute", "app", "Service", "web") {
+		t.Error("a route to edge/web must not link shop/web")
 	}
 	for _, e := range g.Edges {
 		if e.Type == EdgeRefers {
