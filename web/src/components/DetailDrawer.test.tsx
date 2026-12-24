@@ -835,6 +835,27 @@ describe('DetailDrawer', () => {
     }
   })
 
+  it('manifest find restarts at the first match when the format changes', async () => {
+    const text = { yaml: 'app: a\napp: b\napp: c\n', json: '{"app": "a"}' }
+    vi.stubGlobal('fetch', (url: string) =>
+      Promise.resolve(new Response(url.includes('format=json') ? text.json : text.yaml, { status: 200 })),
+    )
+    Element.prototype.scrollIntoView = vi.fn()
+    const { container } = render(() => <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />)
+    const manifest = () => container.querySelector('pre.manifest')?.textContent ?? ''
+    await vi.waitFor(() => expect(manifest()).toContain('app: c'))
+    const find = container.querySelector('.manifest-find') as HTMLInputElement
+    find.value = 'app'
+    find.dispatchEvent(new Event('input', { bubbles: true }))
+    for (let i = 0; i < 2; i++) find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    const count = () => container.querySelector('.manifest-find-count')?.textContent
+    expect(count()).toBe('3/3')
+    ;[...container.querySelectorAll<HTMLButtonElement>('.manifest-format button')].find((b) => b.textContent === 'JSON')!.click()
+    await vi.waitFor(() => expect(manifest()).toContain('{"app"'))
+    expect(count()).toBe('1/1')
+    expect(container.querySelectorAll('.manifest-match.current')).toHaveLength(1)
+  })
+
   it('exposes the manifest YAML/JSON toggle as a radiogroup with roving tabindex', () => {
     // ConfigMap defaults to the Manifest tab, so the format toggle is rendered.
     const { container } = render(() => <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />)
