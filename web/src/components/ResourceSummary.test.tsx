@@ -21,8 +21,7 @@ describe('ResourceSummary hero health gloss', () => {
     const { container } = render(() => <ResourceSummary node={node} {...base} />)
     expect(container.querySelector('.drawer-hero')?.getAttribute('title')?.toLowerCase()).toContain('healthy')
   })
-  // The root carries .drawer-summary so the expanded drawer can cap + scroll it, yielding the freed
-  // height to the active tab panel (logs/manifest). jsdom can't measure the CSS cap, so assert the hook.
+  // jsdom cannot measure the height cap, so this checks only the class that the CSS uses.
   it('exposes a .drawer-summary root so the expanded drawer can reclaim its height for the tab panel', () => {
     const node: KNode = { id: 'd', kind: 'Deployment', name: 'web', health: 'Healthy' }
     const { container } = render(() => <ResourceSummary node={node} {...base} />)
@@ -40,10 +39,9 @@ describe('ResourceSummary container status dots', () => {
     ))
     const card = container.querySelector('.container-card')!
     expect(card.classList.contains('done')).toBe(true)
-    expect(card.classList.contains('h-healthy')).toBe(false) // not green
+    expect(card.classList.contains('h-healthy')).toBe(false)
     const dot = card.querySelector('.dot') as HTMLElement
-    expect(dot.style.background).toContain('--text-dim') // gray
-    // A done container is not flagged "not-ready" either — it's finished, not broken.
+    expect(dot.style.background).toContain('--text-dim')
     expect(card.classList.contains('not-ready')).toBe(false)
   })
   it('keeps green for a running, ready container and red for a failed termination', () => {
@@ -57,12 +55,9 @@ describe('ResourceSummary container status dots', () => {
       />
     ))
     const cards = container.querySelectorAll('.container-card')
-    expect(cards[0].classList.contains('h-healthy')).toBe(true) // running+ready stays green
-    expect(cards[1].classList.contains('h-degraded')).toBe(true) // failed exit stays red, not gray
+    expect(cards[0].classList.contains('h-healthy')).toBe(true)
+    expect(cards[1].classList.contains('h-degraded')).toBe(true)
   })
-  // A multi-container pod's resource story lives in ONE place: the summed top gauge, its fill split
-  // into a coloured segment per container (the workload-rollup language) + a name legend. The cards
-  // carry NO resource bars — only runtime status and the OOM alarm in words.
   it('stacks the summed pod gauge by container with a legend, and the cards carry no bars', () => {
     const mi = 1024 * 1024
     const { container } = render(() => (
@@ -79,25 +74,21 @@ describe('ResourceSummary container status dots', () => {
           cpuMilli: 300,
           memBytes: 300 * mi,
           containers: [
-            { name: 'app', cpuMilli: 250, memBytes: 240 * mi }, // ~94% of its own mem limit
+            { name: 'app', cpuMilli: 250, memBytes: 240 * mi }, // about 94% of its own limit
             { name: 'sidecar', cpuMilli: 50, memBytes: 60 * mi },
           ],
         }}
       />
     ))
-    // Exactly one gauge — the pod's. No per-container gauges on the cards.
     const gauges = [...container.querySelectorAll('.pod-metrics')]
     expect(gauges.length).toBe(1)
     expect(gauges[0].closest('.container-card')).toBeNull()
     expect(container.querySelector('.container-card .pod-metrics')).toBeNull()
-    // The fill is stacked by container, named in a legend (app + sidecar, breakdown order).
     expect(container.querySelector('.metric-fill-stack')).toBeTruthy()
     expect([...container.querySelectorAll('.metric-legend-item')].map((e) => e.textContent?.trim())).toEqual(['app', 'sidecar'])
     expect(container.querySelectorAll('.container-swatch').length).toBe(2)
-    // The top gauge still sums the pod: 300m of the pod's 500m limit.
     expect(gauges[0].querySelector('.metric-val b')?.textContent).toBe('300m')
     expect(gauges[0].textContent).toContain('/ 500m')
-    // The OOM alarm is the one per-container resource signal kept on the card, driven by live usage.
     const warn = container.querySelectorAll('.container-near-limit')
     expect(warn.length).toBe(1)
     expect(warn[0].textContent).toContain('240Mi')
@@ -105,8 +96,6 @@ describe('ResourceSummary container status dots', () => {
     expect(warn[0].closest('.container-card')?.querySelector('.container-name')?.textContent).toBe('app')
   })
   it('segments the pod gauge by container even when no per-container bounds are declared', () => {
-    // With no pod-level lim/req, the gauge falls back to the host node's capacity — and still splits
-    // its fill by container, so each container's share reads against the node ceiling.
     const { container } = render(() => (
       <ResourceSummary
         node={podWith([
@@ -125,7 +114,6 @@ describe('ResourceSummary container status dots', () => {
       />
     ))
     const top = container.querySelector('.pod-metrics')!
-    // The pod's CPU bar gauges against the host node (no pod lim/req), its fill stacked by container.
     expect(top.querySelector('.metric-sublabel')?.textContent).toBe('Node')
     expect(top.querySelector('.metric-fill-stack')).toBeTruthy()
     expect([...container.querySelectorAll('.metric-legend-item')].map((e) => e.textContent?.trim())).toEqual(['app', 'sidecar'])
@@ -195,9 +183,6 @@ describe('ResourceSummary container status dots', () => {
     flush()
     expect(reading()).toBe('5m / 70m')
   })
-  // The legend is also a filter: clicking a container drops it from the gauge, and the fill AND the
-  // ceiling regauge against the rest — bounds SUBTRACTED from the pod total (never re-summed from the
-  // shown), so an unmetered-but-bounded container the breakdown can't see still counts.
   it('clicking a legend container hides it and regauges the fill and ceiling against the rest', () => {
     const mi = 1024 * 1024
     const { container } = render(() => (
@@ -221,14 +206,13 @@ describe('ResourceSummary container status dots', () => {
       />
     ))
     const cpu = () => container.querySelector('.metric-group .metric-val')?.textContent?.replace(/\s+/g, ' ').trim()
-    expect(cpu()).toBe('300m / 600m') // unfiltered: the full summed limit
+    expect(cpu()).toBe('300m / 600m')
     const sidecar = [...container.querySelectorAll('.metric-legend-item')].find((e) => e.textContent?.trim() === 'sidecar') as HTMLElement
-    expect(sidecar.tagName).toBe('BUTTON') // a filterable legend item is a button
+    expect(sidecar.tagName).toBe('BUTTON')
     sidecar.click()
     flush()
     expect(sidecar.classList.contains('legend-off')).toBe(true)
     expect(sidecar.getAttribute('aria-pressed')).toBe('false')
-    // sidecar's 100m limit and 50m usage lifted out: app alone, 250m of 500m.
     expect(cpu()).toBe('250m / 500m')
   })
   it('keeps a container in its legend color when it is the only one drawn', () => {
@@ -269,13 +253,11 @@ describe('ResourceSummary container status dots', () => {
     item('sidecar').click()
     flush()
     expect(item('sidecar').classList.contains('legend-off')).toBe(true)
-    item('app').click() // hiding the last shown one would empty the gauge → refused
+    item('app').click()
     expect(item('app').classList.contains('legend-off')).toBe(false)
     expect(container.querySelector('.metric-group')).toBeTruthy()
   })
   it('does not make the synthetic "not yet attributed" segment a toggle', () => {
-    // The rest segment has no bound to subtract, so hiding it would shrink the fill without moving the
-    // ceiling — it stays an inert label while the real containers are buttons.
     const { container } = render(() => (
       <ResourceSummary
         node={{
@@ -294,17 +276,14 @@ describe('ResourceSummary container status dots', () => {
     expect(legend.find((e) => e.textContent?.trim() === 'app')?.tagName).toBe('BUTTON')
     expect(legend.find((e) => e.textContent?.trim() === 'not yet attributed')?.tagName).toBe('SPAN')
   })
-  // The restart count alone reads identically for ancient history and an active crashloop —
-  // the age of the LAST restart is what makes "↻ N" interpretable.
   it('dates the restart count when the last exit time is known', () => {
-    // +60s past the 2h boundary: useNow()'s clock is a hair behind this test's Date.now(), and an
-    // exact 2h offset floors to "1h" on that hair.
+    // 60 s more than 2 h, because the app clock is slightly behind Date.now().
     const twoHoursAgo = new Date(Date.now() - (2 * 3600 + 60) * 1000).toISOString()
     const { container } = render(() => (
       <ResourceSummary
         node={podWith([
           { name: 'app', ready: true, state: 'Running', restarts: 3, lastRestartAt: twoHoursAgo },
-          { name: 'sidecar', ready: true, state: 'Running', restarts: 1 }, // no time known → bare count
+          { name: 'sidecar', ready: true, state: 'Running', restarts: 1 },
         ])}
         {...base}
       />
@@ -321,14 +300,11 @@ describe('ResourceSummary container status dots', () => {
     const state = container.querySelector('.container-state')!
     expect(state.textContent).toBe('Running · not ready')
     expect(state.getAttribute('title')).toContain('readiness probe')
-    // A ready container carries no suffix — the words appear only when something is wrong.
     const { container: ok } = render(() => (
       <ResourceSummary node={podWith([{ name: 'main', ready: true, state: 'Running' }])} {...base} />
     ))
     expect(ok.querySelector('.container-state')?.textContent).toBe('Running')
   })
-  // Init containers run once then sit "Completed" forever; once they've ALL finished they're noise on
-  // a healthy pod, so the section folds to its summary by default (still expandable).
   it('collapses the init-containers section by default once every init step has completed', () => {
     const { container } = render(() => (
       <ResourceSummary
@@ -340,15 +316,12 @@ describe('ResourceSummary container status dots', () => {
         {...base}
       />
     ))
-    // The init group is a <details> collapsed by default (no `open`), labelled "done".
     const init = container.querySelector('.container-group-init') as HTMLDetailsElement
     expect(init?.tagName.toLowerCase()).toBe('details')
     expect(init.hasAttribute('open')).toBe(false)
     expect(init.querySelector('summary')).toBeTruthy()
     expect(init.querySelector('.container-group-note')?.textContent).toBe('done')
-    // Both done init cards stay in the DOM (expand to inspect); CSS hides them while closed.
     expect(init.querySelectorAll('.container-card').length).toBe(2)
-    // The "App containers" section is never collapsible — a plain div, always shown.
     const appGroup = [...container.querySelectorAll('.container-group')].find((g) => !g.classList.contains('container-group-init'))!
     expect(appGroup.tagName.toLowerCase()).toBe('div')
   })
@@ -357,13 +330,12 @@ describe('ResourceSummary container status dots', () => {
       <ResourceSummary
         node={podWith([
           { name: 'setup', ready: false, state: 'Terminated: Completed', init: true },
-          { name: 'migrate', ready: false, state: 'Running', init: true }, // still working — the reason the pod is down
+          { name: 'migrate', ready: false, state: 'Running', init: true },
           { name: 'app', ready: false, state: 'Waiting: PodInitializing' },
         ])}
         {...base}
       />
     ))
-    // Not all init steps are done → the section stays a plain expanded div, never folded away.
     expect(container.querySelector('.drawer-containers .container-group-init')).toBeNull()
     const initGroup = [...container.querySelectorAll('.container-group')].find(
       (g) => g.querySelector('.container-group-head')?.textContent?.startsWith('Init'),
@@ -389,32 +361,24 @@ describe('ResourceSummary pod usage gauges', () => {
     const rows = container.querySelectorAll('.pod-metrics .metric-row')
     expect(rows.length).toBe(4)
     expect([...rows].map((r) => r.querySelector('.metric-sublabel')?.textContent)).toEqual(['Lim', 'Req', 'Lim', 'Req'])
-    // Both CPU bars show the SAME usage (120m), gauged against the limit (500m) then the request (100m).
     expect(rows[0].querySelector('.metric-val b')?.textContent).toBe('120m')
     expect(rows[0].textContent).toContain('Lim')
     expect(rows[0].textContent).toContain('/ 500m')
-    expect(rows[1].querySelector('.metric-val b')?.textContent).toBe('120m') // usage again, not the request
+    expect(rows[1].querySelector('.metric-val b')?.textContent).toBe('120m')
     expect(rows[1].textContent).toContain('/ 100m')
-    // A pod with no per-container breakdown (the wire omits a 1-container one) stays a plain fill —
-    // there's nothing to split, so no stacked segments or legend.
     expect(container.querySelector('.metric-fill-stack')).toBeNull()
     expect(container.querySelector('.metric-legend')).toBeNull()
   })
   it('sizes each bar to its bound and hatches the overshoot when usage runs past a shorter bound', () => {
-    // CPU 120m, limit 500m, request 100m → groupMax 500. The fill (0.24) is the SAME on both bars; the
-    // bars differ in TRACK LENGTH: the Lim track spans the full scale (limit IS the group max), the Req
-    // track only 0.2 (100m / 500m). Usage is under the limit but over the (shorter) request.
+    // CPU usage is 120m, the limit is 500m, and the request is 100m. The scale ends at the limit.
     const usage = { cpuMilli: 120, memBytes: 100 * 1024 * 1024 }
     const { container } = render(() => <ResourceSummary node={pod} {...base} usage={usage} />)
     const rows = container.querySelectorAll('.pod-metrics .metric-row')
-    // Both bars carry one fill; equal usage ⇒ equal fill width (24%).
     expect((rows[0].querySelector('.metric-fill') as HTMLElement).style.width).toBe('24%')
     expect((rows[1].querySelector('.metric-fill') as HTMLElement).style.width).toBe('24%')
-    // Track length encodes the bound: the Lim bar reaches the full scale; the Req bar's track stops at
-    // its 0.2 ceiling — except the usage bursts past it, so the track extends to the fill (24%).
+    // The usage is above the request, so the Req track extends to the usage.
     expect((rows[0].querySelector('.metric-track') as HTMLElement).style.width).toBe('100%')
     expect((rows[1].querySelector('.metric-track') as HTMLElement).style.width).toBe('24%')
-    // Lim bar: usage under the limit → no overshoot hatch. Req bar: usage over the request → hatched.
     expect(rows[0].querySelector('.metric-burst')).toBeNull()
     expect(rows[1].querySelector('.metric-burst')).toBeTruthy()
   })
@@ -425,8 +389,8 @@ describe('ResourceSummary pod usage gauges', () => {
     ))
     const cpu = container.querySelector('.pod-metrics .metric-row')!
     expect(cpu.querySelector('.metric-sublabel')?.textContent).toBe('Node')
-    expect(cpu.querySelector('.metric-bar.unconstrained')).toBeNull() // it IS gauged — against the node
-    expect(cpu.textContent).toContain('/ 4') // 4000m → 4 cores, the ceiling (sublabel 'Node' names it)
+    expect(cpu.querySelector('.metric-bar.unconstrained')).toBeNull()
+    expect(cpu.textContent).toContain('/ 4')
   })
   it('shows a dashed unconstrained track when there is no bound and no host capacity at all', () => {
     const noBounds: KNode = { id: 'p3', kind: 'Pod', name: 'web-3', health: 'Healthy' }
@@ -437,16 +401,13 @@ describe('ResourceSummary pod usage gauges', () => {
     expect(cpu.textContent).toContain('unset')
   })
   it('shows the bars (empty) from spec bounds even without metrics, but nothing for an unrelated kind', () => {
-    // No usage feed, but the pod's limit/request are known from its spec — the bounds are still worth
-    // showing (empty bars), so the operator sees them even when metrics-server is down.
     const { container } = render(() => <ResourceSummary node={pod} {...base} />)
     const rows = container.querySelectorAll('.pod-metrics .metric-row')
     expect(rows.length).toBe(4)
-    expect([...rows].every((r) => r.querySelector('.metric-fill') === null)).toBe(true) // empty, no fill
-    // Track length still encodes the relative bounds without metrics: Lim spans the full scale, Req is
-    // its fraction (CPU 100m/500m = 20%, Mem 256Mi/512Mi = 50%).
+    expect([...rows].every((r) => r.querySelector('.metric-fill') === null)).toBe(true)
+    // CPU is 100m of 500m, and memory is 256Mi of 512Mi.
     expect([...rows].map((r) => (r.querySelector('.metric-track') as HTMLElement).style.width)).toEqual(['100%', '20%', '100%', '50%'])
-    expect(rows[0].textContent).toContain('/ 500m') // the bound still reads
+    expect(rows[0].textContent).toContain('/ 500m')
     cleanup()
     const svc: KNode = { id: 's', kind: 'Service', name: 'web', health: 'Healthy' }
     const withUsage = render(() => <ResourceSummary node={svc} {...base} usage={{ cpuMilli: 50 }} />)
@@ -470,15 +431,11 @@ describe('ResourceSummary pod usage gauges', () => {
     const { container } = render(() => <ResourceSummary node={dep} {...base} workloadUsage={workloadUsage} />)
     const rows = container.querySelectorAll('.pod-metrics .metric-row')
     expect(rows.length).toBe(4)
-    // CPU Lim bar: summed usage (240m) against the summed limit (1 core) → "0.24 / 1 lim".
     expect(rows[0].querySelector('.metric-val b')?.textContent).toBe('0.24')
     expect(rows[0].textContent).toContain('/ 1')
-    expect(rows[1].textContent).toContain('/ 0.2') // summed request as the Req ceiling
+    expect(rows[1].textContent).toContain('/ 0.2')
     expect(container.querySelector('.metric-caption')?.textContent).toBe('summed across 3 pods')
   })
-  // The workload gauge's fill splits one share per POD by default — replicas should pull even
-  // weight, so an uneven segment IS the finding — named like the topology names them ("…-suffix").
-  // A toggle regroups the same fill per container NAME fleet-wide, and the choice persists.
   it('splits the workload fill by pod by default, with a persisted toggle to per-container', () => {
     localStorage.removeItem('kd:workloadGaugeBy')
     const mi = 1024 * 1024
@@ -503,11 +460,8 @@ describe('ResourceSummary pod usage gauges', () => {
     const { container } = render(() => <ResourceSummary node={dep} {...base} workloadUsage={workloadUsage} />)
     const segs = () => [...container.querySelectorAll('.metric-fill-stack')][0].querySelectorAll('.metric-seg')
     expect([...segs()].map((s) => s.getAttribute('title'))).toEqual(['…-aaaaa · 100m', '…-bbbbb · 200m'])
-    // The screen-reader label names the split it describes — these segments are pods, not containers.
     expect(container.querySelector('.metric-fill-stack')?.getAttribute('aria-label')).toBe('per pod: …-aaaaa 100m, …-bbbbb 200m')
-    // No container cards follow a workload gauge, so a legend names the colours (not hover-only).
     expect([...container.querySelectorAll('.metric-legend-item')].map((l) => l.textContent)).toEqual(['…-aaaaa', '…-bbbbb'])
-    // Regroup per container: same fill, different split — and the habit sticks across drawers.
     const btn = [...container.querySelectorAll('.gauge-group-btn')].find((b) => b.textContent === 'by container')!
     expect(btn.getAttribute('aria-pressed')).toBe('false')
     fireEvent.click(btn)
@@ -516,14 +470,11 @@ describe('ResourceSummary pod usage gauges', () => {
     expect(localStorage.getItem('kd:workloadGaugeBy')).toBe('container')
     localStorage.removeItem('kd:workloadGaugeBy')
   })
-  // A breakdown that undercounts the total (a mid-rollout pod counted in the sum but reporting no
-  // per-container split) must NOT stretch to fill the bar — the shortfall becomes an explicit dim
-  // "not yet attributed" segment.
   it('stacks the per-container split with an explicit segment for unattributed usage', () => {
     localStorage.setItem('kd:workloadGaugeBy', 'container')
     const dep: KNode = { id: 'd3', kind: 'Deployment', name: 'web', health: 'Healthy' }
     const workloadUsage = {
-      // totals include a third, breakdown-less pod: 300m total vs 250m attributed
+      // The total includes a third Pod without a breakdown, so only 250m of the 300m has an owner.
       usage: {
         cpuMilli: 300,
         memBytes: 600 * 1024 * 1024,
@@ -551,11 +502,8 @@ describe('ResourceSummary pod usage gauges', () => {
     expect(legend.map((l) => l.textContent)).toEqual(['app', 'sidecar', 'not yet attributed'])
     localStorage.removeItem('kd:workloadGaugeBy')
   })
-  // The workload rollup is filterable too: hide a replica (by pod) or a container name (by container),
-  // and the summed fill + ceiling regauge against the rest — the same subtract-the-hidden recompute as
-  // the pod gauge, over the workload totals.
   it('filters the workload gauge by replica and by container, regauging the summed ceiling', () => {
-    localStorage.removeItem('kd:workloadGaugeBy') // default: by pod
+    localStorage.removeItem('kd:workloadGaugeBy')
     const dep: KNode = { id: 'd9', kind: 'Deployment', name: 'web', health: 'Healthy' }
     const workloadUsage = {
       usage: { cpuMilli: 300, containers: [{ name: 'app', cpuMilli: 250 }, { name: 'sidecar', cpuMilli: 50 }] },
@@ -577,14 +525,11 @@ describe('ResourceSummary pod usage gauges', () => {
         ?.textContent?.replace(/\s+/g, ' ')
         .trim()
     const click = (name: string) => fireEvent.click([...container.querySelectorAll('.metric-legend-item')].find((e) => e.textContent?.trim() === name)!)
-    // By pod: both replicas summed; hiding …-bbbbb lifts its 100m usage + 200m limit out.
     expect(limVal()).toBe('300m / 600m')
     click('…-bbbbb')
     expect(limVal()).toBe('200m / 400m')
-    // Flip to by container — a different split, so the replica filter no longer applies (full gauge).
     fireEvent.click([...container.querySelectorAll('.gauge-group-btn')].find((b) => /container/i.test(b.textContent ?? ''))!)
     expect(limVal()).toBe('300m / 600m')
-    // By container: hiding the sidecar lifts its summed 100m limit (and 50m usage).
     click('sidecar')
     expect(limVal()).toBe('250m / 500m')
     localStorage.removeItem('kd:workloadGaugeBy')
@@ -634,17 +579,16 @@ describe('ResourceSummary pod usage gauges', () => {
       allocatable: { cpuMilli: 3800, memBytes: 7 * 1024 * 1024 * 1024 },
       capacityRes: { cpuMilli: 4000, memBytes: 8 * 1024 * 1024 * 1024 },
     }
-    // CPU usage 3900m: under the 4000m capacity (Cap) but past the 3800m allocatable (Alloc), so the
-    // Alloc bar bursts past its ceiling while the Cap bar does not.
+    // 3900m is under the capacity of 4000m, but above the allocatable 3800m.
     const { container } = render(() => (
       <ResourceSummary node={node} {...base} usage={{ cpuMilli: 3900, memBytes: 2 * 1024 * 1024 * 1024 }} />
     ))
     const rows = container.querySelectorAll('.pod-metrics .metric-row')
     expect(rows.length).toBe(4)
     expect([...rows].map((r) => r.querySelector('.metric-sublabel')?.textContent)).toEqual(['Cap', 'Alloc', 'Cap', 'Alloc'])
-    expect(rows[0].textContent).toContain('3.9 / 4') // cores, capacityRes drives the unit (sublabel 'Cap' names the bound)
-    expect(rows[0].querySelector('.metric-burst')).toBeNull() // under capacity → no overshoot
-    expect(rows[1].querySelector('.metric-burst')).toBeTruthy() // past allocatable → fill runs past the Alloc ceiling
+    expect(rows[0].textContent).toContain('3.9 / 4')
+    expect(rows[0].querySelector('.metric-burst')).toBeNull()
+    expect(rows[1].querySelector('.metric-burst')).toBeTruthy()
   })
 })
 
@@ -659,10 +603,7 @@ describe('ResourceSummary service selector', () => {
     const chip = container.querySelector('.drawer-ports .port-addr.port-caution')
     expect(chip?.textContent).toContain('selector')
     expect(chip?.textContent).toContain('app=web, tier=frontend')
-    // 0 endpoints → the selector is the suspect, so it carries the caution tint (same idiom as PDB "0").
     expect(chip).toBeTruthy()
-    // The selector is a terminal-paste target (`kubectl get pods -l …`), so it carries a CopyButton —
-    // the same idiom as the clusterIP/image rows (Repetition).
     expect(chip?.querySelector('.copy-btn')).toBeTruthy()
   })
   it('shows the selector without the caution tint when the Service has ready backends', () => {
@@ -678,9 +619,6 @@ describe('ResourceSummary service selector', () => {
 
 describe('ResourceSummary external address', () => {
   it('explains a pending LoadBalancer address (caution tint + why, no copy button)', () => {
-    // "pending" is the server's placeholder for a LoadBalancer with no assigned ingress — it is not
-    // an address, so it must not read like one: caution tint, an explanatory title (provisioning vs
-    // a cluster with no LB controller), and no copy affordance for a non-pasteable value.
     const svc: KNode = {
       id: 's3', kind: 'Service', name: 'lb', health: 'Healthy',
       clusterIP: '10.0.0.3', externalIP: 'pending',
@@ -704,8 +642,6 @@ describe('ResourceSummary external address', () => {
     expect(ext.querySelector('.copy-btn')).toBeTruthy()
   })
   it('explains the "headless" address sentinel and offers no copy for it', () => {
-    // "headless" is a sentinel like the LB "pending": jargon, not a pasteable address, so it gets an
-    // explanatory title and no copy button, while a real cluster IP keeps both.
     const headless: KNode = {
       id: 's5', kind: 'Service', name: 'hl', health: 'Healthy', clusterIP: 'headless',
     }
@@ -727,10 +663,6 @@ describe('ResourceSummary external address', () => {
 
 describe('ResourceSummary labels', () => {
   it('renders labels in a collapsed-by-default <details> (a Pod can carry 20+ operator-internal labels)', () => {
-    // The drawer must not lead with a wall of labels — they live behind a "Labels · N" disclosure that
-    // is closed until the operator asks. The CSS hides the chips while closed; the DOM contract that
-    // enables it is the <details> having NO `open` attribute. Regression guard: a stray `open` (or
-    // dropping the <details>) brings the noise wall back.
     const node: KNode = {
       id: 'p', kind: 'Pod', name: 'es-0', health: 'Healthy',
       labels: { 'app.kubernetes.io/name': 'es', 'node-data': 'true', 'node-master': 'true' },
@@ -738,7 +670,7 @@ describe('ResourceSummary labels', () => {
     const { container } = render(() => <ResourceSummary node={node} {...base} />)
     const details = container.querySelector('details.drawer-labels')
     expect(details).toBeTruthy()
-    expect(details?.hasAttribute('open')).toBe(false) // collapsed by default
+    expect(details?.hasAttribute('open')).toBe(false)
     expect(details?.querySelector('summary')?.textContent).toBe('Labels · 3')
     expect(details?.querySelectorAll('.label-chip')).toHaveLength(3)
   })
@@ -765,7 +697,6 @@ describe('ResourceSummary data keys', () => {
     const { container } = render(() => <ResourceSummary node={node} {...base} />)
     const typeRow = container.querySelector('.route-row.secret-type')
     expect(typeRow?.textContent).toContain('kubernetes.io/tls')
-    // only names + sizes — the rendered summary must not leak a value-looking blob
     expect(container.querySelectorAll('.route-row.data-key')).toHaveLength(2)
   })
 
@@ -784,8 +715,7 @@ describe('ResourceSummary data keys', () => {
     const { container } = render(() => <ResourceSummary node={node} {...base} />)
     const chip = [...container.querySelectorAll('.port-addr')].find((c) => c.textContent?.includes('node selector'))!
     expect(chip.textContent).toContain('gpu=true')
-    expect(chip.classList.contains('port-caution')).toBe(true) // 0/0 → the selector is the suspect
-    // Scheduled somewhere → informational, no caution tint.
+    expect(chip.classList.contains('port-caution')).toBe(true)
     const ok = render(() => (
       <ResourceSummary node={{ ...node, id: 'ds2', status: '3/3' }} {...base} />
     ))
@@ -817,7 +747,7 @@ describe('ResourceSummary batch', () => {
     expect(text).toContain('last run')
     expect(text).toContain('ago')
     expect(text).toContain('active')
-    expect(container.querySelector('.port-failed')).toBeNull() // no failures → no failed chip
+    expect(container.querySelector('.port-failed')).toBeNull()
   })
 
   it('flags a Job\'s failed count with the degraded-coloured chip', () => {
@@ -839,7 +769,7 @@ describe('ResourceSummary Certificate', () => {
     const { container } = render(() => <ResourceSummary node={node} {...base} />)
     const text = container.querySelector('.drawer-ports')?.textContent ?? ''
     expect(text).toContain('*.shop.example.com')
-    expect(text).toMatch(/in 8[34]d/) // ~84d out, allowing the render clock to tick past the boundary
+    expect(text).toMatch(/in 8[34]d/) // the clock can tick past a day boundary
     expect(text).toContain('letsencrypt-prod')
   })
 
@@ -859,7 +789,7 @@ describe('ResourceSummary Certificate', () => {
     const { container } = render(() => <ResourceSummary node={node} {...base} />)
     const text = container.querySelector('.drawer-ports')?.textContent ?? ''
     expect(text).toContain('expired')
-    expect(text).not.toContain('in 0s') // never the nonsense future-zero on an already-expired cert
+    expect(text).not.toContain('in 0s')
     expect(container.querySelector('.port-failed')).not.toBeNull()
   })
 })
@@ -874,7 +804,7 @@ describe('ResourceSummary Issuer', () => {
 
     const staging: KNode = { id: 'i2', kind: 'Issuer', name: 'le-staging', health: 'Healthy', issuerConfig: "ACME · Let's Encrypt (staging — untrusted)" }
     const { container: c2 } = render(() => <ResourceSummary node={staging} {...base} />)
-    expect(c2.querySelector('.port-caution')).not.toBeNull() // untrusted staging must stand out
+    expect(c2.querySelector('.port-caution')).not.toBeNull()
   })
 })
 
@@ -889,7 +819,7 @@ describe('ResourceSummary PDB', () => {
     expect(text).toContain('min 2')
     expect(text).toContain('can disrupt')
     expect(text).toContain('1')
-    expect(container.querySelector('.port-caution')).toBeNull() // 1 allowed → no caution
+    expect(container.querySelector('.port-caution')).toBeNull()
   })
 
   it('flags 0 allowed disruptions with the caution chip (a drain would block)', () => {
@@ -932,8 +862,6 @@ describe('ResourceSummary HPA', () => {
 
 describe('ResourceSummary ArgoCD Application', () => {
   it('shows the deploy destination and synced revision as labelled chips', () => {
-    // kd's graph is namespace-scoped: the dest chip is the pointer from the argocd namespace to
-    // where the app's workloads (and their trouble) actually live; rev answers "what's deployed".
     const app: KNode = {
       id: 'a', kind: 'Application', name: 'shop', health: 'Progressing',
       appDest: 'team-a', appRevision: '01234567',
@@ -943,7 +871,7 @@ describe('ResourceSummary ArgoCD Application', () => {
     expect(chips.find((c) => c.textContent?.includes('dest'))?.textContent).toContain('team-a')
     const rev = chips.find((c) => c.textContent?.includes('rev'))
     expect(rev?.textContent).toContain('01234567')
-    expect(rev?.querySelector('.copy-btn')).toBeTruthy() // a revision is a git-log paste target
+    expect(rev?.querySelector('.copy-btn')).toBeTruthy()
   })
 })
 
@@ -996,16 +924,13 @@ describe('ResourceSummary Node', () => {
 
 describe('ResourceSummary StorageClass', () => {
   it('shows reclaim, binding, and an expandable flag as policy chips (provisioner is the hero status)', () => {
-    // The provisioner moved to the hero status (storageClassSummary) so it reads as the headline,
-    // not one chip among equals — see internal/kube/graph TestStorageClassSummary. The chips carry
-    // only the policy details now.
     const node: KNode = {
       id: 'sc', kind: 'StorageClass', name: 'gp3', health: 'Healthy',
       provisioner: 'ebs.csi.aws.com', reclaimPolicy: 'Retain', volumeBinding: 'WaitForFirstConsumer', expandable: true,
     }
     const { container } = render(() => <ResourceSummary node={node} {...base} />)
     const text = container.querySelector('.drawer-ports')?.textContent ?? ''
-    expect(text).not.toContain('ebs.csi.aws.com') // provisioner is the status headline, not a chip
+    expect(text).not.toContain('ebs.csi.aws.com')
     expect(text).toContain('Retain')
     expect(text).toContain('WaitForFirstConsumer')
     expect([...container.querySelectorAll('.port-chip')].some((c) => c.textContent === 'expandable')).toBe(true)
@@ -1069,8 +994,6 @@ describe('isFloatingImageTag', () => {
 })
 
 describe('ImageRef digest display', () => {
-  // 64 hex chars of digest dominate a card (3 wrapped lines of noise for 8 chars of identity).
-  // The DISPLAY truncates; identity stays intact on hover (title) and on Copy (full ref).
   it('truncates a rendered sha256 digest to its first 8 hex chars', () => {
     const digest = 'a'.repeat(64)
     const img = `registry.example.com/team/app:v1@sha256:${digest}`
@@ -1078,7 +1001,7 @@ describe('ImageRef digest display', () => {
       <ResourceSummary node={{ id: 'p', kind: 'Pod', name: 'x', health: 'Healthy', images: [img] }} {...base} />
     ))
     expect(container.querySelector('.image-ref-tag')?.textContent).toBe('@sha256:aaaaaaaa…')
-    expect(container.querySelector('.drawer-image')?.getAttribute('title')).toBe(img) // full ref on hover
+    expect(container.querySelector('.drawer-image')?.getAttribute('title')).toBe(img)
   })
   it('leaves plain tags untouched', () => {
     const { container } = render(() => (

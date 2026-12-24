@@ -4,9 +4,7 @@ import { createSignal, createStore, flush, Loading, reconcile } from 'solid-js'
 import DetailDrawer from './DetailDrawer'
 import type { KNode } from '../types'
 
-// The drawer opens an EventSource for the events feed (always) and LogViewer opens one for logs
-// (loggable kinds). This tracked stub lets a test find the events stream by URL and emit its
-// `events` / `error` frames the way the server does; the manifest still loads over fetch.
+// Replaces the events and log streams. A test finds a stream by its URL and emits frames on it.
 let eventSources: FakeEventSource[] = []
 class FakeEventSource {
   url: string
@@ -27,10 +25,8 @@ class FakeEventSource {
   close() {}
 }
 const eventStream = () => eventSources.find((es) => es.url.includes('/events/stream'))!
-// Deliver an events payload the way the server's `events` SSE frame does.
 const emitEvents = (list: unknown[]) => eventStream().emit('events', { events: list })
 
-// Stub the network so the manifest resolves without a server; events arrive via emitEvents.
 beforeEach(() => {
   eventSources = []
   vi.stubGlobal('EventSource', FakeEventSource)
@@ -49,16 +45,12 @@ const configMap: KNode = {
   name: 'settings',
   namespace: 'shop',
   health: 'Healthy',
-  // 3 days + a margin: ages off the shared app clock (captured at import, a hair before render), so an
-  // exactly-3-day fixture could tip to "2d". The margin keeps it unambiguously in the "3d" bucket.
+  // One hour more than 3 days, because the app clock starts slightly before this line.
   createdAt: new Date(Date.now() - (3 * 86400_000 + 3600_000)).toISOString(),
 }
 
 describe('DetailDrawer', () => {
   it('deleted: stays open on the last-known node with an explicit banner; absent otherwise', () => {
-    // The inspected resource vanished mid-investigation (rollout replaced the pod): the drawer
-    // must NOT silently close — it shows a terminal banner over the last-known facts, announced
-    // via a live region.
     const deleted = render(() => (
       <DetailDrawer ctx="test-ctx" node={configMap} deleted={true} onClose={() => {}} />
     ))
@@ -74,10 +66,7 @@ describe('DetailDrawer', () => {
   })
 
   it('renders immediately while the events stream has not delivered yet (no suspending read of the events feed)', async () => {
-    // The events feed is an SSE signal, not a suspending resource, so a not-yet-delivered stream can't
-    // hold App's OUTER <Loading> (the cause of the old "drawer re-opens every few seconds" flicker,
-    // when a suspending events() read above the panel re-suspended the boundary on every 8s poll). The
-    // drawer shows immediately with the events panel on its own "loading…" state; never emit here.
+    // A read that waits for the events would suspend the outer <Loading> and hide the drawer.
     const { container } = render(() => (
       <Loading fallback={<div class="outer-fallback" />}>
         <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />
@@ -86,16 +75,12 @@ describe('DetailDrawer', () => {
     await vi.waitFor(() => expect(container.querySelector('aside.drawer')).toBeTruthy())
     expect(container.querySelector('.outer-fallback')).toBeNull()
     expect(container.querySelector('.drawer-name')?.textContent).toContain('settings')
-    // The events panel sits on its own loading state, contained — the drawer is fully usable.
     expect(container.querySelector('.events-panel .drawer-loading')?.textContent).toContain('loading')
   })
 
   it('does not refetch when the node object identity churns but the resource is unchanged (flap fix)', async () => {
-    // A background poll (the cluster-wide capacity feed) rebuilds the graph nodes every few seconds,
-    // handing the drawer a NEW object for the SAME logical resource. The resource key must stay
-    // reference-stable across those churns, or the manifest refetches → the outer boundary
-    // re-suspends → the drawer DOM re-inserts and replays its slide-in ("the sidebar re-opens every
-    // few seconds"). A genuine navigation (different kind/name) must still refetch.
+    // The capacity poll passes a new object for the same resource. If that changed the key, the drawer
+    // would replay its slide-in on every poll.
     const manifestFetches: string[] = []
     vi.stubGlobal('fetch', (url: string) => {
       manifestFetches.push(url)
@@ -105,14 +90,12 @@ describe('DetailDrawer', () => {
     render(() => <DetailDrawer ctx="test-ctx" node={node()} onClose={() => {}} />)
     await vi.waitFor(() => expect(manifestFetches.length).toBeGreaterThanOrEqual(1))
     const initial = manifestFetches.length
-    const streams = eventSources.length // the events stream must not be re-opened on a churn either
-    // Same resource, fresh object identity (what a poll does) → key stays stable, no refetch/resubscribe.
+    const streams = eventSources.length
     setNode({ ...configMap })
     flush()
     await new Promise((r) => setTimeout(r, 0))
     expect(manifestFetches.length).toBe(initial)
     expect(eventSources.length).toBe(streams)
-    // Sanity: a real navigation to a different resource DOES re-key, refetch, and re-open the stream.
     setNode({ ...configMap, id: 'cm2', name: 'other' })
     flush()
     await vi.waitFor(() => expect(manifestFetches.length).toBe(initial + 1))
@@ -151,15 +134,12 @@ describe('DetailDrawer', () => {
     expect(list.getAttribute('role')).toBe('tablist')
     const tabBtns = [...container.querySelectorAll('.drawer-tabs button')] as HTMLButtonElement[]
     expect(tabBtns.every((b) => b.getAttribute('role') === 'tab')).toBe(true)
-    // ConfigMap defaults to Manifest. The selected tab is the sole tab stop (tabindex 0); the rest
-    // are -1 so Tab doesn't land on every tab (roving), and aria-selected mirrors the active state.
     const manifest = tabBtns.find((b) => b.textContent?.trim() === 'Manifest')!
     const events = tabBtns.find((b) => b.textContent?.trim() === 'Events')!
     expect(manifest.getAttribute('aria-selected')).toBe('true')
     expect(events.getAttribute('aria-selected')).toBe('false')
     expect(manifest.tabIndex).toBe(0)
     expect(events.tabIndex).toBe(-1)
-    // Each tab points at its panel, and the panel points back — so a screen reader pairs them.
     const panel = container.querySelector(`#${manifest.getAttribute('aria-controls')}`)!
     expect(panel.getAttribute('role')).toBe('tabpanel')
     expect(panel.getAttribute('aria-labelledby')).toBe(manifest.id)
@@ -169,29 +149,27 @@ describe('DetailDrawer', () => {
     const { container } = render(() => <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />)
     const list = container.querySelector('.drawer-tabs')!
     const active = () => container.querySelector('.drawer-tabs button.active')?.textContent?.trim()
-    expect(active()).toBe('Manifest') // tabs = [Events, Manifest], non-loggable defaults to Manifest
+    expect(active()).toBe('Manifest')
     list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     flush()
-    expect(active()).toBe('Events') // wraps forward past the end
+    expect(active()).toBe('Events')
     list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
     flush()
-    expect(active()).toBe('Manifest') // wraps backward
+    expect(active()).toBe('Manifest')
     list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
     flush()
-    expect(active()).toBe('Events') // first
+    expect(active()).toBe('Events')
     list.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
     flush()
-    expect(active()).toBe('Manifest') // last
+    expect(active()).toBe('Manifest')
   })
 
   it('renders a back button only when canBack is true and routes its click to onBack', async () => {
-    // Without canBack, no back button is rendered.
     const { container, unmount } = render(() => (
       <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />
     ))
     expect(container.querySelector('.drawer-back')).toBeFalsy()
     unmount()
-    // With canBack=true and an onBack callback, the button is rendered and clicking calls onBack.
     const onBack = vi.fn()
     const { container: c2 } = render(() => (
       <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} canBack={true} onBack={onBack} />
@@ -209,9 +187,7 @@ describe('DetailDrawer', () => {
     const { container } = render(() => (
       <DetailDrawer ctx="test-ctx" node={node()} onClose={() => {}} />
     ))
-    // The drawer mounts empty; the tab-default effect must not latch onto Manifest.
     expect(container.querySelector('.drawer-tabs')).toBeFalsy()
-    // Open the Pod from a closed state → Logs, not Manifest.
     setNode(pod)
     flush()
     await Promise.resolve()
@@ -226,9 +202,7 @@ describe('DetailDrawer', () => {
       <DetailDrawer ctx="test-ctx" node={node()} onClose={() => {}} />
     ))
     const active = () => container.querySelector('.drawer-tabs button.active')?.textContent?.trim()
-    // Fresh open of a Pod defaults to Logs.
     expect(active()).toBe('Logs')
-    // Operator switches to Manifest, then clicks an owner chip to a different resource.
     const manifestTab = [...container.querySelectorAll('.drawer-tabs button')].find((b) => b.textContent?.trim() === 'Manifest') as HTMLButtonElement
     manifestTab.click()
     flush()
@@ -236,12 +210,10 @@ describe('DetailDrawer', () => {
     setNode(podB)
     flush()
     await Promise.resolve()
-    // Navigation (drawer stayed open) keeps the operator's chosen tab.
     expect(active()).toBe('Manifest')
   })
 
   it('offers a left-edge resize handle only when resizing is wired and the panel is compact', () => {
-    // No resize props → no handle (callers/tests that don't wire resizing).
     const bare = render(() => <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />)
     expect(bare.container.querySelector('.drawer-resizer')).toBeNull()
     bare.unmount()
@@ -263,13 +235,10 @@ describe('DetailDrawer', () => {
     const handle = container.querySelector('.drawer-resizer') as HTMLElement
     expect(handle).toBeTruthy()
     expect(handle.getAttribute('role')).toBe('separator')
-    // Values are viewport PERCENTAGES (App sizes the drawer as a vw fraction so it scales on wide
-    // screens), so the keyboard nudge steps in percentage points.
     expect(handle.getAttribute('aria-valuenow')).toBe('45')
     expect(handle.getAttribute('aria-valuemin')).toBe('15')
     expect(handle.getAttribute('aria-valuemax')).toBe('50')
-    // Handle is on the LEFT edge → ← widens, → narrows; Home/End jump to min/max (each computed from
-    // the static 45 prop, since App — not the component — owns the width signal).
+    // ← widens, because the handle is on the left edge. Every key starts from the fixed prop 45.
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
     flush()
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
@@ -279,11 +248,9 @@ describe('DetailDrawer', () => {
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
     flush()
     expect(calls.to).toEqual([46, 44, 15, 50])
-    // Double-click resets to the default width.
     handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
     flush()
     expect(calls.resets).toBe(1)
-    // Expanding the panel hides the handle — it fills the canvas, so there's no edge to drag.
     ;(container.querySelector('.drawer-fullscreen') as HTMLButtonElement).click()
     flush()
     expect(container.querySelector('.drawer-resizer')).toBeNull()
@@ -310,8 +277,6 @@ describe('DetailDrawer', () => {
     const s = container.querySelector('.drawer-status') as HTMLElement
     expect(s).toBeTruthy()
     expect(s.textContent).toBe('Ready · yellow')
-    // Troubled → health-coloured (contrast), mirroring the card's status text — in the darker TEXT
-    // ink, since the vivid hue fails the light theme's 4.5:1 bar at this size (healthTextColor).
     expect(s.style.color).toBe('var(--progressing-text)')
   })
 
@@ -335,7 +300,7 @@ describe('DetailDrawer', () => {
     const m = container.querySelector('.drawer-message') as HTMLElement
     expect(m).toBeTruthy()
     expect(m.textContent).toBe(msg)
-    expect(m.getAttribute('title')).toBe(msg) // full text on hover even when CSS clamps the display
+    expect(m.getAttribute('title')).toBe(msg)
   })
 
   it('omits the message block when a resource has none (the healthy/common case)', () => {
@@ -363,13 +328,11 @@ describe('DetailDrawer', () => {
     ))
     const chips = [...container.querySelectorAll('.label-chip')] as HTMLButtonElement[]
     expect(chips.length).toBe(2)
-    // Plain click on the 'app' chip copies "app=shop".
     chips[0].click()
     flush()
     await Promise.resolve()
     await Promise.resolve()
     expect(writes).toEqual(['app=shop'])
-    // Shift+click on the 'version' chip copies just "v1.2.3".
     chips[1].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
     flush()
     await Promise.resolve()
@@ -389,8 +352,7 @@ describe('DetailDrawer', () => {
     const btn = getByTitle('Copy share link') as HTMLButtonElement
     btn.click()
     flush()
-    // Two microtask cycles: writeText resolves, then the .copied class is added in the await
-    // continuation. A second await ensures both have flushed before the assertion runs.
+    // One microtask for writeText, and one for the code after `await`.
     await Promise.resolve()
     await Promise.resolve()
     expect(writes).toEqual([window.location.href])
@@ -418,8 +380,6 @@ describe('DetailDrawer', () => {
     const pod: KNode = {
       ...configMap,
       kind: 'Pod',
-      // Currently Running but OOMKilled on its last restart — the reason must show without opening the
-      // manifest, and a clean container must NOT get a spurious "last exit" line.
       containerStatuses: [
         { name: 'app', ready: true, restarts: 1, state: 'Running', lastTerminated: 'OOMKilled (exit 137)' },
         { name: 'sidecar', ready: true, state: 'Running' },
@@ -427,14 +387,11 @@ describe('DetailDrawer', () => {
     }
     const { container } = render(() => <DetailDrawer ctx="test-ctx" node={pod} onClose={() => {}} />)
     const lines = [...container.querySelectorAll('.container-last-terminated')].map((e) => e.textContent?.trim())
-    expect(lines).toHaveLength(1) // only the restarted container, not the clean sidecar
+    expect(lines).toHaveLength(1)
     expect(lines[0]).toBe('last exit: OOMKilled (exit 137)')
   })
 
   it('explains the CrashLoopBackOff + clean-exit contradiction in words', () => {
-    // "It exits successfully, why is it red?" — the batch-script-in-a-Deployment beginner mistake.
-    // Only the crashloop+Completed pairing gets the gloss; a clean exit on a Running container
-    // (previous test) keeps the bare reason.
     const pod: KNode = {
       ...configMap,
       kind: 'Pod',
@@ -451,7 +408,6 @@ describe('DetailDrawer', () => {
     const pod: KNode = {
       ...configMap,
       kind: 'Pod',
-      // Server-side order interleaves init + main; the drawer should re-group so init comes first.
       containerStatuses: [
         { name: 'app', ready: true, state: 'Running' },
         { name: 'wait-for-db', ready: true, state: 'Terminated: Completed', init: true },
@@ -460,7 +416,6 @@ describe('DetailDrawer', () => {
       ],
     }
     const { container } = render(() => <DetailDrawer ctx="test-ctx" node={pod} onClose={() => {}} />)
-    // Init containers render in their own group (first), main containers in the second group.
     const names = [...container.querySelectorAll('.container-card .container-name')].map((e) => e.textContent)
     expect(names).toEqual(['wait-for-db', 'migrate', 'app', 'sidecar'])
     const groups = [...container.querySelectorAll('.container-group-head')].map((e) => e.textContent)
@@ -511,21 +466,18 @@ describe('DetailDrawer', () => {
     expect(imgs).toEqual(['nginx:1.25', 'envoy:1.29'])
   })
 
-  // For a Pod the image belongs WITH its container: each card pairs name + state + image,
-  // and the separate workload image list is not shown (that would be the "shown separately" the
-  // redesign removed).
   it('pairs each pod container with its own image and drops the separate image list', () => {
     const pod: KNode = {
       ...configMap,
       kind: 'Pod',
-      images: ['app:1.2', 'envoy:1.29'], // would-be flat list; should be superseded by per-container
+      images: ['app:1.2', 'envoy:1.29'],
       containerStatuses: [
         { name: 'app', ready: true, state: 'Running', image: 'app:1.2' },
         { name: 'proxy', ready: true, state: 'Running', image: 'envoy:1.29' },
       ],
     }
     const { container } = render(() => <DetailDrawer ctx="test-ctx" node={pod} onClose={() => {}} />)
-    expect(container.querySelector('.drawer-images')).toBeNull() // no separate flat list for pods
+    expect(container.querySelector('.drawer-images')).toBeNull()
     const cards = [...container.querySelectorAll('.container-card')]
     expect(cards.map((c) => c.querySelector('.container-name')?.textContent)).toEqual(['app', 'proxy'])
     expect(cards.map((c) => c.querySelector('.container-image code')?.textContent)).toEqual(['app:1.2', 'envoy:1.29'])
@@ -540,34 +492,25 @@ describe('DetailDrawer', () => {
     const { container, findByText } = render(() => (
       <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />
     ))
-    // EventSource can't surface an HTTP status, so any stream drop reads as the one generic notice.
     eventStream().onerror?.()
     flush()
     await findByText("Couldn't load events.")
-    // The drawer itself still rendered (a thrown error would have torn it down).
     expect(container.querySelector('.drawer')).toBeTruthy()
   })
 
   it('a 403 names itself in the Manifest tab — access denied, not a generic load failure', async () => {
-    // kd's own policy denying drill-in must read as "ask your admin", not "kd is broken": the generic
-    // wording sends the operator into retry/distrust instead of a permissions request. The manifest is
-    // REST so it can read the 403; the events feed is SSE (EventSource hides the status) and can only
-    // show its generic notice — an accepted trade for one quiet connection over a polling fetch.
     vi.stubGlobal('fetch', () => Promise.resolve(new Response('forbidden', { status: 403 })))
     const { findByText } = render(() => (
       <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />
     ))
-    // ConfigMap defaults to the Manifest tab, so the manifest 403 renders without a tab switch.
     await findByText("Access denied — your kd role can't read this manifest.")
   })
 
   it('explains the ~1h event TTL under an empty events list (not just "No recent events")', async () => {
-    // An empty events payload → the empty state. The hint stops an operator from reading an aged-out
-    // resource's empty tab as "nothing ever happened / broken feed".
     const { container, findByText } = render(() => (
       <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />
     ))
-    emitEvents([]) // the stream delivered, with nothing
+    emitEvents([])
     await findByText('No recent events.')
     const hint = container.querySelector('.events-empty-hint')
     expect(hint?.textContent).toContain('about an hour')
@@ -600,10 +543,7 @@ describe('DetailDrawer', () => {
   })
 
   it('requests a cluster-scoped resource under the __cluster__ namespace, not an empty one', async () => {
-    // A Node/PriorityClass/ClusterRole carries no namespace; an empty {ns} segment collapses to a
-    // double slash the server 404s (manifest + events both showed "unavailable"). The drawer must
-    // substitute the cluster sentinel the server unmaps to "" — on the manifest fetch AND the events
-    // stream URL.
+    // The server cannot route an empty {ns} segment.
     const urls: string[] = []
     vi.stubGlobal('fetch', (url: string) => {
       urls.push(url)
@@ -614,7 +554,6 @@ describe('DetailDrawer', () => {
     await vi.waitFor(() => expect(urls.some((u) => u.includes('/resources/Node/worker-1'))).toBe(true))
     expect(urls.every((u) => !u.includes('/namespaces//'))).toBe(true)
     expect(urls.some((u) => u.includes('/namespaces/__cluster__/resources/Node/worker-1'))).toBe(true)
-    // The events stream substitutes the sentinel too (an empty ns would 307→404 the SSE connect).
     expect(eventStream().url).toContain('/namespaces/__cluster__/resources/Node/worker-1/events/stream')
   })
 
@@ -630,7 +569,7 @@ describe('DetailDrawer', () => {
     tabBtn('Events').click()
     flush()
     expect(activeTab()).toBe('Events')
-    setNode(podB) // another loggable resource that also has an Events tab
+    setNode(podB)
     expect(activeTab()).toBe('Events')
   })
 
@@ -639,7 +578,6 @@ describe('DetailDrawer', () => {
     const [node, setNode] = createSignal<KNode>(pod)
     const { container } = render(() => <DetailDrawer ctx="test-ctx" node={node()} onClose={() => {}} />)
     const activeTab = () => container.querySelector('.drawer-tabs button.active')?.textContent?.trim()
-    // Pod defaults to Logs; switching to a non-loggable ConfigMap (no Logs tab) must fall back.
     expect(activeTab()).toBe('Logs')
     setNode(configMap)
     flush()
@@ -662,8 +600,7 @@ describe('DetailDrawer', () => {
     flush()
     expect(activeTab()).toBe('Manifest')
     const manifestTab = [...container.querySelectorAll('.drawer-tabs button')].find((b) => b.textContent?.trim() === 'Manifest') as HTMLButtonElement
-    // Focus restoration runs after Solid reconciles the disappearing Logs tab/panel. Wait for that
-    // observable contract instead of coupling the test to an implementation-specific microtask count.
+    // The focus moves only after Solid removes the Logs tab.
     await vi.waitFor(() => expect(document.activeElement).toBe(manifestTab))
 
     setNode((n) => { n.loggable = true })
@@ -680,16 +617,12 @@ describe('DetailDrawer', () => {
   })
 
   it('expands to full screen from the tab bar on any tab, not just Logs', () => {
-    // The full-screen toggle moved out of the logs toolbar / drawer header into the tab bar, so every
-    // tab can expand — here a ConfigMap, which has no Logs tab at all (only Events + Manifest).
     const { container } = render(() => (
       <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />
     ))
     const drawer = container.querySelector('.drawer')!
     const toggle = container.querySelector('.drawer-fullscreen') as HTMLButtonElement
     expect(toggle).toBeTruthy()
-    // It sits in the tab bar — outside any tab panel (so it stays put across tab switches) and outside
-    // the tablist (so a screen reader doesn't hear it as a fourth tab).
     expect(toggle.closest('.drawer-tabbar')).toBeTruthy()
     expect(toggle.closest('[role="tabpanel"]')).toBeNull()
     expect(toggle.closest('[role="tablist"]')).toBeNull()
@@ -736,14 +669,12 @@ describe('DetailDrawer', () => {
       { type: 'Warning', reason: 'BackOff', message: 'crash-looping', count: 3, last: new Date().toISOString() },
     ])
     ;[...container.querySelectorAll('.drawer-tabs button')].find((b) => b.textContent?.includes('Events'))!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    // All three reasons visible initially.
     await findByText('Pulled')
     expect(container.querySelectorAll('.event-item').length).toBe(3)
     const chip = container.querySelector('.events-filter-chip') as HTMLButtonElement
     expect(chip).toBeTruthy()
     chip.click()
     flush()
-    // After toggling, only the Warning event remains.
     expect(container.querySelectorAll('.event-item').length).toBe(1)
     expect(container.querySelector('.event-reason')?.textContent).toBe('BackOff')
   })
@@ -759,14 +690,13 @@ describe('DetailDrawer', () => {
     await findByText('BackOff')
     const item = container.querySelector('.event-item') as HTMLElement
     expect(item.title).toContain('Alt-click')
-    // A plain click must NOT copy (it would fight text selection); Alt-click copies.
     item.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     flush()
     expect(writeText).not.toHaveBeenCalled()
     item.dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true }))
     flush()
     expect(writeText).toHaveBeenCalledWith('BackOff: crash-looping')
-    await Promise.resolve() // let the .then flash apply
+    await Promise.resolve() // the class is added in .then
     expect(item.classList.contains('copied')).toBe(true)
   })
 
@@ -795,33 +725,24 @@ describe('DetailDrawer', () => {
     const { container, findByPlaceholderText, findByText } = render(() => (
       <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />
     ))
-    // Wait until the manifest text actually loads — find runs against detail(), so an early
-    // dispatch fires before the resource resolves and reports 0 matches.
+    // The find counts matches only in a loaded manifest.
     await findByText((_t, el) => !!el?.classList.contains('manifest') && (el?.textContent ?? '').includes('feature_flag'))
-    // jsdom has no layout; stub scrollIntoView so the scroll-to-first-match-on-type fires without
-    // throwing, and so we can assert it was called.
+    // jsdom has no scrollIntoView.
     const scrollSpy = vi.fn()
     Element.prototype.scrollIntoView = scrollSpy
     const find = (await findByPlaceholderText(/find in manifest/)) as HTMLInputElement
     find.value = 'feature'
     find.dispatchEvent(new Event('input', { bubbles: true }))
     flush()
-    // Two case-insensitive hits in the body.
     expect(container.querySelectorAll('.manifest-match').length).toBe(2)
-    // The count badge reads "<current>/<total>" once Enter cycling kicked in; fresh
-    // state is index 0, i.e. "1/2".
     expect(container.querySelector('.manifest-find-count')?.textContent).toMatch(/1\/2/)
-    // Typing must scroll the FIRST match into view (browser-find behaviour), not leave the manifest
-    // pinned at the top with the hit below the fold. Deferred a microtask in the component.
     await Promise.resolve()
     expect(scrollSpy).toHaveBeenCalled()
-    // The match scrolled to is match 0 (the one the "1/2" count points at) — so the first Enter
-    // advances to 2/2 rather than appearing to skip the hit the count already claims you're on.
     expect((scrollSpy.mock.instances[0] as HTMLElement).classList.contains('current')).toBe(true)
   })
 
   it('restores focus to the resource search when the drawer closes with focus inside it', async () => {
-    // The focus-restore reaches for the topology search input (the keyboard home base); provide one.
+    // The drawer returns the focus to this field.
     const searchWrap = document.createElement('div')
     searchWrap.className = 'topology-search'
     const searchInput = document.createElement('input')
@@ -832,11 +753,9 @@ describe('DetailDrawer', () => {
       const { container } = render(() => (
         <DetailDrawer ctx="test-ctx" node={node()} onClose={() => {}} />
       ))
-      // Keyboard focus is inside the drawer (the close button).
       const closeBtn = container.querySelector('.drawer-close') as HTMLButtonElement
       closeBtn.focus()
       expect(container.querySelector('.drawer')!.contains(document.activeElement)).toBe(true)
-      // Closing (node → null) must move focus to the search, not let it fall to <body>.
       setNode(null)
       flush()
       await Promise.resolve()
@@ -852,7 +771,6 @@ describe('DetailDrawer', () => {
     const searchInput = document.createElement('input')
     searchWrap.appendChild(searchInput)
     document.body.appendChild(searchWrap)
-    // A separate element to hold focus (simulating a mouse user who clicked the canvas to deselect).
     const elsewhere = document.createElement('button')
     document.body.appendChild(elsewhere)
     try {
@@ -862,7 +780,6 @@ describe('DetailDrawer', () => {
       setNode(null)
       flush()
       await Promise.resolve()
-      // Focus was outside the drawer, so it must stay put — not be yanked into the search.
       expect(document.activeElement).toBe(elsewhere)
     } finally {
       searchWrap.remove()
@@ -938,19 +855,16 @@ describe('DetailDrawer', () => {
   })
 
   it('exposes the manifest YAML/JSON toggle as a radiogroup with roving tabindex', () => {
-    // ConfigMap defaults to the Manifest tab, so the format toggle is rendered.
     const { container } = render(() => <DetailDrawer ctx="test-ctx" node={configMap} onClose={() => {}} />)
     const group = container.querySelector('.manifest-format')!
     expect(group.getAttribute('role')).toBe('radiogroup')
     expect(group.getAttribute('aria-label')).toBe('Manifest format')
     const radios = [...group.querySelectorAll('[role="radio"]')] as HTMLButtonElement[]
     expect(radios.map((r) => r.textContent)).toEqual(['YAML', 'JSON'])
-    // YAML is the default: it's checked and the sole tab stop; JSON is unchecked and roved out.
     expect(radios[0].getAttribute('aria-checked')).toBe('true')
     expect(radios[0].tabIndex).toBe(0)
     expect(radios[1].getAttribute('aria-checked')).toBe('false')
     expect(radios[1].tabIndex).toBe(-1)
-    // ArrowRight selects JSON (APG single-select keyboard model); the checked/roving state follows.
     group.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     flush()
     expect(radios[1].getAttribute('aria-checked')).toBe('true')
@@ -971,9 +885,7 @@ describe('DetailDrawer', () => {
         onClose={() => {}}
       />
     ))
-    // An event whose source differs from the root — i.e. aggregated from a descendant pod.
     emitEvents([{ type: 'Warning', reason: 'BackOff', message: 'crash-looping', count: 3, last: new Date().toISOString(), source: 'Pod/web-7d9f-2xkp' }])
-    // The drawer opens to Logs by default for a Deployment; flip to Events to render the list.
     const tabs = [...container.querySelectorAll('.drawer-tabs button')] as HTMLButtonElement[]
     tabs.find((b) => b.textContent?.includes('Events'))!.click()
     const pill = (await findByTitle('Go to Pod/web-7d9f-2xkp')) as HTMLButtonElement

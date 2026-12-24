@@ -5,16 +5,13 @@ import { computeFolds, mergeMatchRuns, splitManifestLines, type FoldRegion, type
 import { nextRovingIndex } from '../rovingFocus'
 import CopyButton from './CopyButton'
 
-// Above this many characters, skip syntax tokenization and render each line as one uncolored token —
-// a giant bundled CRD must never trade interactivity for coloring (folding and find still work).
+// Longer manifests, such as a bundled CRD, are not highlighted, so that the panel stays responsive.
 const SYNTAX_MAX = 200_000
-// A match run with its 0-based position, so the "current" <mark> is chosen from data rather than a
-// render-time counter (a keyed <For> reuses rows across query edits and would not reset one).
+// The index is data, because <For> reuses rows and would not reset a counter in the render code.
 interface IndexedRun extends MatchRun {
   matchIndex: number
 }
-// One manifest line: its leading-space depth (so the chevron steps right with the field it folds) and
-// its search overlay. It carries no fold state: a new object here rebuilds the line's highlighted spans.
+// No fold state here: a new row object rebuilds the highlighted spans of the line.
 interface Row {
   indent: number
   runs: IndexedRun[]
@@ -24,30 +21,21 @@ function renderSpan(s: Span) {
   return s.type === 'plain' ? s.text : <span class={`mf-${s.type}`}>{s.text}</span>
 }
 
-// ManifestPanel is the drawer's Manifest tab: the server-rendered YAML/JSON text with a format
-// radiogroup and a within-manifest find. It owns the whole fetch+find state cluster (format, the
-// keyed resource, query, current-match index) so DetailDrawer stays the tab orchestrator — the same
-// split that gave ResourceSummary its KindFacts. `nodeId` is the reset trigger: a new resource must
-// not inherit the previous one's query or scroll position.
 export default function ManifestPanel(props: {
   resKey: { ctx: string; ns: string; kind: string; name: string } | null
   nodeId?: string
   active: boolean
 }) {
-  // YAML is the default manifest view (what operators read); JSON stays one click away. Format is
-  // part of the resource key, so flipping it refetches the server-rendered text. The manifest is
-  // fetched as soon as a node is selected, so switching tabs is instant.
+  // Fetched before the tab opens, so that switching tabs is instant.
   const [format, setFormat] = createSignal<ManifestFormat>('yaml')
-  // Refs so the format radiogroup's arrow keys can move DOM focus to follow the roving tabindex.
   const formatRefs: Partial<Record<ManifestFormat, HTMLButtonElement>> = {}
   const request = createMemo(() => (props.resKey ? { ...props.resKey, format: format() } : null))
   const response = createMemo(() => {
     const r = request()
     return r ? fetchResource(r.ctx, r.ns, r.kind, r.name, r.format) : null
   })
-  // The settled answer to the current request, null while it loads. A plain signal, because the find
-  // field and the copy button read it too: a read of the pending response there would suspend the
-  // drawer's own boundary, not just the manifest body.
+  // Null while the request loads. A plain signal, because the find field and the copy button read it
+  // too, and a read of the pending response there would suspend the whole drawer.
   const [detail, setDetail] = createSignal<{ text?: string; error?: unknown } | null>(() => {
     request()
     return null
@@ -60,15 +48,8 @@ export default function ManifestPanel(props: {
       setDetail({ error })
     },
   })
-  // Within-manifest search: long YAMLs hide an env var or a strategy buried 80 lines down. Resets
-  // on selection change so the query doesn't follow into a new resource's manifest.
   const [manifestQuery, setManifestQuery] = createSignal('')
-  // 0-based index of the "current" highlighted match within the manifest. Pressing Enter in the
-  // find field scrolls to the next match and bumps this index; the matching <mark> gets a stronger
-  // styling so the operator can tell "this is where you are" vs the other matches.
   const [manifestMatchIdx, setManifestMatchIdx] = createSignal(0)
-  // Collapsed fold headers (by line index). A line index only means something for one
-  // (resource, format) pairing, so both resets clear it (see the format effect below).
   const [collapsed, setCollapsed] = createSignal<ReadonlySet<number>>(EMPTY_FOLDS)
   const toggleFold = (line: number) =>
     setCollapsed((prev) => {
@@ -83,14 +64,11 @@ export default function ManifestPanel(props: {
       setManifestQuery('')
       setManifestMatchIdx(0)
       setCollapsed(EMPTY_FOLDS)
-      // Scroll back to the top too — a scrolled-down manifest must not carry the operator's prior
-      // position into a fresh resource.
       const mp = sectionEl?.querySelector('.manifest') as HTMLElement | null
       if (mp) mp.scrollTop = 0
     },
   )
-  // YAML and JSON line up differently, so neither a fold (keyed by line index) nor a match index can
-  // carry across a format flip. defer: true keeps the initial render — both already start empty.
+  // YAML and JSON have different lines, so line and match indexes do not carry over.
   createEffect(format, () => {
     setCollapsed(EMPTY_FOLDS)
     setManifestMatchIdx(0)
@@ -100,9 +78,6 @@ export default function ManifestPanel(props: {
     const d = detail()
     return d ? (d.text ?? '') : (prev ?? '')
   })
-  // One entry per source line, syntax-tokenized. Keyed on (text, format) only, so typing in find or
-  // toggling a fold never re-tokenizes. Above the size ceiling each line keeps a single plain token
-  // (no coloring) — folding and find need only the line text, not its colors.
   const lines = createMemo<ManifestLine[]>(() => {
     const text = manifestText()
     if (text === '') return []
@@ -114,8 +89,6 @@ export default function ManifestPanel(props: {
     for (const r of computeFolds(lines().map((l) => l.text))) m.set(r.header, r)
     return m
   })
-  // Every source line becomes a row. Each row's match index is precomputed (not a render-time counter a
-  // keyed <For> would not reset).
   const rows = createMemo<Row[]>(() => {
     const q = manifestQuery()
     let mi = 0
@@ -124,11 +97,9 @@ export default function ManifestPanel(props: {
       runs: mergeMatchRuns(tokens, splitByMatch(text, q)).map((r) => ({ ...r, matchIndex: r.match ? mi++ : -1 })),
     }))
   })
-  // An active query force-expands everything so no hit hides behind a fold — the way the browser's own
-  // find reveals folded text.
+  // A search opens all folds, so that no match stays hidden.
   const activeFolds = createMemo(() => (manifestQuery() ? EMPTY_FOLDS : collapsed()))
-  // A line inside a collapsed region's body is hidden (clipped to zero height by CSS) rather than
-  // dropped, so a drag-select across a fold still copies the collapsed text.
+  // Hidden, not removed, so that a selection across a fold copies its text.
   const hiddenLines = createMemo<ReadonlySet<number>>(() => {
     const hidden = new Set<number>()
     for (const header of activeFolds()) {
@@ -137,8 +108,7 @@ export default function ManifestPanel(props: {
     }
     return hidden
   })
-  // Counted over the whole text: the find query never spans a newline, so per-line and whole-text
-  // match totals are identical, and the count must stay stable regardless of what is folded.
+  // The find text has no newline, so this equals the sum of the per-line matches.
   const manifestMatchCount = createMemo(() => (manifestQuery() ? splitByMatch(manifestText(), manifestQuery()).filter((s) => s.match).length : 0))
   let manifestPre: HTMLPreElement | undefined
   function scrollManifestMatch(idx: number) {
@@ -154,10 +124,6 @@ export default function ManifestPanel(props: {
     setManifestMatchIdx(next)
     scrollManifestMatch(next)
   }
-  // On a query change, reset to the first match AND scroll it into view — so typing reveals the first
-  // hit immediately, the way the browser's own find does. Without the scroll the count read "1/3"
-  // while the manifest stayed pinned at the top with the hit below the fold, and the first Enter then
-  // appeared to skip straight to "2/3".
   createEffect(manifestQuery, () => {
     setManifestMatchIdx(0)
     scrollManifestMatch(0)
@@ -172,9 +138,6 @@ export default function ManifestPanel(props: {
       aria-labelledby="drawer-tab-manifest"
     >
       <div class="manifest-head">
-        {/* Single-select (YAML vs JSON) → a radiogroup, matching the toolbar's Group/Resource
-            segmented controls: a screen reader hears "radio group, YAML selected, 1 of 2" and
-            ←/→ move between formats. Plain toggle buttons left the active format unannounced. */}
         <span
           class="manifest-format"
           role="radiogroup"
@@ -203,8 +166,6 @@ export default function ManifestPanel(props: {
             )}
           </For>
         </span>
-        {/* Within-manifest find: case-insensitive substring highlight. Enter steps through
-            the matches (scrolling each into view), Esc clears without leaving the drawer. */}
         <input
           class="manifest-find"
           placeholder="find in manifest…"
@@ -213,8 +174,6 @@ export default function ManifestPanel(props: {
           onInput={(e) => setManifestQuery(e.currentTarget.value)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
-              // Two-stage Esc: clear first, then blur (matches the other find/search fields).
-              // Keeps the global Esc handler from running until both are done.
               if (manifestQuery()) setManifestQuery('')
               else (e.currentTarget as HTMLInputElement).blur()
             }
@@ -234,7 +193,6 @@ export default function ManifestPanel(props: {
         <CopyButton text={manifestText} disabled={!detail()?.text} title="Copy manifest" />
       </div>
       <Show when={detail()} fallback={<div class="drawer-loading">loading…</div>}>
-        {/* Same 403 split as the events tab: a policy denial names itself. */}
         <Show
           when={detail()?.text !== undefined}
           fallback={
@@ -244,12 +202,8 @@ export default function ManifestPanel(props: {
           }
         >
           <pre class="manifest" ref={manifestPre} tabindex="0">
-            {/* One row per visible line: a fold gutter + the syntax-colored line. A collapsed header
-                shows a "⋯ N lines" affordance in place of its hidden body. Search hits wrap their spans
-                in a <mark> whose index drives the "current" emphasis. */}
-            {/* keyed={false}: rows() yields fresh objects on every find edit, and a
-                reference-keyed <For> would rebuild all rows, which destroys the scroll container's
-                children and snaps scrollTop to the top. Keying by POSITION reuses every .mf-row node. */}
+            {/* Keyed by position: rows() returns new objects on each edit, and rebuilding all rows
+                resets the scroll position. */}
             <For each={rows()} keyed={false}>
               {(row, i) => {
                 const region = () => foldByHeader().get(i)

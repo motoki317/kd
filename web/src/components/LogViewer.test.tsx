@@ -4,9 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LogViewer from './LogViewer'
 import { LOG_BUFFER_CAPACITY } from '../logResume'
 
-// LogViewer opens an EventSource on mount; a no-op stub keeps it from touching the network. The
-// class tracks its instances so a test can fire onerror to assert how the viewer renders a stream
-// drop, and supports message dispatch for tests that exercise filtering / highlight rendering.
 let eventSources: NoopEventSource[] = []
 class NoopEventSource {
   url: string
@@ -31,8 +28,7 @@ class NoopEventSource {
   }
   close() { this.closed = true }
 }
-// The viewer commits lines on a timer. emit() runs it, so a test can read the DOM right away;
-// deliver() leaves the lines waiting.
+// The viewer commits lines on a timer. emit() runs that timer, and deliver() does not.
 const commit = () => {
   vi.advanceTimersByTime(100)
   flush()
@@ -46,8 +42,7 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.unstubAllGlobals()
-  // LogViewer persists triage prefs (kd:logsWrap, kd:logsHideLevels); clear so a test that toggles
-  // them (e.g. hiding every level) can't leak that state into the next test's filtered line set.
+  // Saved settings, such as hidden levels, would change the next test.
   localStorage.clear()
 })
 
@@ -58,7 +53,6 @@ describe('LogViewer', () => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app', 'sidecar']} restarts={0} />)
     const select = container.querySelector('.logs-container') as HTMLSelectElement
     expect(select).toBeTruthy()
-    // "All containers" (the merged default) sits first, ahead of the two app containers.
     const opts = [...select.querySelectorAll('option')].map((o) => o.textContent)
     expect(opts).toEqual(['All containers', 'app', 'sidecar'])
     expect(select.value).toBe('__all__')
@@ -83,9 +77,7 @@ describe('LogViewer', () => {
   })
 
   it('defaults a multi-container pod with a `main` to main, not the merged executor noise', () => {
-    // An Argo Workflows step pod (`wait` executor sidecar + `main`): the merged view would drown the
-    // step's real output in "no artifact sidecars to kill" noise, so prefer `main` like the single
-    // stream does. The picker still offers All containers for when the cross-talk IS wanted.
+    // An Argo Workflows step, where `wait` is the executor sidecar.
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['init', 'wait', 'main']} restarts={0} />)
     const select = container.querySelector('.logs-container') as HTMLSelectElement
     expect(select.value).toBe('main')
@@ -108,15 +100,12 @@ describe('LogViewer', () => {
     expect(container.querySelector('.logs-waiting')?.textContent).toContain('waiting for log output')
     eventSources.at(-1)!.emit('gone', {})
     expect(container.querySelector('.logs-waiting')?.textContent).toContain('log stream ended — the resource was deleted')
-    // A same-name re-create resumes streaming: a new line supersedes the stale notice.
     eventSources.at(-1)!.emit('log', { pod: 'web-1', line: 'back from the dead' })
     expect(container.querySelector('.logs-waiting')).toBeNull()
     expect(container.textContent).toContain('back from the dead')
-    // Deleted again with lines on screen: the end-of-stream marker renders at the tail (the
-    // empty-state text only covers the nothing-arrived case).
     eventSources.at(-1)!.emit('gone', {})
     expect(container.querySelector('.logs-waiting')?.textContent).toContain('log stream ended')
-    expect(container.textContent).toContain('back from the dead') // lines stay
+    expect(container.textContent).toContain('back from the dead')
   })
 
   it('hides the picker for a single-container pod and for aggregated logs', () => {
@@ -131,7 +120,7 @@ describe('LogViewer', () => {
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} initContainers={['init-fs', 'init-migrate']} restarts={0} />
     ))
     const select = container.querySelector('.logs-container')
-    expect(select).toBeTruthy() // 1 app + 2 init = 3 → picker shows even with a single app container
+    expect(select).toBeTruthy()
     const groups = [...select!.querySelectorAll('optgroup')].map((g) => g.label)
     expect(groups).toEqual(['Init containers', 'App containers'])
     const initOpts = [...select!.querySelectorAll('optgroup[label="Init containers"] option')].map((o) => o.textContent)
@@ -144,7 +133,6 @@ describe('LogViewer', () => {
     ))
     const select = container.querySelector('.logs-container')!
     expect(select.querySelectorAll('optgroup').length).toBe(0)
-    // "All containers" + the two app containers, flat (no init or ephemeral containers to split out).
     expect(select.querySelectorAll('option').length).toBe(3)
   })
 
@@ -347,38 +335,31 @@ describe('LogViewer', () => {
     expect(container.querySelectorAll('.log-line')).toHaveLength(1)
   })
 
-  // The scroll region is a tab stop so keyboard users can focus and arrow-scroll it (Firefox doesn't
-  // auto-focus scrollable regions like Chrome), and so the expanded-drawer focus trap
-  // counts it as a boundary instead of letting Tab fall through to the canvas behind.
+  // Not every browser puts a scrollable region in the tab order.
   it('makes the log scroll region keyboard-focusable', () => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
     expect(container.querySelector('pre.logs-body')?.getAttribute('tabindex')).toBe('0')
   })
 
-  // Wrap defaults on (today's behavior); toggling off switches the body to no-wrap horizontal scroll
-  // and persists the choice so it survives pod switches and reloads.
   it('toggles line wrapping and persists the preference', () => {
     localStorage.removeItem('kd:logsWrap')
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
     const body = container.querySelector('pre.logs-body')!
     const toggle = container.querySelector('.logs-wrap') as HTMLButtonElement
     expect(toggle).toBeTruthy()
-    expect(body.classList.contains('no-wrap')).toBe(false) // wraps by default
-    // The button reads as pressed/active WHEN wrapping is on — it is labelled "wrap", so its lit state
-    // must mean "wrapping", not the inverse (the flipped-state bug).
+    expect(body.classList.contains('no-wrap')).toBe(false)
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     expect(toggle.classList.contains('active')).toBe(true)
     toggle.click()
     flush()
     expect(body.classList.contains('no-wrap')).toBe(true)
-    expect(toggle.getAttribute('aria-pressed')).toBe('false') // off → not wrapping
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
     expect(localStorage.getItem('kd:logsWrap')).toBe('0')
     localStorage.removeItem('kd:logsWrap')
   })
 
   it('hides the line filter until there are log lines', () => {
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
-    // No lines stream from the stub, so the filter input should not be shown.
     expect(container.querySelector('.logs-filter')).toBeNull()
   })
 
@@ -390,9 +371,6 @@ describe('LogViewer', () => {
     expect(noRestarts.container.querySelector('.logs-prev')).toBeNull()
   })
 
-  // A Pod that isn't Running yet can't produce logs, so a stream "error" there is a benign
-  // "not started" — say "no logs yet" calmly, not the alarming "stream interrupted" that a Running
-  // pod's actual stream drop warrants.
   it('shows "no logs yet" when the stream errors on a non-Running pod', async () => {
     const { findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Pending" />
@@ -402,16 +380,11 @@ describe('LogViewer', () => {
     await findByText('no logs yet')
   })
 
-  // The `previous` dump is one-shot: the server emits `done` when finished. A crashed container that
-  // wrote nothing before exiting yields a finished-but-empty dump — the CrashLoop triage path — which
-  // must read as a terminal "no previous logs" state, not an indefinite "waiting…" spinner.
   it('shows "no previous logs" when a finished previous-logs dump produced nothing', async () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={3} status="Running" />
     ))
-    // Before completion the stream is genuinely still streaming.
     expect(container.querySelector('.logs-waiting')?.textContent).toBe('waiting for log output…')
-    // The server signals the one-shot dump finished with zero lines.
     eventSources[0].emit('done', {})
     await findByText('no previous logs for this container')
   })
@@ -425,23 +398,18 @@ describe('LogViewer', () => {
     await findByText('stream interrupted')
   })
 
-  // A Succeeded Workflow / Complete Job whose pods were already GC'd streams nothing, forever —
-  // "waiting for log output…" would have the operator waiting on logs that can never arrive.
   it('tells a finished run apart from a silent live one in the empty state', () => {
     const { container } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated containers={[]} restarts={0} status="Succeeded" />
     ))
     expect(container.querySelector('.logs-waiting')?.textContent).toContain('this run already finished')
     cleanup()
-    // A live resource keeps the genuine waiting message — its logs may still come.
     const live = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated containers={[]} restarts={0} status="Running" />
     ))
     expect(live.container.querySelector('.logs-waiting')?.textContent).toBe('waiting for log output…')
   })
 
-  // The mirror of the finished-run case: a CronJob/CronWorkflow that never fired has no pods to
-  // tail until its first scheduled run — "waiting…" implied logs were imminent.
   it('tells a never-run scheduled resource apart from a silent live one', () => {
     const { container } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated containers={[]} restarts={0} status="30 3 * * *" neverRan />
@@ -453,22 +421,17 @@ describe('LogViewer', () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
-    // Before any line arrives: genuinely waiting.
     expect(container.querySelector('.logs-waiting')?.textContent).toBe('waiting for log output…')
-    // Two klog INFO lines (parse as INF) stream in.
+    // Both are INFO lines in klog format.
     const es = eventSources[0]
     es.emit('log', { line: 'I0521 12:00:00.000000 1 main.go:1] starting' })
     es.emit('log', { line: 'I0521 12:00:01.000000 1 main.go:2] ready' })
     await findByText('starting', { exact: false })
-    // Toggle off every level chip → all lines hidden by the LEVEL filter (no text filter active).
     const levelBtns = [...container.querySelectorAll('.logs-levels button')] as HTMLButtonElement[]
     levelBtns.forEach((b) => {
       if (b.getAttribute('aria-pressed') === 'true') fireEvent.click(b)
     })
-    // The empty state must NOT read "waiting" (implying silence) — it names the count so the operator
-    // knows lines exist and are merely hidden (a persisted level filter is the common cause).
     expect(container.querySelector('.logs-waiting')?.textContent).toContain('all 2 lines hidden by the active filters')
-    // ...and a "show all" reset restores them in one click.
     const reset = container.querySelector('.logs-clear-filters') as HTMLButtonElement
     expect(reset).toBeTruthy()
     reset.click()
@@ -482,27 +445,21 @@ describe('LogViewer', () => {
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app', 'sidecar']} restarts={0} status="Running" />
     ))
     const es = eventSources[0]
-    // Container tail dumps arrive grouped (all of sidecar, then app) and out of time order; the merged
-    // view must interleave them by emission time, and label each line with its source container.
+    // Old lines arrive grouped by container, not in order of time.
     es.emit('log', { container: 'sidecar', time: '2021-05-21T12:00:02Z', line: 'proxy up' })
     es.emit('log', { container: 'app', time: '2021-05-21T12:00:01Z', line: 'app boot' })
     es.emit('log', { container: 'app', time: '2021-05-21T12:00:03Z', line: 'app ready' })
     await findByText('app boot', { exact: false })
     const lines = [...container.querySelectorAll('.log-line')]
-    // Ordered by time (app boot @01, proxy up @02, app ready @03), not arrival order.
     expect(lines.map((l) => l.textContent?.match(/app boot|proxy up|app ready/)?.[0])).toEqual([
       'app boot',
       'proxy up',
       'app ready',
     ])
-    // Each line carries its container as the source label.
     const labels = lines.map((l) => l.querySelector('.log-pod')?.textContent)
     expect(labels).toEqual(['app', 'sidecar', 'app'])
-    // A per-container filter chip row appears (one chip per container present).
     const chips = [...container.querySelectorAll('.logs-pod-chip')].map((c) => c.textContent)
     expect(chips.sort()).toEqual(['app', 'sidecar'])
-    // The time-ordered merge is illegible without visible stamps, so combined mode defaults the time
-    // column ON (toggle reflects it) — every line shows its time, the anchor explaining the interleave.
     expect(container.querySelector('.logs-ts')?.getAttribute('aria-pressed')).toBe('true')
     expect(lines.every((l) => l.querySelector('.log-time'))).toBe(true)
   })
@@ -593,13 +550,10 @@ describe('LogViewer', () => {
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
     const es = eventSources[0]
-    es.emit('log', { line: 'E0521 12:00:00.000000 1 main.go:1] boom' }) // parses as error
-    es.emit('log', { line: 'I0521 12:00:01.000000 1 main.go:2] ready' }) // parses as info
+    es.emit('log', { line: 'E0521 12:00:00.000000 1 main.go:1] boom' }) // klog error
+    es.emit('log', { line: 'I0521 12:00:01.000000 1 main.go:2] ready' }) // klog info
     await findByText('boom', { exact: false })
-    // No filter yet → no count readout (the whole buffer is shown).
     expect(container.querySelector('.logs-count')).toBeNull()
-    // Hide INFO via its chip — no text filter involved. The count must still surface so the operator
-    // sees 1 of 2 lines remain (previously the readout was gated on the text filter alone).
     const infoChip = [...container.querySelectorAll('.logs-levels button')].find((b) => b.textContent === 'INF') as HTMLButtonElement
     infoChip.click()
     flush()
@@ -614,14 +568,10 @@ describe('LogViewer', () => {
     es.emit('log', { line: '{"@timestamp":"2026-06-05T13:57:56.364Z","log.level":"INFO","message":"node started","node":"es-0"}' })
     es.emit('log', { line: 'plain stdout line, not json' })
     await findByText('node started', { exact: false })
-    // The JSON line leads with its message (.log-msg, normal foreground) and trails the rest dimmed
-    // (.log-json-extra). @timestamp + log.level are dropped from extras — the badge/time column show them.
     const msg = container.querySelector('.log-msg')
     expect(msg?.textContent).toBe('node started')
     expect(container.querySelector('.log-json-extra')?.textContent?.trim()).toBe('node=es-0')
-    // The embedded log.level still drives the colored badge.
     expect(msg?.closest('.log-line')?.querySelector('.log-level-info')).toBeTruthy()
-    // The plain line is untouched — no message/extras wrappers, so non-JSON rendering is unchanged.
     const plain = [...container.querySelectorAll('.log-line')].find((l) => /plain stdout/.test(l.textContent || ''))
     expect(plain?.querySelector('.log-msg')).toBeNull()
   })
@@ -631,18 +581,17 @@ describe('LogViewer', () => {
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
     const es = eventSources[0]
-    es.emit('log', { line: 'hello' }) // the case toggle only renders once there are lines
+    es.emit('log', { line: 'hello' }) // the button appears only when there are lines
     await findByText('hello', { exact: false })
     const caseBtn = container.querySelector('.logs-case') as HTMLButtonElement
     expect(caseBtn).toBeTruthy()
-    expect(caseBtn.textContent).toBe('Aa') // visual stays the compact glyph
-    // ...but a screen reader hears a real name, not "Aa", matching the worded sibling chips.
+    expect(caseBtn.textContent).toBe('Aa')
     expect(caseBtn.getAttribute('aria-label')).toBe('Match case')
     expect(caseBtn.getAttribute('aria-pressed')).toBe('false')
   })
 
   it('lets the user scroll up while lines keep arriving, even in small steps', () => {
-    // Frames never run: at a high line rate the next lines always land before one does.
+    // No frame runs: at a high rate, the next lines arrive before one does.
     vi.stubGlobal('requestAnimationFrame', () => 0)
     const { container } = render(() => <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} />)
     const pre = container.querySelector('pre.logs-body') as HTMLElement
@@ -653,17 +602,17 @@ describe('LogViewer', () => {
     Object.defineProperty(pre, 'scrollTop', { get: () => top, set: (v: number) => (top = Math.min(v, height - 200)) })
     const es = eventSources.at(-1)!
     es.emit('log', { line: 'first' })
-    pre.dispatchEvent(new Event('scroll')) // the viewer's own snap
+    pre.dispatchEvent(new Event('scroll')) // the viewer's own scroll
     expect(top).toBe(800)
     expect(container.querySelector('.logs-jump')).toBeNull()
-    top -= 10 // the user moves; the next lines land before the browser reports it
+    top -= 10 // the user scrolls, and the next lines arrive before the browser reports it
     height += 20
     es.emit('log', { line: 'second' })
     pre.dispatchEvent(new Event('scroll'))
     flush()
     expect(top).toBe(790)
     expect(container.querySelector('.logs-jump')?.textContent).toContain('Latest')
-    top = height - 200 // back at the tail: follow again
+    top = height - 200 // back at the tail
     pre.dispatchEvent(new Event('scroll'))
     flush()
     height += 20
@@ -677,11 +626,9 @@ describe('LogViewer', () => {
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
     const es = eventSources[0]
-    // First line: the viewer is still "pinned" (default true), so no badge.
     es.emit('log', { line: 'first' })
     expect(container.querySelector('.logs-jump')).toBeNull()
-    // Force "unpinned" by faking a scroll event after positioning above the bottom. The viewer's
-    // toBottom() also assigns scrollTop on incoming lines, so define it writable.
+    // The viewer also assigns scrollTop, so the property must be writable.
     const pre = container.querySelector('pre.logs-body') as HTMLElement
     Object.defineProperty(pre, 'scrollHeight', { value: 1000, configurable: true })
     Object.defineProperty(pre, 'scrollTop', { value: 800, configurable: true, writable: true })
@@ -691,15 +638,12 @@ describe('LogViewer', () => {
     pre.scrollTop = 100
     pre.dispatchEvent(new Event('scroll'))
     flush()
-    // Three lines arrive while scrolled up → Latest button shows the count.
     es.emit('log', { line: 'a' })
     es.emit('log', { line: 'b' })
     es.emit('log', { line: 'c' })
     expect(container.querySelector('.logs-jump-count')?.textContent).toBe('3')
   })
 
-  // Aggregated workload streams interleave several pods; per-pod chips let an operator isolate one
-  // replica without typing its pod-hash into the filter. Single-pod views have no chips.
   it('offers per-pod toggles for an aggregated stream and hides a pod when clicked', async () => {
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" namespace="shop" kind="Deployment" name="web" aggregated={true} containers={['app']} restarts={0} status="Running" />
@@ -729,39 +673,33 @@ describe('LogViewer', () => {
     expect(container.querySelectorAll('.logs-pod-chip').length).toBe(0)
   })
 
-  // Jump-to-error: the button appears only when the buffer holds error-level lines,
-  // and clicking it flashes the next error line (stepping through them).
   it('offers a jump-to-error control only when error lines exist, and flashes the target', async () => {
-    Element.prototype.scrollIntoView = vi.fn() // jsdom has no layout; stub the scroll
+    Element.prototype.scrollIntoView = vi.fn() // jsdom has no scrollIntoView
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
     const es = eventSources[0]
     es.emit('log', { line: 'I0521 1 main.go:1] starting up' })
     await findByText(/starting up/)
-    expect(container.querySelector('.logs-errjump')).toBeNull() // no errors → no control
+    expect(container.querySelector('.logs-errjump')).toBeNull()
     es.emit('log', { line: 'E0521 1 main.go:2] first boom' })
     es.emit('log', { line: 'E0521 1 main.go:3] second crash' })
     await findByText(/second crash/)
     const btn = container.querySelector('.logs-errjump') as HTMLButtonElement
     expect(btn).toBeTruthy()
-    expect(btn.textContent).toContain('2') // two error lines
+    expect(btn.textContent).toContain('2')
     const lineWith = (t: string) => [...container.querySelectorAll('.log-line')].find((l) => l.textContent?.includes(t))!
     btn.click()
     flush()
-    // First click lands on the first error and flashes that line. (In jsdom the class lingers since
-    // animationend never fires; in the browser it clears after the 1.2s animation — so assert the
-    // specific target carries the flash rather than counting flashed lines.)
+    // jsdom never fires animationend, so the class stays on earlier targets.
     expect(lineWith('first boom').classList.contains('log-line-flash')).toBe(true)
     expect(lineWith('starting up').classList.contains('log-line-flash')).toBe(false)
-    btn.click() // steps to the second error
+    btn.click()
     expect(lineWith('second crash').classList.contains('log-line-flash')).toBe(true)
   })
 
   it('tags each line with its detected level class — the hook the severity left-accent styles', async () => {
-    // The error/warn left-edge accent (index.css `.log-line:has(> .log-level-error)`) relies on the
-    // per-line level badge class. Lock that contract so a badge-class rename can't silently drop the
-    // accent: an error line carries .log-level-error, an info line .log-level-info and never -error.
+    // The CSS uses these classes to color the left edge of the line.
     const { container, findByText } = render(() => (
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
@@ -780,12 +718,10 @@ describe('LogViewer', () => {
       <LogViewer ctx="test-ctx" {...base} aggregated={false} containers={['app']} restarts={0} status="Running" />
     ))
     eventSources[0].emit('log', { line: 'ERROR connect to db ConneCT again' })
-    // The filter input only appears once at least one line is in. findByPlaceholderText waits for it.
     const filter = (await findByPlaceholderText(/filter…/)) as HTMLInputElement
     filter.value = 'connect'
     filter.dispatchEvent(new Event('input', { bubbles: true }))
     flush()
-    // Both "connect" and "ConneCT" hit the case-insensitive query.
     expect(container.querySelectorAll('.log-match').length).toBe(2)
     const texts = [...container.querySelectorAll('.log-match')].map((e) => e.textContent)
     expect(texts).toEqual(['connect', 'ConneCT'])

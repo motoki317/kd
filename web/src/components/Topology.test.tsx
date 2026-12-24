@@ -13,8 +13,7 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
-  // openFilters persists kd:filtersOpen via the disclosure's pref write — clear it so every test
-  // starts from the production default (folded).
+  // The Filters button saves its state, so reset it to closed.
   localStorage.removeItem('kd:filtersOpen')
 })
 
@@ -25,11 +24,7 @@ const nodes: KNode[] = [
 ]
 const edges: KEdge[] = [{ from: '1', to: '2', type: 'ownerReference' }]
 
-// Default base = group by relationship with the Ownership relationship on, reproducing the old
-// landing Ownership view (the ownerReference backbone is drawn, names shorten under their owner).
-// showOrphaned: true so these fade/count tests keep seeing every node — the production default hides
-// unconnected resources (its own dedicated tests cover that), but most tests here assert behaviour over
-// the whole fixture and predate the orphan toggle.
+// Shows orphans, which production hides by default, so that most tests see every node.
 const base = {
   selectedId: null,
   connected: true,
@@ -100,8 +95,6 @@ const stubAnimationFrames = () => {
     },
   }
 }
-// The relationship/kind filter facets fold behind the toolbar's Filters disclosure (closed by
-// default). Tests that assert on them open the fold first, the way an operator would.
 const openFilters = (c: Element) => {
   ;(c.querySelector('.toolbar-filters-btn') as HTMLButtonElement | null)?.click()
   flush()
@@ -115,17 +108,12 @@ describe('Topology', () => {
   })
 
   it('a ghost selection (deleted resource, drawer banner open) does not fade the canvas', () => {
-    // While the drawer shows a deleted resource's terminal state, selectedId points at an id with
-    // no card on canvas. A spotlight with no subject would fade EVERYTHING — so no spotlight.
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} selectedId="gone-uid" />)
     expect(container.querySelectorAll('g.node').length).toBe(3)
     expect(faded(container)).toBe(0)
   })
 
   it('pinch: two touch pointers scale the canvas by their distance ratio, then hand off to pan', () => {
-    // Phones never send wheel events, so the two-finger pinch is the ONLY touch zoom path. The
-    // contract: spreading the fingers to 2x their distance doubles the scale (anchored at their
-    // midpoint), and lifting one finger ends the zoom — the survivor pans without a scale jump.
     stubViewport(1000, 800)
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
     const svg = container.querySelector('svg.topology-svg')!
@@ -136,7 +124,6 @@ describe('Topology', () => {
     fireEvent.pointerDown(svg, { pointerId: 2, pointerType: 'touch', clientX: 200, clientY: 100 })
     fireEvent.pointerMove(svg, { pointerId: 2, clientX: 300, clientY: 100 })
     expect(num(world(), /scale\(([-\d.]+)\)/)).toBeCloseTo(s0 * 2, 5)
-    // One finger lifts: the leftover finger pans from ITS position — translate moves, scale holds.
     fireEvent.pointerUp(svg, { pointerId: 2, pointerType: 'touch' })
     const txAfterPinch = num(world(), /translate\(([-\d.]+)/)
     fireEvent.pointerMove(svg, { pointerId: 1, clientX: 120, clientY: 100 })
@@ -287,8 +274,7 @@ describe('Topology', () => {
       displayEdges,
     )
 
-    // The first floored fit itself rests on the bound. Exercise every clamp path that previously
-    // yanked that legal position back under the toolbar.
+    // The first fit already rests on the bound.
     await Promise.resolve()
     const initial = world()
     expect(ty()).toBe(124)
@@ -583,17 +569,17 @@ describe('Topology', () => {
 
     setSelectedId('first-resize-6')
     flush()
-    animation.step() // deferred fit sees the full-width canvas and waits for the drawer
+    animation.step() // the fit sees the full width and waits for the drawer
     expect(animation.frames.size).toBe(0)
 
     viewWidth = 474
     notifyResize()
-    animation.step() // drawer resize consumes pendingSelFit and schedules animateTo
-    animation.step(16) // first selection-fit frame
+    animation.step() // the drawer resize starts the fit
+    animation.step(16)
 
     toolbarHeight = 80
     notifyResize()
-    animation.step(16) // next selection-fit frame, then the later toolbar resize callback
+    animation.step(16) // the next frame of the fit, then the toolbar resize
     animation.step(16)
     animation.drain()
 
@@ -1141,57 +1127,41 @@ describe('Topology', () => {
   })
 
   it('empty-state distinguishes connecting (spinner) from offline (static, points at retry)', () => {
-    // Connecting: an empty graph with connected=false and not offline → spinner + "Connecting…".
     const connecting = render(() => <Topology nodes={[]} edges={[]} search="" {...base} connected={false} />)
     expect(connecting.container.querySelector('.topology-empty-spinner')).toBeTruthy()
     expect(connecting.container.querySelector('.topology-empty-text')?.textContent).toContain('Connecting')
     connecting.unmount()
-    // Offline: the connection FAILED, so no spinner (which would imply progress) — a static message
-    // that points the operator at the retry control instead of implying it's still working.
     const offline = render(() => <Topology nodes={[]} edges={[]} search="" {...base} connected={false} offline={true} />)
     expect(offline.container.querySelector('.topology-empty-spinner')).toBeFalsy()
     expect(offline.container.querySelector('.topology-empty-text')?.textContent).toContain("Can't reach the cluster")
-    // No context error known → no empty diagnosis block.
     expect(offline.container.querySelector('.topology-empty-reason')).toBeNull()
     offline.unmount()
-    // With a server-reported context error, the offline state diagnoses itself — an expired-SSO
-    // operator needs "getting credentials: exec…" to know the fix is a login, not another retry.
     const reasoned = render(() => (
       <Topology nodes={[]} edges={[]} search="" {...base} connected={false} offline={true} offlineReason="store: discover: getting credentials: exec: executable not found" />
     ))
     const reason = reasoned.container.querySelector('.topology-empty-reason')
     expect(reason?.textContent).toContain('getting credentials')
-    expect(reason?.getAttribute('title')).toContain('getting credentials') // full chain on hover
+    expect(reason?.getAttribute('title')).toContain('getting credentials')
     reasoned.unmount()
-    // No-access (the namespace list loaded fine but is empty): a permissions answer from a healthy
-    // cluster — no spinner (nothing will arrive) and it outranks offline ("can't reach" would
-    // misdiagnose it).
     const noAccess = render(() => (
       <Topology nodes={[]} edges={[]} search="" {...base} connected={false} offline={true} noAccess={true} />
     ))
     expect(noAccess.container.querySelector('.topology-empty-spinner')).toBeFalsy()
     expect(noAccess.container.querySelector('.topology-empty-text')?.textContent).toContain('No namespaces are visible')
     noAccess.unmount()
-    // Auth failure (the contexts bootstrap 401/403'd): outranks everything — nothing else can load.
     const auth = render(() => (
       <Topology nodes={[]} edges={[]} search="" {...base} connected={false} offline={true} noAccess={true} authFailed={true} />
     ))
     expect(auth.container.querySelector('.topology-empty-text')?.textContent).toContain('Not signed in')
-    // The empty state is a live region: the conn pill (the other role=status) hides in the
-    // identity states, so this is the only announcement of the terminal answer.
     expect(auth.container.querySelector('.topology-empty-text')?.getAttribute('role')).toBe('status')
   })
 
   it('tags Pod cards with kind-pod (distinct accent for the fundamental workload)', () => {
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
-    // Only the two Pods carry the kind-pod class; the Deployment doesn't.
     expect(container.querySelectorAll('g.node.kind-pod').length).toBe(2)
   })
 
   it('kind chips with any non-Healthy resource get a severity dot', () => {
-    // nodes contains a Degraded Pod, so the Pod chip should carry .troubled + a .kind-chip-dot.
-    // The Deployment is Healthy, so the Deployment chip should not. onKindFilter has to be
-    // present for chips to render at all (the Show gate).
     const { container } = render(() => (
       <Topology nodes={nodes} edges={edges} search="" {...base} kindFilter={new Set<string>()} onKindFilter={() => {}} />
     ))
@@ -1208,15 +1178,12 @@ describe('Topology', () => {
   })
 
   it('renders the health filter pills in the toolbar, one per present state', () => {
-    // nodes: 2 Healthy + 1 Degraded → pills [Healthy 2, Degraded 1] in HEALTH_ORDER. onHealthFilter
-    // must be present for the pills to render (the Show gate).
     const onHealthFilter = vi.fn()
     const { container } = render(() => (
       <Topology nodes={nodes} edges={edges} search="" {...base} onHealthFilter={onHealthFilter} />
     ))
     const pills = [...container.querySelectorAll('.topology-health-pills .legend-item')] as HTMLButtonElement[]
     expect(pills.length).toBe(2)
-    // Order is HEALTH_ORDER (Healthy before Degraded); counts come from the node set.
     expect(pills[0].textContent).toContain('Healthy')
     expect(pills[0].querySelector('.legend-count')?.textContent).toBe('2')
     expect(pills[1].textContent).toContain('Degraded')
@@ -1224,23 +1191,17 @@ describe('Topology', () => {
   })
 
   it('renders the full-width health-distribution stripe with one segment per present state', () => {
-    // The stripe is a status bar pinned to the top of the canvas — independent of the filter pills,
-    // so it renders even without an onHealthFilter handler (it's a display, not a control).
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
     const stripe = container.querySelector('.topology-stripe')
     expect(stripe).toBeTruthy()
     const segs = [...stripe!.querySelectorAll('span')]
-    expect(segs.length).toBe(2) // Healthy + Degraded
-    // The lone Degraded resource (1 of 3) MUST get its own segment — a present trouble state can never
-    // be dropped from the stripe. Its on-screen width is floored by CSS (min-width) so it stays visible
-    // even when proportionally sub-pixel in a large namespace; that floor is verified live (jsdom can't
-    // measure layout). Here we lock the data half: the segment exists and is identifiable by title.
+    expect(segs.length).toBe(2)
+    // The CSS min-width keeps a small segment visible, but jsdom cannot measure that.
     expect(segs.some((s) => s.getAttribute('title') === 'Degraded: 1')).toBe(true)
   })
 
   it('toggles the health filter when a pill is clicked, and clears it when the active pill is re-clicked', () => {
     const onHealthFilter = vi.fn()
-    // No active filter: clicking Degraded spotlights it.
     const off = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} onHealthFilter={onHealthFilter} />)
     const degraded = [...off.container.querySelectorAll('.topology-health-pills .legend-item')].find((p) =>
       p.textContent?.includes('Degraded'),
@@ -1249,7 +1210,6 @@ describe('Topology', () => {
     expect(onHealthFilter).toHaveBeenCalledWith('Degraded')
     cleanup()
     onHealthFilter.mockClear()
-    // Degraded already active: clicking it again clears the filter (null).
     const on = render(() => (
       <Topology nodes={nodes} edges={edges} search="" {...base} healthFilter="Degraded" onHealthFilter={onHealthFilter} />
     ))
@@ -1264,19 +1224,16 @@ describe('Topology', () => {
   it('hides the health filter pills when no onHealthFilter handler is wired (the stripe still shows)', () => {
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
     expect(container.querySelector('.topology-health-pills')).toBeNull()
-    // The stripe is a status display, not a filter, so it survives without a handler.
     expect(container.querySelector('.topology-stripe')).toBeTruthy()
   })
 
   it('renders a kind-filter chip per present kind, ordered by count', () => {
-    // nodes has 2 Pods + 1 Deployment, so the chips should be [Pod (2), Deployment (1)].
     const onKindFilter = vi.fn()
     const { container } = render(() => (
       <Topology nodes={nodes} edges={edges} search="" {...base} onKindFilter={onKindFilter} kindFilter={new Set<string>()} />
     ))
     openFilters(container)
     const labels = [...container.querySelectorAll('.kind-chip-label')].map((e) => e.textContent)
-    // Short labels: Pod -> "POD", Deployment -> "DEPLOY". Most common kind first.
     expect(labels[0]).toMatch(/POD/i)
     expect(labels.length).toBe(2)
   })
@@ -1285,14 +1242,11 @@ describe('Topology', () => {
     const { container } = render(() => (
       <Topology nodes={nodes} edges={edges} search="" {...base} groupBy="relationship" onKindFilter={() => {}} kindFilter={new Set(['Pod'])} onRelFilter={() => {}} />
     ))
-    // Folded at rest: no chip rows. The button still advertises the active narrowing (1 kind),
-    // so collapsing can never hide that the view is filtered.
     expect(container.querySelector('.topology-kinds')).toBeNull()
     expect(container.querySelector('.topology-rels')).toBeNull()
     const btn = container.querySelector('.toolbar-filters-btn') as HTMLButtonElement
     expect(btn.getAttribute('aria-expanded')).toBe('false')
     expect(btn.querySelector('.toolbar-filters-count')?.textContent).toBe('1')
-    // Open: both facets appear; the badge folds away (the rows now show the state directly).
     fireEvent.click(btn)
     expect(container.querySelector('.topology-kinds')).toBeTruthy()
     expect(container.querySelector('.topology-rels')).toBeTruthy()
@@ -1300,7 +1254,6 @@ describe('Topology', () => {
   })
 
   it('fades non-matching kinds when a kind filter is active, lit ones survive', () => {
-    // kindFilter={Pod} → the Deployment should fade, the two Pods stay lit.
     const { container } = render(() => (
       <Topology
         nodes={nodes}
@@ -1311,7 +1264,7 @@ describe('Topology', () => {
         kindFilter={new Set(['Pod'])}
       />
     ))
-    expect(faded(container)).toBe(1) // only the Deployment
+    expect(faded(container)).toBe(1)
     const lit = [...container.querySelectorAll('g.node:not(.faded)')]
     expect(lit.every((g) => g.classList.contains('kind-pod'))).toBe(true)
   })
@@ -1335,15 +1288,10 @@ describe('Topology', () => {
         kindFilter={new Set(['Pod'])}
       />
     ))
-    // 2 Pods of 3 total resources, computed from the intersected filter set. (Trailing sr-only noun
-    // for the live region.)
     expect(container.querySelector('.topology-count')?.textContent).toBe('2 of 3 resources match')
   })
 
   it('selected node never fades, even when a filter excludes it', () => {
-    // kindFilter={Deployment}, selected the Pod web-abc → the Pod stays lit so the operator's
-    // focus doesn't ghost out. Of the two unselected nodes, the other Pod fades and the
-    // Deployment stays lit (matches the filter).
     const { container } = render(() => (
       <Topology
         nodes={nodes}
@@ -1355,7 +1303,6 @@ describe('Topology', () => {
         kindFilter={new Set(['Deployment'])}
       />
     ))
-    // Only the api-xyz Pod (not selected, not Deployment) should be faded.
     expect(faded(container)).toBe(1)
   })
 
@@ -1367,15 +1314,11 @@ describe('Topology', () => {
     openFilters(container)
     const firstChip = container.querySelector('.kind-chip') as HTMLButtonElement
     fireEvent.click(firstChip)
-    // The most common kind (Pod) sits first, so clicking the first chip dispatches 'Pod'. The
-    // second arg is `solo` — false on a plain click; Shift+click sets it true.
     expect(onKindFilter).toHaveBeenCalledWith('Pod', false)
   })
 
   it('shows "X of N matches" when the selected node is itself a match', () => {
-    // selectedId=2 is the Degraded Pod 'web-abc'; search "web" matches both Deployment 'web' (id=1)
-    // and 'web-abc'. In severity-first order the Degraded pod (web-abc, id=2) comes first, so the
-    // selection is position 1 of 2.
+    // The Degraded Pod web-abc comes before the Healthy Deployment web.
     const { container } = render(() => (
       <Topology nodes={nodes} edges={edges} search="web" {...base} selectedId="2" />
     ))
@@ -1383,7 +1326,6 @@ describe('Topology', () => {
     expect(counter).toBeTruthy()
     expect(counter.textContent).toBe('1 of 2')
     cleanup()
-    // Same matches but selection is outside the match set → falls back to the bare count.
     const m = render(() => (
       <Topology nodes={nodes} edges={edges} search="web" {...base} selectedId="3" />
     ))
@@ -1392,10 +1334,7 @@ describe('Topology', () => {
   })
 
   it('the match count is a button that frames the matches on click (mouse path beside Enter)', () => {
-    // The count is the affordance for reaching off-screen matches: a real <button>, focusable and
-    // clickable, so a mouse operator isn't stranded staring at faded cards after typing a query.
-    // jsdom can't measure the viewport move (getBoundingClientRect → 0), so we lock the DOM contract:
-    // it's a button, enabled with matches, and clicking it runs without throwing.
+    // jsdom cannot measure the camera move, so this checks only the button.
     const { container } = render(() => (
       <Topology nodes={nodes} edges={edges} search="web" {...base} />
     ))
@@ -1405,7 +1344,6 @@ describe('Topology', () => {
     expect(() => btn.click()).not.toThrow()
     cleanup()
 
-    // No matches → the button disables (a true no-op, not a clickable dead control).
     const none = render(() => (
       <Topology nodes={nodes} edges={edges} search="zzz-nothing-matches" {...base} />
     ))
@@ -1416,33 +1354,20 @@ describe('Topology', () => {
 
   it('Enter in the topology search selects the most-troubled match', () => {
     const onSelect = vi.fn()
-    // Render with a search query that hits two nodes; the Degraded one ('web-abc') should win
-    // the severity-first sort even though 'api-xyz' is alpha-first.
     const { container } = render(() => (
       <Topology nodes={nodes} edges={edges} search="" {...base} onSelect={onSelect} onSearch={() => {}} />
     ))
-    // Type into the search field, then Enter.
     const input = container.querySelector('.topology-search input') as HTMLInputElement
     expect(input).toBeTruthy()
-    // To get a query that matches both pods, we set 'b' (matches 'web-abc' on 'b') AND 'a' too — but
-    // setQuery is driven by props.onSearch in the public API. The test renders search="" via base
-    // and treats setQuery as a local signal; in production App.tsx round-trips through onSearch.
-    // So we directly fire input on the field — Topology's internal query() is props.search, which
-    // only updates when the parent re-renders. To test Enter behavior end-to-end we simulate the
-    // re-render via the props.search prop.
-    // Simpler: directly dispatch keyDown('Enter') with an empty search — that exercises the no-op
-    // branch (no matches() set). Then re-render with a search that matches and dispatch Enter.
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onSelect).not.toHaveBeenCalled()
     cleanup()
-    // Search that matches the two Pods (both contain 'e' indirectly... pick a clearer one).
     const onSelect2 = vi.fn()
     const m = render(() => (
       <Topology nodes={nodes} edges={edges} search="web" {...base} onSelect={onSelect2} onSearch={() => {}} />
     ))
     fireEvent.keyDown(m.container.querySelector('.topology-search input') as HTMLInputElement, { key: 'Enter' })
-    // 'web' matches 'web' (Deployment, Healthy) and 'web-abc' (Pod, Degraded). The Degraded Pod
-    // is the most attention-worthy, so it should win the severity-first sort.
+    // The Degraded Pod web-abc comes before the Healthy Deployment web.
     expect(onSelect2).toHaveBeenCalledWith('2')
   })
 
@@ -1454,12 +1379,11 @@ describe('Topology', () => {
       const { container } = render(() => (
         <Topology nodes={nodes} edges={edges} search="" {...base} selectedId="2" onSelect={onSelect} onDeselect={onDeselect} />
       ))
-      // Node id=2 is selected. Click it again — should deselect, not re-select. The deselect is
-      // deferred ~220ms so a double-click can cancel it, so advance timers to see it.
+      // For about 220 ms, a double-click can still cancel the deselect.
       const card = container.querySelector('g.node.selected') as SVGGElement
       expect(card).toBeTruthy()
       fireEvent.click(card)
-      expect(onDeselect).not.toHaveBeenCalled() // still pending
+      expect(onDeselect).not.toHaveBeenCalled()
       vi.advanceTimersByTime(250)
       flush()
       expect(onDeselect).toHaveBeenCalled()
@@ -1478,12 +1402,10 @@ describe('Topology', () => {
         <Topology nodes={nodes} edges={edges} search="" {...base} selectedId="2" onSelect={onSelect} onDeselect={onDeselect} />
       ))
       const card = container.querySelector('g.node.selected') as SVGGElement
-      // A double-click = a click (which would schedule deselect) followed by the dblclick event.
       fireEvent.click(card)
       fireEvent.dblClick(card)
       vi.advanceTimersByTime(250)
       flush()
-      // The pending deselect was cancelled; the card is (re)selected instead.
       expect(onDeselect).not.toHaveBeenCalled()
       expect(onSelect).toHaveBeenCalledWith('2')
     } finally {
@@ -1504,12 +1426,10 @@ describe('Topology', () => {
         groupBy="kind"
       />
     ))
-    // First kind group's bg rect is the click target since it covers the area. Group order is
-    // layout-driven, not count-driven — assert on the dispatched kind shape, not which group.
+    // The layout decides which group comes first.
     const groupBg = container.querySelector('.kind-group .kind-group-bg') as SVGRectElement
     expect(groupBg).toBeTruthy()
     fireEvent.click(groupBg)
-    // Either Pod or Deployment (the two kinds in the test fixture); both call with solo=true.
     expect(onKindFilter).toHaveBeenCalledOnce()
     const [kind, solo] = onKindFilter.mock.calls[0]
     expect(['Pod', 'Deployment']).toContain(kind)
@@ -1535,10 +1455,8 @@ describe('Topology', () => {
     const toolbar = container.querySelector('.topology-kinds') as HTMLElement
     const chips = [...toolbar.querySelectorAll('button')] as HTMLButtonElement[]
     expect(chips.length).toBeGreaterThan(1)
-    // Exactly one Tab stop (the first chip); the rest are -1 so Tab doesn't walk every chip.
     expect(chips.filter((c) => c.tabIndex === 0).length).toBe(1)
     expect(chips[0].tabIndex).toBe(0)
-    // Arrow keys move focus among the chips (jsdom supports focus()/activeElement).
     chips[0].focus()
     toolbar.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     flush()
@@ -1554,21 +1472,16 @@ describe('Topology', () => {
       { id: 'p1', kind: 'Pod', name: 'p1', health: 'Healthy', host: 'host-1', requests: { cpuMilli: 200 } },
       { id: 'p2', kind: 'Pod', name: 'p2', health: 'Healthy', host: 'host-1', requests: { cpuMilli: 100 } },
     ]
-    // The Nodes view draws from the cluster-wide `capacity` feed, not the namespace graph.
     const capacity = { nodes: nodesV, usage: { items: { p1: { cpuMilli: 150 }, p2: { cpuMilli: 80 } } } }
     const { container } = render(() => (
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="" />
     ))
-    // One capacity row for the node, one usage segment per pod.
     expect(container.querySelectorAll('.cap-row').length).toBe(1)
     expect(container.querySelectorAll('.cap-seg.use').length).toBe(2)
-    // Explicit Req/Use axis labels are present (item: explicit over implicit), each glossed by a
-    // hover <title> so a first-time reader can learn what the two bars mean.
     const axis = [...container.querySelectorAll('.cap-axis-label')]
     expect(axis.some((e) => e.textContent?.startsWith('Req'))).toBe(true)
     expect(axis.some((e) => e.textContent?.startsWith('Use'))).toBe(true)
     expect(axis.every((e) => e.querySelector('title'))).toBe(true)
-    // The capacity view draws no relationship edges (containment carries scheduling).
     expect(container.querySelectorAll('g.edges > g').length).toBe(0)
   })
 
@@ -1583,10 +1496,9 @@ describe('Topology', () => {
       <Topology nodes={roomy} edges={[]} search="" {...base} groupBy="nodes" capacity={roomyCap} namespace="" />
     ))
     const meta1 = c1.querySelector('.cap-row-meta') as SVGElement
-    expect(meta1.textContent).toContain('2 / 110 pods') // pod slots read like the CPU/mem value/capacity
-    expect(meta1.classList.contains('near-cap')).toBe(false) // 2/110 — plenty of headroom
+    expect(meta1.textContent).toContain('2 / 110 pods')
+    expect(meta1.classList.contains('near-cap')).toBe(false)
 
-    // A node at its pod ceiling: CPU is near-empty, but pod SLOTS are the binding constraint → amber.
     const full: KNode[] = [
       { id: 'node-b', kind: 'Node', name: 'host-2', health: 'Healthy', allocatable: { cpuMilli: 4000, pods: 2 } },
       { id: 'q1', kind: 'Pod', name: 'q1', health: 'Healthy', host: 'host-2' },
@@ -1598,10 +1510,9 @@ describe('Topology', () => {
     ))
     const meta2 = c2.querySelector('.cap-row-meta') as SVGElement
     expect(meta2.textContent).toContain('2 / 2 pods')
-    expect(meta2.classList.contains('near-cap')).toBe(true) // 2/2 = 100% — at the ceiling
+    expect(meta2.classList.contains('near-cap')).toBe(true)
 
-    // A node reporting allocatable.pods = 0 (some virtual-kubelet nodes, cpu/mem still set) must NOT
-    // render "N / 0 pods" or amber on a N/0 = Infinity ratio — fall back to the bare count.
+    // Some virtual-kubelet nodes report a cap of 0.
     const zeroCap: KNode[] = [
       { id: 'node-c', kind: 'Node', name: 'host-3', health: 'Healthy', allocatable: { cpuMilli: 4000, pods: 0 } },
       { id: 'z1', kind: 'Pod', name: 'z1', health: 'Healthy', host: 'host-3' },
@@ -1614,8 +1525,7 @@ describe('Topology', () => {
     expect(meta3.textContent).not.toContain('/ 0')
     expect(meta3.classList.contains('near-cap')).toBe(false)
 
-    // An EKS Fargate node reports allocatable.pods = 1 (one pod per micro-VM by design, always 1/1).
-    // It must NOT render "1 / 1 pods" or amber — that would flag normal Fargate as pod pressure.
+    // An EKS Fargate node always runs exactly one Pod.
     const fargate: KNode[] = [
       { id: 'node-f', kind: 'Node', name: 'fargate-ip-10-0-0-1', health: 'Healthy', allocatable: { cpuMilli: 2000, pods: 1 } },
       { id: 'f1', kind: 'Pod', name: 'f1', health: 'Healthy', host: 'fargate-ip-10-0-0-1' },
@@ -1640,7 +1550,6 @@ describe('Topology', () => {
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="app" />
     ))
     const meta = container.querySelector('.cap-row-meta') as SVGElement
-    // 1 pod in this namespace, +1 in another; the node holds 2 of 110 — the node total carries the cap.
     expect(meta.textContent).toContain('1 pod (+1 in other namespaces · 2/110 on node)')
   })
 
@@ -1654,7 +1563,7 @@ describe('Topology', () => {
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="" />
     ))
     const marks = [...container.querySelectorAll('.cap-cordoned')]
-    expect(marks).toHaveLength(1) // only the cordoned node carries it
+    expect(marks).toHaveLength(1)
     expect(marks[0].textContent).toContain('cordoned')
     expect(marks[0].querySelector('title')?.textContent).toContain('Scheduling disabled')
   })
@@ -1672,10 +1581,8 @@ describe('Topology', () => {
     ))
     const rowOf = (host: string) =>
       [...container.querySelectorAll<SVGGElement>('.cap-row')].find((g) => g.textContent?.includes(host))!
-    // Nothing hovered: no row recedes.
     expect(rowOf('host-1').classList.contains('faded')).toBe(false)
     expect(rowOf('host-2').classList.contains('faded')).toBe(false)
-    // Hover p1 (on host-1): host-2's whole row recedes; host-1 (the spotlit pod's node) stays lit.
     const p1Seg = container.querySelector('.cap-seg.use:not(.other):not(.small)') as SVGElement
     fireEvent.pointerMove(p1Seg)
     expect(rowOf('host-1').classList.contains('faded')).toBe(false)
@@ -1692,15 +1599,12 @@ describe('Topology', () => {
     const { container } = render(() => (
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="app" />
     ))
-    // The app pod is one bright segment; every other namespace folds into a single gray block.
     expect(container.querySelectorAll('.cap-seg.use:not(.other)').length).toBe(1)
     expect(container.querySelectorAll('.cap-seg.use.other').length).toBe(1)
   })
 
   it('Nodes view count headlines displayed pods, not the namespace inventory', () => {
-    // props.nodes carries the whole namespace — pods + node + ConfigMaps/Secrets the capacity canvas
-    // never draws; the capacity feed carries only Nodes + pods. The count must speak in displayed pods,
-    // not the 6-resource inventory (the "182 resources over a dozen bars" bug).
+    // The graph holds the whole namespace, but this view draws only Nodes and Pods.
     const inventory: KNode[] = [
       { id: 'node-a', kind: 'Node', name: 'host-1', health: 'Healthy', allocatable: { cpuMilli: 4000 } },
       { id: 'p1', kind: 'Pod', name: 'p1', namespace: 'app', health: 'Healthy', host: 'host-1' },
@@ -1713,10 +1617,8 @@ describe('Topology', () => {
     const { container } = render(() => (
       <Topology nodes={inventory} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="app" />
     ))
-    // 2 pods on 1 node — NOT "6 resources" the capacity canvas never draws.
     expect(container.querySelector('.topology-count')?.textContent).toBe('2 pods · 1 node')
     cleanup()
-    // Filtered, the subset and total stay pod-scoped too (Degraded → 1 of 2 pods, not 1 of 6).
     const filtered = render(() => (
       <Topology nodes={inventory} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="app" healthFilter="Degraded" />
     ))
@@ -1729,24 +1631,20 @@ describe('Topology', () => {
       { id: 'p1', kind: 'Pod', name: 'p1', health: 'Healthy', host: 'host-1' },
     ]
     const capacity = { nodes: nodesV, usage: { items: { p1: { cpuMilli: 50 } } } }
-    // Same ownerReference edge that lights the Relationships facet — present in every render below,
-    // so a missing facet means the view suppresses it, not that the data is absent.
+    // Every render below gets this edge, so a missing facet comes from the view.
     const relEdges: KEdge[] = [{ from: 'node-a', to: 'p1', type: 'ownerReference' }]
-    // Nodes view: groups pods by host, draws no edges → no facet.
     const inNodes = render(() => (
       <Topology nodes={nodesV} edges={relEdges} search="" {...base} groupBy="nodes" capacity={capacity} namespace="" onRelFilter={() => {}} />
     ))
     openFilters(inNodes.container)
     expect(inNodes.container.querySelector('.topology-rels')).toBeNull()
     cleanup()
-    // Kind view: per-kind matrix, draws no edges → no facet either.
     const inKind = render(() => (
       <Topology nodes={nodesV} edges={relEdges} search="" {...base} groupBy="kind" onRelFilter={() => {}} />
     ))
     openFilters(inKind.container)
     expect(inKind.container.querySelector('.topology-rels')).toBeNull()
     cleanup()
-    // Relationship view: the one grouping the filter drives → facet present.
     const inRel = render(() => (
       <Topology nodes={nodesV} edges={relEdges} search="" {...base} groupBy="relationship" onRelFilter={() => {}} />
     ))
@@ -1762,7 +1660,6 @@ describe('Topology', () => {
       { id: 'svc', kind: 'Service', name: 'web', health: 'Healthy' },
       { id: 'sm', kind: 'ServiceMonitor', name: 'web', health: 'Healthy' },
     ]
-    // Ownership (primary) + Monitoring (secondary) both present in the graph.
     const es: KEdge[] = [
       { from: 'd', to: 'p', type: 'ownerReference' },
       { from: 'sm', to: 'svc', type: 'scrapes' },
@@ -1772,13 +1669,11 @@ describe('Topology', () => {
     ))
     openFilters(container)
     const labels = () => [...container.querySelectorAll('.topology-rels .rel-chip')].map((c) => c.textContent?.replace(/\d+$/, '').trim())
-    // Collapsed: the primary Ownership chip shows; Monitoring is folded behind "+1 more".
     expect(labels()).toContain('Ownership')
     expect(labels().some((l) => l?.startsWith('Monitoring'))).toBe(false)
     const more = container.querySelector('.rel-more') as HTMLButtonElement
     expect(more.textContent).toBe('+1 more')
     expect(more.getAttribute('aria-expanded')).toBe('false')
-    // Expanding reveals Monitoring inline and flips the disclosure to "less".
     fireEvent.click(more)
     expect(labels().some((l) => l?.startsWith('Monitoring'))).toBe(true)
     expect((container.querySelector('.rel-more') as HTMLButtonElement).textContent).toBe('less')
@@ -1786,15 +1681,12 @@ describe('Topology', () => {
   })
 
   it('Nodes view tallies Health over the displayed set only (cluster Nodes + own-namespace Pods)', () => {
-    // props.nodes carries the full namespace inventory the Nodes view never draws — a Degraded
-    // Deployment and a Progressing Service here must NOT leak into the health pills/stripe.
+    // The Nodes view draws neither the Deployment nor the Service.
     const graph: KNode[] = [
       { id: 'd1', kind: 'Deployment', name: 'web', health: 'Degraded' },
       { id: 's1', kind: 'Service', name: 'svc', health: 'Progressing' },
       { id: 'p1', kind: 'Pod', name: 'p1', namespace: 'app', health: 'Degraded' },
     ]
-    // The capacity feed is what's actually on screen: one Healthy Node, one Degraded own-namespace
-    // Pod, and one Unknown pod from another namespace (folded into the gray block, so not counted).
     const capacity = {
       nodes: [
         { id: 'node-a', kind: 'Node', name: 'host-1', health: 'Healthy', allocatable: { cpuMilli: 4000 } },
@@ -1810,10 +1702,7 @@ describe('Topology', () => {
     const counts = Object.fromEntries(
       pills.map((p) => [p.textContent?.replace(/\d+$/, '').trim(), p.querySelector('.legend-count')?.textContent]),
     )
-    // Only the displayed Node (Healthy) + own Pod (Degraded). No Progressing (Service was off-screen),
-    // no Unknown (other-namespace pod), no double-counted Degraded from the Deployment.
     expect(counts).toEqual({ Healthy: '1', Degraded: '1' })
-    // The stripe mirrors the pills: exactly two segments.
     expect(container.querySelector('.topology-stripe')!.querySelectorAll('span').length).toBe(2)
   })
 
@@ -1829,7 +1718,6 @@ describe('Topology', () => {
     const { container } = render(() => (
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="" />
     ))
-    // Only the big pod draws individually; the 12 tinies collapse into one folded block (not 12 segments).
     expect(container.querySelectorAll('.cap-seg.use:not(.other):not(.small)').length).toBe(1)
     expect(container.querySelectorAll('.cap-seg.use.small').length).toBe(1)
   })
@@ -1839,19 +1727,16 @@ describe('Topology', () => {
       { id: 'node-a', kind: 'Node', name: 'host-1', health: 'Healthy', allocatable: { cpuMilli: 4000 } },
       { id: 'p1', kind: 'Pod', name: 'p1', health: 'Healthy', host: 'host-1', requests: { cpuMilli: 100 }, limits: { cpuMilli: 200 } },
     ]
-    // p1 uses 150m: under its 200m limit (Use bar's fill stops short of the limit tick) but OVER its
-    // 100m request (Req bar's fill runs past the request tick → the overshoot is hatched). Both bars
-    // fill with the same usage at the global scale; only the reference tick differs.
+    // 150m is under the 200m limit, but over the 100m request.
     const capacity = { nodes: nodesV, usage: { items: { p1: { cpuMilli: 150 } } } }
     const { container } = render(() => (
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="" />
     ))
-    // Expand the node row (clicking its card) so the per-pod cards render.
     fireEvent.click(container.querySelector('.cap-node-frame') as Element)
-    expect(container.querySelectorAll('.cap-bullet').length).toBe(1) // one pod card
-    expect(container.querySelectorAll('.cap-bullet .cap-bullet-tick').length).toBe(2) // request + limit ticks
-    expect(container.querySelectorAll('.cap-bullet .cap-burst-overlay.req').length).toBe(1) // over its request
-    expect(container.querySelectorAll('.cap-bullet .cap-burst-overlay.use').length).toBe(0) // under its limit
+    expect(container.querySelectorAll('.cap-bullet').length).toBe(1)
+    expect(container.querySelectorAll('.cap-bullet .cap-bullet-tick').length).toBe(2)
+    expect(container.querySelectorAll('.cap-bullet .cap-burst-overlay.req').length).toBe(1)
+    expect(container.querySelectorAll('.cap-bullet .cap-burst-overlay.use').length).toBe(0)
   })
 
   it('leaving the Nodes view does not fade cluster Nodes out as cards', () => {
@@ -1876,14 +1761,11 @@ describe('Topology', () => {
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="" />
     ))
     const row = container.querySelector('.cap-row') as SVGGElement
-    // Expand/collapse has no other keyboard path, so the row is a real button (the nested pod segments
-    // stay non-focusable — pods are keyboard-reachable via search).
     expect(row.getAttribute('role')).toBe('button')
     expect(row.getAttribute('tabindex')).toBe('0')
     expect(row.getAttribute('aria-label')).toMatch(/host-1, 1 pod — expand node/)
     expect(row.getAttribute('aria-expanded')).toBe('false')
     expect(container.querySelectorAll('.cap-bullet').length).toBe(0)
-    // Enter activates it → the node expands (per-pod cards render, state flips).
     row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     flush()
     expect((container.querySelector('.cap-row') as SVGGElement).getAttribute('aria-expanded')).toBe('true')
@@ -1900,8 +1782,8 @@ describe('Topology', () => {
     const { container } = render(() => (
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="" onSelect={(id) => (selected = id)} />
     ))
-    fireEvent.click(container.querySelector('.cap-node-frame') as Element) // expand
-    fireEvent.click(container.querySelector('.cap-bullet') as Element) // click the pod card
+    fireEvent.click(container.querySelector('.cap-node-frame') as Element)
+    fireEvent.click(container.querySelector('.cap-bullet') as Element)
     expect(selected).toBe('p1')
   })
 
@@ -2018,8 +1900,7 @@ describe('Topology', () => {
     ))
     const name = container.querySelector('.cap-row-host') as Element
     fireEvent.click(name)
-    expect(selected).toBe('node-a') // the Node, not a pod
-    // The frame must NOT have expanded from the same click (stopPropagation keeps select ≠ expand).
+    expect(selected).toBe('node-a')
     expect(container.querySelector('.cap-node-frame.expanded')).toBeNull()
   })
 
@@ -2041,17 +1922,15 @@ describe('Topology', () => {
       { id: 'node-a', kind: 'Node', name: 'host-1', health: 'Healthy', allocatable: { cpuMilli: 4000 } },
       { id: 'p1', kind: 'Pod', name: 'p1', health: 'Healthy', host: 'host-1', requests: { cpuMilli: 100 } },
     ]
-    // Node total usage 300m (NodeMetrics, keyed by node id) vs the one pod's 100m → 200m overhead
-    // (other namespaces' pods + system/kubelet) that the gray backdrop beyond the pod segment shows.
+    // 300m on the node and 100m in its Pod leave 200m of overhead.
     const capacity = { nodes: nodesV, usage: { items: { 'node-a': { cpuMilli: 300 }, p1: { cpuMilli: 100 } } } }
     const { container } = render(() => (
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="" />
     ))
     fireEvent.pointerMove(container.querySelector('.cap-track-nodeuse') as Element, { clientX: 50, clientY: 50 })
     const tip = container.querySelector('.cap-tooltip')!
-    // Minimal tooltip: the slice's name + just its amount (the bar's right label already shows totals).
     expect(tip.textContent).toContain('Overhead')
-    expect(tip.querySelector('.cap-tooltip-value')?.textContent).toBe('200m') // 300m node total − 100m pods
+    expect(tip.querySelector('.cap-tooltip-value')?.textContent).toBe('200m')
   })
 
   it('Nodes view: hovering a pod segment shows only that part\'s amount (use vs req)', () => {
@@ -2063,7 +1942,6 @@ describe('Topology', () => {
     const { container } = render(() => (
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="" />
     ))
-    // Use bar → the segment's usage; Req bar → the segment's request. Each tooltip carries one value.
     fireEvent.pointerMove(container.querySelector('.cap-seg.use') as Element, { clientX: 50, clientY: 50 })
     expect(container.querySelector('.cap-tooltip-value')?.textContent).toBe('120m')
     fireEvent.pointerMove(container.querySelector('.cap-seg.req') as Element, { clientX: 50, clientY: 50 })
@@ -2080,17 +1958,13 @@ describe('Topology', () => {
     const { container } = render(() => (
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="" />
     ))
-    // Nothing hovered → no segment is faded.
     expect(container.querySelectorAll('.cap-seg.use.faded').length).toBe(0)
-    // Hovering the node-usage backdrop spotlights it and fades every pod segment, like a pod hover does.
     fireEvent.pointerMove(container.querySelector('.cap-track-nodeuse') as Element, { clientX: 50, clientY: 50 })
     expect(container.querySelectorAll('.cap-seg.use:not(.small):not(.other)').length).toBeGreaterThan(0)
     expect(container.querySelectorAll('.cap-seg.use:not(.small):not(.other):not(.faded)').length).toBe(0)
   })
 
   it('Nodes view: a near-limit pod gets a fixed-size warning notch; a comfortable pod none', () => {
-    // The .near outline stroke disappears on a few-px segment, so the OOM/throttle cue is a
-    // fixed-size marker whose size encodes the state, not the pod's magnitude.
     const nodesV: KNode[] = [
       { id: 'node-a', kind: 'Node', name: 'host-1', health: 'Healthy', allocatable: { cpuMilli: 4000 } },
       { id: 'hot', kind: 'Pod', name: 'hot', health: 'Healthy', host: 'host-1', requests: { cpuMilli: 100 }, limits: { cpuMilli: 100 } },
@@ -2101,14 +1975,11 @@ describe('Topology', () => {
       <Topology nodes={nodesV} edges={[]} search="" {...base} groupBy="nodes" capacity={capacity} namespace="" />
     ))
     expect(container.querySelectorAll('.cap-near-marker').length).toBe(1)
-    // The tooltip spells the risk out — hover the near-limit segment (sorted first: equal use, equal req).
     fireEvent.pointerMove(container.querySelector('.cap-seg.use.near') as Element, { clientX: 50, clientY: 50 })
     expect(container.querySelector('.cap-tooltip-sub')?.textContent).toBe('near its CPU limit — throttling')
   })
 
   it('Nodes view: an aggregate fold\'s tooltip says what a click does (toggle the row)', () => {
-    // Aggregates (small/other folds) carry the same pointer cursor as pod segments but a click
-    // falls through to the row's expand toggle, not a selection — the tooltip must say so.
     const nodesV: KNode[] = [
       { id: 'node-a', kind: 'Node', name: 'host-1', health: 'Healthy', allocatable: { cpuMilli: 4000 } },
       { id: 'p1', kind: 'Pod', name: 'p1', health: 'Healthy', host: 'host-1', namespace: 'team-a', requests: { cpuMilli: 100 } },
@@ -2121,13 +1992,11 @@ describe('Topology', () => {
     fireEvent.pointerMove(container.querySelector('.cap-seg.use.other') as Element, { clientX: 50, clientY: 50 })
     expect(container.querySelector('.cap-tooltip-name')?.textContent).toBe('Other namespaces')
     expect(container.querySelector('.cap-tooltip-hint')?.textContent).toContain('expand')
-    // Toggle the row open; the SAME hover now offers the collapse direction. Re-query the segment —
-    // Solid's <For> reconciliation replaces the element on relayout (stale-ref pitfall).
+    // The new layout replaces the element, so query it again.
     fireEvent.click(container.querySelector('.cap-row') as Element)
     expect(container.querySelector('.cap-row')?.getAttribute('aria-expanded')).toBe('true')
     fireEvent.pointerMove(container.querySelector('.cap-seg.use.other') as Element, { clientX: 50, clientY: 50 })
     expect(container.querySelector('.cap-tooltip-hint')?.textContent).toContain('collapse')
-    // A pod segment keeps the minimal name+value tooltip — no hint (selection is the normal idiom).
     fireEvent.pointerMove(container.querySelector('.cap-seg.use:not(.other):not(.small)') as Element, { clientX: 50, clientY: 50 })
     expect(container.querySelector('.cap-tooltip-hint')).toBeNull()
   })
@@ -2151,31 +2020,24 @@ describe('Topology', () => {
 
   it('fades nodes not matching the search query', () => {
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="web" {...base} />)
-    // "web" matches the Deployment and web-abc pod; api-xyz is faded.
     expect(faded(container)).toBe(1)
   })
 
   it('fades nodes not matching the health filter', () => {
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" healthFilter="Degraded" {...base} />)
-    // Only the single Degraded pod stays lit.
     expect(faded(container)).toBe(2)
   })
 
   it('shows the resource count, switching to "M of N" when filtered', () => {
-    // No filter → total count.
     const noFilter = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
     expect(noFilter.container.querySelector('.topology-count')?.textContent).toBe('3 resources')
     cleanup()
-    // Search "web" matches the Deployment + web-abc Pod (2 of 3). textContent includes the sr-only
-    // suffix that gives the live announcement a noun.
+    // textContent includes the suffix for screen readers.
     const filtered = render(() => <Topology nodes={nodes} edges={edges} search="web" {...base} />)
     expect(filtered.container.querySelector('.topology-count')?.textContent).toBe('2 of 3 resources match')
   })
 
   it('count is the true match total over all nodes, so it agrees with the health pill (folded matches included)', () => {
-    // The count is computed over props.nodes, not the rendered/unfaded set — so a health-filter count
-    // matches the Degraded pill even when some matches fold into a collapse pill. Here 1 of 3 is
-    // Degraded; the contract that matters is "count == pill", not the visible-card tally.
     const { container } = render(() => (
       <Topology nodes={nodes} edges={edges} search="" {...base} healthFilter="Degraded" onHealthFilter={() => {}} />
     ))
@@ -2194,8 +2056,6 @@ describe('Topology', () => {
   })
 
   it('the filtered count is a frame-the-matches button; disabled at zero matches, absent unfiltered', () => {
-    // Same count-is-the-affordance idiom as the search row's matches button: under a health/kind-only
-    // filter the search button is absent, so this pill is the only mouse path to off-screen matches.
     const noFilter = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
     expect(noFilter.container.querySelector('.topology-count-frame')).toBeNull()
     cleanup()
@@ -2206,7 +2066,7 @@ describe('Topology', () => {
     expect(btn).toBeTruthy()
     expect(btn.disabled).toBe(false)
     cleanup()
-    // No fixture node is Progressing → zero matches → a true no-op, so the button must disable.
+    // No resource is Progressing.
     const none = render(() => (
       <Topology nodes={nodes} edges={edges} search="" {...base} healthFilter="Progressing" onHealthFilter={() => {}} />
     ))
@@ -2216,21 +2076,16 @@ describe('Topology', () => {
   })
 
   it('fades a collapse pill that hides no filter match, keeping match-bearing pills bright (Contrast)', () => {
-    // Six same-kind cards fold into a "+ show N more" pill (COLLAPSE triggers at ≥5). Under a Degraded
-    // health filter a pill that hides only Healthy cards holds nothing the operator is triaging for, so
-    // it should dim like a non-matching card. Regression: pills only ever faded on a KIND filter, so
-    // during health triage every fold stayed bright and the eye couldn't find the one hiding trouble.
+    // Six cards of one kind are enough to fold.
     const healthy: KNode[] = Array.from({ length: 6 }, (_, i) => ({ id: `h${i}`, kind: 'ConfigMap', name: `cm-${i}`, health: 'Healthy' }))
     const r1 = render(() => (
       <Topology nodes={healthy} edges={[]} search="" {...base} groupBy="kind" healthFilter="Degraded" onHealthFilter={() => {}} />
     ))
     const pill = r1.container.querySelector('.collapse-pill')
-    expect(pill).toBeTruthy() // the six folded into one pill
+    expect(pill).toBeTruthy()
     expect(pill!.classList.contains('faded')).toBe(true)
     cleanup()
 
-    // Converse: six Degraded cards fold; under the Degraded filter the pill hides matches, so it stays
-    // bright AND carries the "● N match" badge that points the operator at the fold.
     const degraded: KNode[] = Array.from({ length: 6 }, (_, i) => ({ id: `d${i}`, kind: 'ConfigMap', name: `cm-${i}`, health: 'Degraded' }))
     const r2 = render(() => (
       <Topology nodes={degraded} edges={[]} search="" {...base} groupBy="kind" healthFilter="Degraded" onHealthFilter={() => {}} />
@@ -2242,11 +2097,7 @@ describe('Topology', () => {
   })
 
   it('badges a collapse pill that hides a non-healthy resource, even with no filter active', () => {
-    // Six same-kind cards fold (COLLAPSE at >=5); the middle (cm-1..cm-3) hides behind the pill. One
-    // hidden card is Degraded. With NO search/health filter the "● N match" badge never fires, so
-    // without this the fold reads identical to a benign one and the trouble stays invisible — exactly
-    // the "needs attention" jump that lands the operator on an all-green namespace (the Degraded
-    // Service folded out of sight). The pill must surface the worst hidden health, health-coloured.
+    // The pill hides cm-1 to cm-3.
     const mixed: KNode[] = Array.from({ length: 6 }, (_, i) => ({
       id: `cm${i}`,
       kind: 'ConfigMap',
@@ -2256,23 +2107,21 @@ describe('Topology', () => {
     const r1 = render(() => <Topology nodes={mixed} edges={[]} search="" {...base} groupBy="kind" />)
     const pill = r1.container.querySelector('.collapse-pill')!
     expect(pill).toBeTruthy()
-    expect(pill.classList.contains('faded')).toBe(false) // no filter → the trouble fold stays bright
-    expect(r1.container.querySelector('.collapse-pill-match')).toBeNull() // not a filter match
+    expect(pill.classList.contains('faded')).toBe(false)
+    expect(r1.container.querySelector('.collapse-pill-match')).toBeNull()
     const trouble = r1.container.querySelector('.collapse-pill-trouble')!
     expect(trouble).toBeTruthy()
     expect(trouble.textContent).toMatch(/1 degraded/)
-    expect((trouble as SVGElement).style.fill).toContain('degraded-text') // worst hidden health, AA-legible text ink
+    expect((trouble as SVGElement).style.fill).toContain('degraded-text')
     expect(pill.getAttribute('aria-label')).toMatch(/1 needs attention/)
     cleanup()
 
-    // Converse: an all-healthy fold carries no trouble badge — a benign fold stays neutral.
     const healthy: KNode[] = Array.from({ length: 6 }, (_, i) => ({ id: `h${i}`, kind: 'ConfigMap', name: `cm-${i}`, health: 'Healthy' }))
     const r2 = render(() => <Topology nodes={healthy} edges={[]} search="" {...base} groupBy="kind" />)
     expect(r2.container.querySelector('.collapse-pill')).toBeTruthy()
     expect(r2.container.querySelector('.collapse-pill-trouble')).toBeNull()
   })
 
-  // The match count is a polite live region so screen readers hear it update as the filter narrows.
   it('marks the resource count as an atomic polite live region', () => {
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
     const count = container.querySelector('.topology-count')!
@@ -2286,7 +2135,6 @@ describe('Topology', () => {
       <Topology nodes={nodes} edges={edges} search="" {...base} selectedId="1" onDeselect={onDeselect} />
     ))
     const svg = container.querySelector('.topology-svg')!
-    // Pointer down + up on the SVG itself (target lacks a .node ancestor) without dragging.
     fireEvent.pointerDown(svg, { clientX: 10, clientY: 10, pointerId: 1 })
     fireEvent.pointerUp(svg, { clientX: 10, clientY: 10, pointerId: 1 })
     expect(onDeselect).toHaveBeenCalledOnce()
@@ -2315,10 +2163,7 @@ describe('Topology', () => {
   })
 
   it('lights only the selected node\'s DIRECT neighbours, fading the rest', () => {
-    // Chain: Deployment(1) → ReplicaSet(2) → Pod(3), plus an unrelated standalone Pod(4). Selecting
-    // the Pod focuses on its DIRECT relations only: the Pod(3) and its owner ReplicaSet(2) stay lit;
-    // the Deployment(1) two hops up AND the standalone(4) both fade. The user's "focus only into the
-    // direct related resources" — not the whole transitive tree (which would leave only {4} faded).
+    // Deployment 1 → ReplicaSet 2 → Pod 3, and an unrelated Pod 4.
     const chainNodes: KNode[] = [
       { id: '1', kind: 'Deployment', name: 'd', health: 'Healthy' },
       { id: '2', kind: 'ReplicaSet', name: 'rs', health: 'Healthy' },
@@ -2332,14 +2177,11 @@ describe('Topology', () => {
     const { container } = render(() => (
       <Topology nodes={chainNodes} edges={chainEdges} search="" {...base} selectedId="3" />
     ))
-    // The Deployment(1) (2 hops) and standalone(4) fade; only Pod(3)+ReplicaSet(2) stay lit.
     expect(faded(container)).toBe(2)
   })
 
   it('pod→node is never spotlit — not even with the Disruption relationship on (it lives in the Nodes view)', () => {
-    // Pod(1) is wired to its Node(2) by scheduledOn and to a sibling Pod(3) by nothing. scheduledOn
-    // is no longer surfaced by ANY relationship category — the pod↔node story moved to the Nodes
-    // group-by — so selecting the Pod must never drag in the Node, under Ownership OR Disruption.
+    // No relationship category draws scheduledOn.
     const ns: KNode[] = [
       { id: '1', kind: 'Pod', name: 'web', health: 'Healthy' },
       { id: '2', kind: 'Node', name: 'host-1', health: 'Healthy' },
@@ -2347,15 +2189,13 @@ describe('Topology', () => {
     ]
     const es: KEdge[] = [{ from: '1', to: '2', type: 'scheduledOn' }]
 
-    // Ownership only: the Node + the other Pod both fade — nothing relates through a visible edge.
     const ownership = render(() => (
       <Topology nodes={ns} edges={es} search="" {...base} relFilter={new Set<RelCategory>(['ownership'])} selectedId="1" />
     )).container
     expect(faded(ownership)).toBe(2)
     cleanup()
 
-    // Disruption on (the category still keyed 'scheduling'): scheduledOn STILL isn't drawn, so the
-    // Node stays faded too — pod→node is not a relationship the spotlight can traverse anymore.
+    // The id of the Disruption category is 'scheduling'.
     const disruption = render(() => (
       <Topology nodes={ns} edges={es} search="" {...base} relFilter={new Set<RelCategory>(['scheduling'])} selectedId="1" />
     )).container
@@ -2363,10 +2203,7 @@ describe('Topology', () => {
   })
 
   it('collapse pill: a bare selection shows no "N match" badge (empty search)', () => {
-    // Regression: selecting a resource lights its whole related subtree (related()). A fold inside
-    // that subtree must NOT report its hidden siblings as search "matches" while the search box is
-    // empty — the badge is for explicit search/health queries, not navigation. A CRD owner with 6
-    // Services folds the crowded Service block; selecting the owner pulls every Service into related().
+    // The selection lights all six Services, including the folded ones.
     const owner: KNode = { id: 'es', kind: 'Elasticsearch', name: 'main', health: 'Healthy' }
     const svcs: KNode[] = Array.from({ length: 6 }, (_, i) => ({ id: `svc-${i}`, kind: 'Service', name: `svc-${i}`, health: 'Healthy' as const }))
     const owns: KEdge[] = svcs.map((s) => ({ from: 'es', to: s.id, type: 'ownerReference' as const }))
@@ -2374,10 +2211,9 @@ describe('Topology', () => {
     const empty = render(() => (
       <Topology nodes={[owner, ...svcs]} edges={owns} search="" {...base} selectedId="es" />
     )).container
-    expect(empty.querySelector('.collapse-pill')).toBeTruthy() // the fold actually happened
-    expect(empty.querySelectorAll('.collapse-pill-match').length).toBe(0) // ...but no phantom badge
+    expect(empty.querySelector('.collapse-pill')).toBeTruthy() // the Services did fold
+    expect(empty.querySelectorAll('.collapse-pill-match').length).toBe(0)
 
-    // An explicit search hitting the hidden Services brings the badge back.
     const searched = render(() => (
       <Topology nodes={[owner, ...svcs]} edges={owns} search="svc" {...base} selectedId="es" />
     )).container
@@ -2385,8 +2221,6 @@ describe('Topology', () => {
   })
 
   it('collapse pill is a keyboard-operable button (role/aria-label/aria-expanded + Enter/Space)', () => {
-    // A crowded same-kind cluster folds; the "+ show N more" pill is the ONLY way to reveal it, so it
-    // must be a real button (a bare <g><title> was mouse-only and unnamed to a screen reader).
     const owner: KNode = { id: 'd', kind: 'Deployment', name: 'web', health: 'Healthy' }
     const pods: KNode[] = Array.from({ length: 8 }, (_, i) => ({ id: `p-${i}`, kind: 'Pod', name: `web-${i}`, health: 'Healthy' as const }))
     const owns: KEdge[] = pods.map((p) => ({ from: 'd', to: p.id, type: 'ownerReference' as const }))
@@ -2400,52 +2234,39 @@ describe('Topology', () => {
     const podCount = () => container.querySelectorAll('.node.kind-pod').length
     const pillExpanded = () => (container.querySelector('.collapse-pill') as SVGGElement).getAttribute('aria-expanded')
     const collapsed = podCount()
-    // Enter activates it like a native button → the cluster expands (more pods drawn, state flips).
     pill.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     flush()
     expect(podCount()).toBeGreaterThan(collapsed)
     expect(pillExpanded()).toBe('true')
-    // Space is the other native-button activation key and runs the same toggle → folds back.
     ;(container.querySelector('.collapse-pill') as SVGGElement).dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
     flush()
     expect(pillExpanded()).toBe('false')
   })
 
   it('search match count includes folded matches, not just on-canvas cards', () => {
-    // A Deployment "web" with 8 pods folds (the middle 5 hide behind the pill). Search "web" matches
-    // all 9 resources, but 5 are folded. The toolbar count must report the honest total (9), not the
-    // on-canvas-only count (4) — otherwise it disagrees with the bottom overlay and the Enter-cycle
-    // silently skips every folded match (the live-found "38 vs 158" divergence).
+    // The pill hides five of the nine matches.
     const owner: KNode = { id: 'd', kind: 'Deployment', name: 'web', health: 'Healthy' }
     const pods: KNode[] = Array.from({ length: 8 }, (_, i) => ({ id: `p-${i}`, kind: 'Pod', name: `web-${i}`, health: 'Healthy' as const }))
     const owns: KEdge[] = pods.map((p) => ({ from: 'd', to: p.id, type: 'ownerReference' as const }))
     const { container } = render(() => <Topology nodes={[owner, ...pods]} edges={owns} search="web" {...base} />)
-    expect(container.querySelector('.collapse-pill')).toBeTruthy() // the fold actually happened
+    expect(container.querySelector('.collapse-pill')).toBeTruthy()
     expect(container.querySelector('.topology-matches')?.textContent).toMatch(/9 match/)
   })
 
   it('auto-expands the fold when navigation selects a hidden node (so it gets its .selected marker)', () => {
-    // Enter-cycle / ↑↓ stepping / deep-links walk the FULL node set, so a target is often a node
-    // folded behind a "+N more" pill — the drawer opens but the card isn't drawn, leaving no on-canvas
-    // cue. Selecting a hidden node must auto-expand its containing fold so the card renders, .selected.
     const owner: KNode = { id: 'd', kind: 'Deployment', name: 'web', health: 'Healthy' }
     const pods: KNode[] = Array.from({ length: 8 }, (_, i) => ({ id: `p-${i}`, kind: 'Pod', name: `web-${i}`, health: 'Healthy' as const }))
     const owns: KEdge[] = pods.map((p) => ({ from: 'd', to: p.id, type: 'ownerReference' as const }))
-    // web-0 (head) + web-6/web-7 (tail) stay visible; web-1..web-5 fold. p-3 (web-3) is in the hidden
-    // middle, so without auto-expand it would not render at all.
+    // p-3 is behind the pill.
     const { container } = render(() => <Topology nodes={[owner, ...pods]} edges={owns} search="" {...base} selectedId="p-3" />)
-    // The folded pod now renders with its .selected marker (name may be middle-truncated to fit the
-    // card — "…-3" — so assert the ordinal suffix, not the full string).
+    // The card can shorten the name, so check only the suffix.
     const selected = container.querySelector('.node.selected .node-name')
     expect(selected).toBeTruthy()
     expect(selected?.textContent).toMatch(/-3$/)
   })
 
   it('accents the direct edge and fades the rest — direct-only focus', () => {
-    // Chain: Deployment(1) → ReplicaSet(2) → Pod(3). Selecting the Pod accents the RS→Pod edge (2→3)
-    // that touches it, and — now that the spotlight is direct-only — FADES the Deployment→RS edge
-    // (1→2) further up the tree (its endpoints are outside the 1-hop focus). The accented edge and the
-    // un-faded edge coincide: the direct relation is the focus.
+    // Deployment 1 → ReplicaSet 2 → Pod 3.
     const chainNodes: KNode[] = [
       { id: '1', kind: 'Deployment', name: 'd', health: 'Healthy' },
       { id: '2', kind: 'ReplicaSet', name: 'rs', health: 'Healthy' },
@@ -2460,9 +2281,7 @@ describe('Topology', () => {
     ))
     const adjacent = [...container.querySelectorAll('.edges path.adjacent')]
     expect(adjacent.length).toBe(1)
-    // The one accented edge is RS→Pod (touches the selection), confirmed via its <title>.
     expect(adjacent[0].parentElement?.querySelector('title')?.textContent).toContain('owns Pod p')
-    // The upstream Deployment→RS edge now fades — it's outside the direct (1-hop) focus.
     expect(container.querySelectorAll('.edges path.faded').length).toBe(1)
   })
 
@@ -2471,7 +2290,6 @@ describe('Topology', () => {
     const { container } = render(() => (
       <Topology nodes={nodes} edges={edges} search="" {...base} selectedId="1" onDeselect={onDeselect} />
     ))
-    // The node group <g class="node">: pointerup whose target is inside should NOT deselect.
     const node = container.querySelector('g.node')!
     fireEvent.pointerDown(node, { clientX: 10, clientY: 10, pointerId: 1 })
     fireEvent.pointerUp(node, { clientX: 10, clientY: 10, pointerId: 1 })
@@ -2482,14 +2300,10 @@ describe('Topology', () => {
     const { container } = render(() => (
       <Topology nodes={nodes} edges={edges} search="" {...base} groupBy="kind" />
     ))
-    // Kind grouping should still render one chip per node regardless of layout strategy.
     expect(container.querySelectorAll('g.node').length).toBe(3)
   })
 
   it('parent-prefix name dedup applies only where the parent is visibly adjacent (the tree)', () => {
-    // In the relationship tree a pod under its owner reads "…-suffix" (the prefix is the card above
-    // it). In the Kind view pods from different apps share one box — the prefix IS the identity, so
-    // the full name must show.
     const owned: KNode[] = [
       { id: 'rs', kind: 'ReplicaSet', name: 'api-7d9f', health: 'Healthy' },
       { id: 'po', kind: 'Pod', name: 'api-7d9f-2xkp', health: 'Healthy' },
@@ -2505,8 +2319,6 @@ describe('Topology', () => {
   })
 
   it('search match count + Enter-cycle respect the active kind filter', () => {
-    // Search "web" matches the Deployment "web" and the Pod "web-abc" (2). With a Pod-only kind
-    // filter active, only the Pod should count as a match — the faded Deployment must be excluded.
     const onSelect = vi.fn()
     const { container } = render(() => (
       <Topology
@@ -2520,21 +2332,15 @@ describe('Topology', () => {
       />
     ))
     expect(container.querySelector('.topology-matches')?.textContent).toMatch(/1 match/)
-    // Enter cycles only the lit match — selects the Pod, never the filtered-out Deployment.
     const input = container.querySelector('.topology-search input') as HTMLInputElement
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onSelect).toHaveBeenCalledWith('2') // the web-abc Pod
+    expect(onSelect).toHaveBeenCalledWith('2')
   })
 
   it('Kind grouping never renders relationship arrows, even with a resource selected', () => {
-    // The cross-kind backbone fans across the per-kind matrix with no meaningful routing, so the
-    // lines are pure noise — suppressed entirely. Unselected: no edges.
     const none = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} groupBy="kind" />)
     expect(none.container.querySelectorAll('.edges > g').length).toBe(0)
     cleanup()
-    // Selected: still no arrows. With no relationships drawn here, the selection spotlight is also
-    // suppressed — selecting a resource must NOT fade "related" cards scattered across the kind boxes
-    // (nothing on screen connects them, so the dimming reads as noise). The drawer still opens.
     const sel = render(() => (
       <Topology nodes={nodes} edges={edges} search="" {...base} groupBy="kind" selectedId="1" />
     ))
@@ -2543,7 +2349,6 @@ describe('Topology', () => {
   })
 
   it('relationship grouping shows edges even with no selection', () => {
-    // Relationship grouping keeps its backbone always — the suppression gate is kind-specific.
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} groupBy="relationship" />)
     expect(container.querySelectorAll('.edges > g').length).toBe(1)
   })
@@ -2552,51 +2357,42 @@ describe('Topology', () => {
     const { container } = render(() => (
       <Topology nodes={nodes} edges={edges} search="web" {...base} groupBy="kind" />
     ))
-    expect(faded(container)).toBe(1) // api-xyz is faded
+    expect(faded(container)).toBe(1)
   })
 
-  // Hover preview spotlight (relationship view, drawer closed): pointing at a card lights its direct
-  // relationships and fades the rest, without selecting — the same focus a selection gives, on hover.
   const cardByName = (c: Element, re: RegExp): SVGGElement | undefined =>
     [...c.querySelectorAll('g.node')].find((g) => re.test(g.querySelector('.node-name')?.textContent ?? '')) as
       | SVGGElement
       | undefined
 
   it('hovering a card previews its direct-neighbour spotlight (no selection)', () => {
-    // Ownership edge web(1)→web-abc(2); api-xyz(3) is unrelated. Nothing selected → nothing faded.
+    // web (1) owns web-abc (2). api-xyz (3) is unrelated.
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
     expect(faded(container)).toBe(0)
     const web = cardByName(container, /^web$/)!
     fireEvent.pointerEnter(web)
-    // Its direct neighbour (the Pod) stays lit; the unrelated api-xyz Pod fades.
     expect(faded(container)).toBe(1)
     fireEvent.pointerLeave(web)
-    // Leaving restores the resting view — hover is a transient preview, it commits nothing.
     expect(faded(container)).toBe(0)
   })
 
   it('an active selection overrides hover — the drawer owns the spotlight', () => {
-    // web(1) selected → its 1-hop spotlight fades the unrelated api-xyz(3). Hovering that faded card
-    // must NOT re-light it: a selection wins, so hover never fights the open drawer.
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} selectedId="1" />)
     expect(faded(container)).toBe(1)
     const api = cardByName(container, /api-xyz/)!
     expect(api.classList.contains('faded')).toBe(true)
     fireEvent.pointerEnter(api)
     expect(faded(container)).toBe(1)
-    expect(api.classList.contains('faded')).toBe(true) // still faded — selection, not hover, rules
+    expect(api.classList.contains('faded')).toBe(true)
   })
 
   it('Kind grouping: hovering a card does not spotlight (no relationships drawn)', () => {
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} groupBy="kind" />)
     fireEvent.pointerEnter(cardByName(container, /^web$/)!)
-    expect(faded(container)).toBe(0) // hover is inert in the Kinds view, like selection
+    expect(faded(container)).toBe(0)
   })
 
   it('hover accents a network edge but does NOT amplify its flow — only selection does', () => {
-    // A Service selects a Pod (a network edge → animated flow trace). The flow-lit speed-up is reserved
-    // for a committed selection (the user flagged it and asked it stay unchanged); a hover must accent
-    // the edge (main path .adjacent) WITHOUT re-triggering the speed-up.
     const netNodes: KNode[] = [
       { id: 'svc', kind: 'Service', name: 'web', health: 'Healthy' },
       { id: 'pod', kind: 'Pod', name: 'web-abc', health: 'Healthy' },
@@ -2604,36 +2400,29 @@ describe('Topology', () => {
     const netEdges: KEdge[] = [{ from: 'svc', to: 'pod', type: 'selects' }]
     const net = { ...base, relFilter: new Set<RelCategory>(['network']) }
 
-    // Selected: the flow path amplifies (flow-lit) and the main path accents.
     const sel = render(() => <Topology nodes={netNodes} edges={netEdges} search="" {...net} selectedId="svc" />)
     expect(sel.container.querySelectorAll('.edges path.flow.flow-lit').length).toBe(1)
     expect(sel.container.querySelectorAll('.edges path.adjacent').length).toBe(1)
     cleanup()
 
-    // Hovered (no selection): the main path still accents, but the flow path must NOT be flow-lit.
     const hov = render(() => <Topology nodes={netNodes} edges={netEdges} search="" {...net} />)
-    fireEvent.pointerEnter(cardByName(hov.container, /^web$/)!) // the Service card
-    expect(hov.container.querySelectorAll('.edges path.adjacent').length).toBe(1) // accents on hover
-    expect(hov.container.querySelectorAll('.edges path.flow.flow-lit').length).toBe(0) // but no speed-up
+    fireEvent.pointerEnter(cardByName(hov.container, /^web$/)!)
+    expect(hov.container.querySelectorAll('.edges path.adjacent').length).toBe(1)
+    expect(hov.container.querySelectorAll('.edges path.flow.flow-lit').length).toBe(0)
   })
 
-  // Edge-hover endpoint halo: hovering an edge marks both its endpoint cards .target.
   it('halos both endpoint cards while an edge is hovered', () => {
     const { container } = render(() => <Topology nodes={nodes} edges={edges} search="" {...base} />)
     const edgeG = container.querySelector('.edges > g') as SVGGElement
     expect(edgeG).toBeTruthy()
     expect(container.querySelectorAll('.node.target').length).toBe(0)
     fireEvent.pointerEnter(edgeG)
-    // The lone edge connects nodes '1' and '2', so exactly those two cards light up.
     const lit = [...container.querySelectorAll('.node.target')]
     expect(lit.length).toBe(2)
     fireEvent.pointerLeave(edgeG)
     expect(container.querySelectorAll('.node.target').length).toBe(0)
   })
 
-  // Relationships-hidden hint: the relationship grouping with an empty relFilter draws cards with no
-  // edges, which is visually identical to "these resources have no connections" — so surface that the
-  // edges are hidden by choice, with a one-click restore (cluster-scope drawer cycle's sibling case).
   describe('relationships-hidden hint', () => {
     const emptyRels = () => new Set<RelCategory>()
     it('shows when grouping by relationship with no relationships selected and edges exist', () => {
@@ -2672,12 +2461,8 @@ describe('Topology', () => {
     })
   })
 
-  // Orphaned resources (no displayed relationship) hide by default in the relationship grouping; a
-  // "Show orphaned" checkbox reveals them. The Degraded health state is the standing exception so triage
-  // never loses sight of broken-but-unconnected resources.
   describe('orphaned resources', () => {
-    // web(Deployment)→web-abc(Pod) is the connected tree; lonely(Healthy) and broken(Degraded) are
-    // orphans (no edge touches them under the Ownership relationship).
+    // web and web-abc are the tree. lonely and broken have no edge.
     const orphNodes: KNode[] = [
       { id: '1', kind: 'Deployment', name: 'web', health: 'Healthy' },
       { id: '2', kind: 'Pod', name: 'web-abc', health: 'Healthy' },
@@ -2685,12 +2470,10 @@ describe('Topology', () => {
       { id: '4', kind: 'Pod', name: 'broken', health: 'Degraded' },
     ]
     const orphEdges: KEdge[] = [{ from: '1', to: '2', type: 'ownerReference' }]
-    // base sets showOrphaned:true; override back to the production default (hidden) for these.
     const hiddenBase = { ...base, showOrphaned: false }
 
     it('hides orphaned resources by default, drawing only the connected tree', () => {
       const { container } = render(() => <Topology nodes={orphNodes} edges={orphEdges} search="" {...hiddenBase} />)
-      // Only web + web-abc render; the two orphans (lonely, broken) are not on the canvas.
       const names = [...container.querySelectorAll('.node-name')].map((e) => e.textContent)
       expect(container.querySelectorAll('g.node').length).toBe(2)
       expect(names.some((n) => /lonely/.test(n ?? ''))).toBe(false)
@@ -2710,7 +2493,7 @@ describe('Topology', () => {
       openFilters(container)
       const box = container.querySelector('.toolbar-checkbox') as HTMLLabelElement
       expect(box).toBeTruthy()
-      expect(box.querySelector('.toolbar-checkbox-count')?.textContent).toBe('2') // lonely + broken
+      expect(box.querySelector('.toolbar-checkbox-count')?.textContent).toBe('2') // lonely and broken
       const input = box.querySelector('input') as HTMLInputElement
       expect(input.checked).toBe(false)
       fireEvent.click(input)
@@ -2737,10 +2520,8 @@ describe('Topology', () => {
           p.querySelector('.legend-count')?.textContent,
         ]),
       )
-      // Healthy: web + web-abc only (the Healthy orphan 'lonely' is hidden AND uncounted). Degraded:
-      // the hidden orphan 'broken' STILL counts — the pill advertises trouble the canvas hides.
+      // The hidden orphan 'lonely' does not count, but the Degraded orphan 'broken' does.
       expect(counts).toEqual({ Healthy: '2', Degraded: '1' })
-      // ...and the canvas still shows only the two connected cards (the Degraded orphan isn't drawn yet).
       expect(container.querySelectorAll('g.node').length).toBe(2)
     })
 
@@ -2748,11 +2529,9 @@ describe('Topology', () => {
       const { container } = render(() => (
         <Topology nodes={orphNodes} edges={orphEdges} search="" {...hiddenBase} healthFilter="Degraded" onHealthFilter={() => {}} />
       ))
-      // The degraded orphan 'broken' is now laid out and lit; the Healthy orphan 'lonely' stays hidden.
       const names = [...container.querySelectorAll('.node-name')].map((e) => e.textContent)
       expect(names.some((n) => /broken/.test(n ?? ''))).toBe(true)
       expect(names.some((n) => /lonely/.test(n ?? ''))).toBe(false)
-      // 'broken' is the only lit card (the two Healthy connected nodes fade under the Degraded filter).
       const broken = [...container.querySelectorAll('g.node')].find((g) => /broken/.test(g.textContent ?? ''))
       expect(broken?.classList.contains('faded')).toBe(false)
     })
@@ -2772,8 +2551,6 @@ describe('Topology', () => {
     })
 
     it('a freshly-created namespace says "empty" plainly instead of the unconnected riddle', () => {
-      // A new namespace holds exactly the auto-created default ServiceAccount; a beginner reading
-      // "1 unconnected resource is hidden" can't tell that means "nothing here yet".
       const fresh: KNode[] = [{ id: 'sa', kind: 'ServiceAccount', name: 'default', health: 'Healthy' }]
       const { container } = render(() => (
         <Topology nodes={fresh} edges={[]} search="" {...hiddenBase} onShowOrphaned={() => {}} />
@@ -2781,12 +2558,9 @@ describe('Topology', () => {
       const overlay = container.querySelector('.topology-filtered-out')
       expect(overlay?.textContent).toMatch(/namespace is empty/)
       expect(overlay?.textContent).not.toMatch(/unconnected/)
-      // The reveal stays available — the SA is still inspectable.
       expect(overlay?.querySelector('button')?.textContent).toMatch(/show orphaned/i)
     })
 
-    // The orphan section renders Kind-view style: per-kind boxes with label bands + a section caption,
-    // separate from (and below) the relationship tree.
     const sectionNodes: KNode[] = [
       { id: '1', kind: 'Deployment', name: 'web', health: 'Healthy' },
       { id: '2', kind: 'Pod', name: 'web-abc', health: 'Healthy' },
@@ -2799,10 +2573,8 @@ describe('Topology', () => {
       const { container } = render(() => (
         <Topology nodes={sectionNodes} edges={sectionEdges} search="" {...base} onKindFilter={() => {}} kindFilter={new Set<string>()} />
       ))
-      // One band per orphan kind (ConfigMap, Secret) — the connected Deployment/Pod tree gets none.
       const banded = [...container.querySelectorAll('.kind-group-label')].map((e) => e.textContent?.replace(/\d+$/, '').trim())
       expect(banded.sort()).toEqual(['ConfigMap', 'Secret'])
-      // The explicit "Orphaned" section caption marks the boundary.
       expect(container.querySelector('.orphan-section-head')?.textContent).toMatch(/Orphaned/i)
     })
 
@@ -2818,7 +2590,7 @@ describe('Topology', () => {
       const withDeg: KNode[] = [
         { id: '1', kind: 'Deployment', name: 'web', health: 'Healthy' },
         { id: '2', kind: 'Pod', name: 'web-abc', health: 'Healthy' },
-        { id: 'cr', kind: 'CronJob', name: 'nightly', health: 'Degraded' }, // orphaned + degraded
+        { id: 'cr', kind: 'CronJob', name: 'nightly', health: 'Degraded' },
       ]
       const { container } = render(() => (
         <Topology nodes={withDeg} edges={sectionEdges} search="" {...hiddenBase} healthFilter="Degraded" onHealthFilter={() => {}} />
@@ -2850,10 +2622,10 @@ describe('status-only updates in the relationship view', () => {
     const { container, degrade } = mount(null)
     const layout = vi.spyOn(dagre, 'layout')
 
-    degrade('p0') // a visible card
+    degrade('p0') // visible
     expect(container.querySelector('g.node.h-degraded .node-status')!.textContent).toBe('CrashLoopBackOff')
     expect(container.querySelector('.collapse-pill-trouble')).toBeNull()
-    degrade('p2') // folded behind the pill
+    degrade('p2') // behind the pill
     expect(container.querySelector('.collapse-pill-trouble')).not.toBeNull()
     expect(layout).not.toHaveBeenCalled()
   })

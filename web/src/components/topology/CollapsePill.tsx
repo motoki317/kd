@@ -5,9 +5,6 @@ import { pluralizeKind } from '../../names'
 import { nodeMatches } from '../../search'
 import type { Health, KNode } from '../../types'
 
-// Two-way collapse pill: a ghost card that folds/unfolds the extra same-kind resources. Collapsed it
-// reads "+ show N more" and expands the cluster; expanded it reads "− show N fewer" and refolds it (one
-// affordance, both directions — "older" is deliberately not surfaced).
 export default function CollapsePill(props: {
   node: PositionedNode
   meta: CollapseMeta
@@ -17,13 +14,8 @@ export default function CollapsePill(props: {
   onToggle: () => void
 }) {
   const kindOk = (kind: string) => !props.activeKinds || props.activeKinds.has(kind)
-  // A collapsed pill counts how many of its hidden nodes the operator is currently searching/filtering
-  // for, so the badge ("● N match") signals a fold is hiding a result without revealing it (FR-006/D7).
-  // Only an EXPLICIT query counts — a live search or the health legend filter. Selection is navigation,
-  // not a query: selecting a resource lights its whole related subtree (related()), and a fold inside
-  // that subtree would otherwise report every hidden sibling as a "match" even with an empty search box
-  // — which reads as a phantom search hit. So the badge stays away unless the operator actually typed a
-  // search or picked a health filter.
+  // Only a search or the health filter counts. A selection also lights related nodes, but a hidden one
+  // is not a search match.
   const matchCount = createMemo(() => {
     const q = props.query.trim()
     const hit = (n: KNode): boolean => {
@@ -33,22 +25,13 @@ export default function CollapsePill(props: {
     }
     return props.meta.hidden.filter(hit).length
   })
-  // A collapsed fold can hide a non-healthy resource — e.g. the one Degraded Service the "needs
-  // attention" jump drops the operator into a namespace to find. The match badge only fires when a
-  // search or health-filter is already active, so a fresh, unfiltered view reads as all-green and the
-  // problem stays invisible behind a neutral "+ show N more" pill. Surface the worst health the fold
-  // hides, health-coloured, so a troubled fold looks different from a benign one (Contrast + explicit
-  // over implicit). Returns null when every hidden node is Healthy.
+  // An unfiltered view must also show that a fold hides an unhealthy resource.
   const hiddenTrouble = createMemo(() => {
     const worst = worstNonHealthy(props.meta.hidden.map((n) => n.health))
     if (!worst) return null
     return { count: props.meta.hidden.filter((n) => n.health !== 'Healthy').length, worst }
   })
-  // Whether a collapse pill should dim. A kind filter fades a pill of an unselected kind (composing
-  // like individual cards do). Additionally, while triaging by an explicit query (search or the health
-  // legend), a COLLAPSED pill that hides zero matches is noise — fade it so the eye lands on the badged
-  // pills that actually hold results (Contrast), exactly as non-matching cards fade. An expanded pill's
-  // members are shown as real cards that fade individually, so the refold control is left alone.
+  // An expanded pill does not fade for a search, because its members fade as cards.
   const faded = () =>
     !kindOk(props.meta.groupKind) ||
     (!props.meta.expanded && !!(props.query.trim() || props.healthFilter) && matchCount() === 0)
@@ -60,11 +43,7 @@ export default function CollapsePill(props: {
         expanded: props.meta.expanded,
       }]}
       style={{ transform: `translate(${props.node.x - props.node.width / 2}px, ${props.node.y - props.node.height / 2}px)` }}
-      // A real, keyboard-operable button: it's the ONLY way to reveal a folded cluster
-      // (pills are excluded from search-nav, so unlike a graph node there's no
-      // alternative keyboard path to the expand action). role+tabindex+aria-label give a
-      // screen reader a named control; Enter/Space activate it like a native button. A
-      // bare <g><title> left it mouse-only and unnamed.
+      // Search skips pills, so this button is the only keyboard path to a folded resource.
       role="button"
       tabindex="0"
       aria-label={
@@ -107,10 +86,6 @@ export default function CollapsePill(props: {
         >
           + show {props.meta.hidden.length} more
         </text>
-        {/* One badge slot: a search/health-filter hit ("● N match", accent) takes
-            precedence; otherwise, if the fold hides non-healthy resources, surface the
-            worst with a health-coloured "● N <worst>" so the trouble is visible even
-            with no filter active (the no-filter case the match badge never covered). */}
         <Show
           when={matchCount() > 0}
           fallback={

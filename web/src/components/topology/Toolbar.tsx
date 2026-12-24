@@ -9,8 +9,6 @@ import { type ScrollEdges } from '../../scrollEdges'
 import type { RelCategoryDef } from '../../relationships'
 import type { GroupBy, Health, KNode, RelCategory } from '../../types'
 
-// The group-by options, exported so urlState's group validation stays in sync with the segmented
-// control rendered in the toolbar.
 export const GROUP_OPTIONS: { id: GroupBy; label: string; hint: string }[] = [
   { id: 'relationship', label: 'Relationship', hint: 'Lay resources out along the relationships you enable' },
   { id: 'nodes', label: 'Nodes', hint: 'Group pods into the node they run on' },
@@ -18,12 +16,8 @@ export const GROUP_OPTIONS: { id: GroupBy; label: string; hint: string }[] = [
 ]
 
 interface Props {
-  // The toolbar element itself, handed back to Topology — the viewport fit reads its live height
-  // to frame the graph into the visible area BELOW the bar.
   toolbarRef: (el: HTMLDivElement) => void
   searchRef?: (el: HTMLInputElement) => void
-  // Stable accessors/callbacks owned by Topology (its memos and viewport functions); the toolbar
-  // only reads/invokes them, so they're destructured once below.
   query: () => string
   setQuery: (q: string) => void
   matches: () => Set<string> | null
@@ -42,8 +36,6 @@ interface Props {
   kindsEdges: () => ScrollEdges
   kindsRowRef: (el: HTMLDivElement) => void
   updateKindsEdges: () => void
-  // Reactive props forwarded straight from Topology's own props (accessed via props.* so they
-  // keep tracking).
   selectedId: string | null
   onSelect: (id: string) => void
   healthFilter?: Health | null
@@ -59,8 +51,7 @@ interface Props {
 }
 
 export default function Toolbar(props: Props) {
-  // Function-valued props never change identity, so destructuring them loses no reactivity —
-  // and keeps the JSX below byte-equivalent to its pre-extraction form in Topology.tsx.
+  // These props are functions that never change, so destructuring them keeps the reactivity.
   const {
     query,
     setQuery,
@@ -81,14 +72,8 @@ export default function Toolbar(props: Props) {
     updateKindsEdges,
   } = props
 
-  // Radio refs for the two single-select segmented controls, so arrow-key navigation can move DOM
-  // focus to follow the roving tabindex (see the radiogroup onKeyDown handlers in the toolbar).
   const groupSegRefs: Partial<Record<GroupBy, HTMLButtonElement>> = {}
   const capResRefs: Partial<Record<CapResource, HTMLButtonElement>> = {}
-  // Roving keyboard model for the filter-chip toolbars (role=toolbar): the first chip is the single
-  // Tab stop and arrows/Home/End move focus among the rest, so Tab doesn't have to step through all
-  // 11+ kind chips to pass the row. Derives the chip list + current focus from the DOM, so it works
-  // unchanged for the dynamic kind row whose chip count changes per namespace.
   const onToolbarKey = (e: KeyboardEvent) => {
     const chips = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('button')]
     const next = nextRovingIndex(e.key, chips.indexOf(document.activeElement as HTMLButtonElement), chips.length)
@@ -97,10 +82,7 @@ export default function Toolbar(props: Props) {
     chips[next].focus()
   }
 
-  // Fold the specialized (secondary) relationship lenses behind a "+N more" disclosure so the row stays
-  // scannable — the user's "collapse the minor ones" ask. An ACTIVE secondary always shows inline (so
-  // the operator never loses sight of what's drawn); only inactive ones hide. Persisted like the other
-  // display habits so the choice sticks across reloads.
+  // An active category always shows, so that every drawn edge has a visible chip.
   const [relsExpanded, setRelsExpanded] = createSignal(readRawPref('kd:relsExpanded') === '1')
   const toggleRelsExpanded = () =>
     setRelsExpanded((v) => {
@@ -111,16 +93,8 @@ export default function Toolbar(props: Props) {
   const visibleRelChips = createMemo(() =>
     relChips().filter((c) => !c.secondary || relActive(c.id) || relsExpanded()),
   )
-  // Inactive secondary lenses present in this graph — the ones the disclosure folds away. The toggle
-  // appears only when there is at least one (else the row already shows everything).
   const foldableRelCount = createMemo(() => relChips().filter((c) => c.secondary && !relActive(c.id)).length)
 
-  // The whole filter block (Relationships + Kinds rows) folds behind one "Filters" disclosure,
-  // closed by default: the resting toolbar is a single row — search, layout, health — because most
-  // sessions never touch the per-kind/per-relationship narrowing, and three permanent rows of
-  // equal-weight chips buried the row that matters. Persisted; the active-kind count rides on the
-  // button so a collapsed block can never hide that the view is narrowed (the health spotlight and
-  // search stay visible in row 1 on their own).
   const [filtersOpen, setFiltersOpen] = createSignal(readRawPref('kd:filtersOpen') === '1')
   const toggleFilters = () =>
     setFiltersOpen((v) => {
@@ -136,31 +110,19 @@ export default function Toolbar(props: Props) {
   const narrowedKinds = createMemo(() => activeKinds()?.size ?? 0)
 
   return (
-    /* The canvas control bar: ONE permanent row — search, layout, health, and the Filters
-       disclosure — with the relationship/kind narrowing folded behind it. Each facet is an inline
-       label hugging its controls (proximity). The Kinds row, when open, is a strict single line
-       that scrolls horizontally on overflow, so the bar height never grows with kind count. */
     <div class="topology-toolbar" ref={props.toolbarRef}>
-      {/* Row 1 — search + group: the resource search plus the layout selector. */}
       <div class="toolbar-row topology-search">
-        {/* Wraps the input so the magnifier glyph (positional, decorative) and the clear-X button
-            sit inside the field's frame instead of beside it. */}
         <div class="topology-search-field">
           <svg class="topology-search-icon" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
             <circle cx="6" cy="6" r="3.5" />
             <line x1="8.6" y1="8.6" x2="12" y2="12" />
           </svg>
           <input
-            // Explicit call, not ref={props.searchRef}: with searchRef omitted (tests), Solid's
-            // compiled ref helper falls back to ASSIGNING the element onto props — a TypeError on
-            // a forwarded getter-only prop. The original sat on Topology's own (plain) props object,
-            // where that dead-end assignment was silently absorbed.
+            // Not ref={props.searchRef}: if the prop is missing, Solid assigns the element to the
+            // getter-only prop, which throws.
             ref={(el) => props.searchRef?.(el)}
             placeholder="Search resources…  ( / )"
             aria-label="Search resources in current view"
-            // Surface the structured-form on hover so an operator who pasted a
-            // Kind/name and got a single hit can intuit why — also discoverable for those who
-            // haven't read the help overlay.
             title="Search by name, kind, status, IP, image, or label. Enter steps through matches; po/web finds one kind."
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
@@ -170,9 +132,6 @@ export default function Toolbar(props: Props) {
                 else (e.currentTarget as HTMLInputElement).blur()
               }
               else if (e.key === 'Enter') {
-                // Cycle through matches: first Enter picks the most-troubled (orderedForNav).
-                // Subsequent Enters step to the next match in that order; Shift+Enter steps back.
-                // Wraps at both ends. With nothing matched it's a no-op.
                 const ordered = matchOrdered()
                 if (ordered.length === 0) return
                 const cur = ordered.findIndex((n) => n.id === props.selectedId)
@@ -191,19 +150,11 @@ export default function Toolbar(props: Props) {
           </Show>
         </div>
         <Show when={matches()}>
-          {/* The count is also the affordance: clicking it flies to the matches (frameMatches),
-              so a mouse operator who typed a query and sees only faded cards has a discoverable way
-              to reach the results — complementing Enter-cycling for the keyboard. Disabled (a true
-              no-op) when nothing matches. */}
           <button
             type="button"
             class={['topology-matches', { none: matches()!.size === 0 }]}
             disabled={matches()!.size === 0}
             onClick={frameMatches}
-            // When the current selection is itself a match, prefix the count with its 1-based
-            // position in the cycle order — so an operator pressing Enter knows "I'm at 3 of 7"
-            // and can predict when the cycle wraps. Falls back to the bare count if the selection
-            // is outside the match set (or no selection).
             title={
               matchPos() > 0
                 ? `Match ${matchPos()} of ${matches()!.size} — click to frame all`
@@ -222,22 +173,13 @@ export default function Toolbar(props: Props) {
             </Show>
           </button>
         </Show>
-        {/* Clear-all: surfaces the same operation as Escape, but discoverable without knowing
-            the shortcut. Visible only when at least one filter is on, so the toolbar stays
-            quiet when there's nothing to clear. */}
         <Show when={(matches() || props.healthFilter || activeKinds()) && props.onClearFilters}>
           <button class="topology-clear" onClick={() => props.onClearFilters?.()} title="Clear all filters (Esc)">
             clear
           </button>
         </Show>
-        {/* Group facet — the layout selector. Single-select, so a connected segmented control (the
-            contrast against the toggle chips signals "pick one mode"). Shares row 1 with the search
-            field to keep the panel short. No caps label: the three option words explain themselves. */}
         <Show when={props.onGroupBy}>
           <div class="toolbar-facet">
-            {/* Single-select → a radiogroup (not aria-pressed toggle buttons): a screen reader hears
-                "radio group, Relationship selected, 1 of 3" and arrow keys move between options, the
-                expected segmented-control model. */}
             <div
               class="group-seg"
               role="radiogroup"
@@ -269,10 +211,6 @@ export default function Toolbar(props: Props) {
             </div>
           </div>
         </Show>
-        {/* Capacity-view facet — only in the Nodes group-by. Resource picks which single metric
-            sizes the bars (CPU/memory never share one length channel). The bars are the explicit
-            Req + Use stacked form; this namespace's pods render individually and the rest fold into
-            one labelled "other namespaces" block, so no separate legend is needed. */}
         <Show when={props.groupBy === 'nodes'}>
           <div class="toolbar-facet">
             <div
@@ -306,12 +244,6 @@ export default function Toolbar(props: Props) {
             </div>
           </div>
         </Show>
-        {/* Health pills — the cluster's vital sign AND the spotlight filter, so they live on the
-            permanent row, not behind the Filters fold. No caps label: each pill already names its
-            state in words next to its dot. The at-a-glance proportion lives in the fixed-width
-            stripe pinned to the top of the canvas (rendered by Topology). */}
-        {/* Health is an ordinal severity ladder, so triage spotlights one state at a time; unlike
-            nominal Kinds, it is not multi-select. */}
         <Show when={shownHealth().length > 0 && props.onHealthFilter}>
           <div class="toolbar-facet">
             <div class="topology-health-pills" role="toolbar" aria-label="Health filter" onKeyDown={onToolbarKey}>
@@ -321,8 +253,6 @@ export default function Toolbar(props: Props) {
                     tabindex={i() === 0 ? 0 : -1}
                     aria-pressed={`${props.healthFilter === h}`}
                     class={['legend-item', { active: props.healthFilter === h }]}
-                    // Active pill borrows the health hue for its border + tint, so the link to
-                    // "spotlighting THIS color" stays explicit (matches the kind chips' accent).
                     style={
                       props.healthFilter === h
                         ? {
@@ -344,9 +274,6 @@ export default function Toolbar(props: Props) {
             </div>
           </div>
         </Show>
-        {/* The Filters disclosure: the per-relationship / per-kind narrowing is power-user surface,
-            so it folds away and the resting toolbar is ONE row. The active-kind count rides on the
-            button so collapsing can't hide that the view is narrowed. */}
         <Show when={hasFoldableFacets()}>
           <button
             class="toolbar-filters-btn"
@@ -364,14 +291,8 @@ export default function Toolbar(props: Props) {
           </button>
         </Show>
       </div>
-      {/* Filter block row 1 — Relationships + orphans: which links are drawn. The Relationships
-          facet only appears in the relationship grouping: it's the one view whose layout AND arrows
-          the relationship filter drives (the Nodes and Kind views draw no edges). */}
       <Show when={filtersOpen() && ((props.groupBy === 'relationship' && relChips().length > 0 && props.onRelFilter) || (isRelGrouping() && props.onShowOrphaned))}>
         <div class="toolbar-row">
-          {/* Relationships facet — which relationship categories are drawn (and so drive
-              connectivity). Composable toggles: several can be active at once. One chip per category
-              present in the graph; Shift+click solos. */}
           <Show when={props.groupBy === 'relationship' && relChips().length > 0 && props.onRelFilter}>
             <div class="toolbar-facet">
               <span class="toolbar-label">Relationships</span>
@@ -390,8 +311,6 @@ export default function Toolbar(props: Props) {
                     </button>
                   )}
                 </For>
-                {/* Disclosure for the folded secondary lenses (RBAC/Disruption/Monitoring). Shown only when
-                    at least one is foldable; "+N more" reveals them inline, "less" folds them back. */}
                 <Show when={foldableRelCount() > 0 || relsExpanded()}>
                   <button
                     class="rel-chip rel-more"
@@ -406,10 +325,6 @@ export default function Toolbar(props: Props) {
               </div>
             </div>
           </Show>
-          {/* Show-orphaned toggle — relationship grouping only. Orphans (no displayed relationship) hide by
-              default so the canvas reads as the tree; the count advertises how many are tucked away so the
-              operator knows the toggle is worth flipping (explicit over implicit). Degraded orphans still
-              surface under the Degraded filter regardless, so this never buries broken resources. */}
           <Show when={isRelGrouping() && props.onShowOrphaned}>
             <div class="toolbar-facet">
               <label
@@ -430,10 +345,6 @@ export default function Toolbar(props: Props) {
           </Show>
         </div>
       </Show>
-      {/* Filter block row 2 — Kinds: the kind filter, usually the widest row, on its own line. Click
-          toggles a kind in/out of the active set (multi-select, composes with search + health);
-          Shift+click solos. Hidden when only one kind is present. Each chip carries the same
-          monochrome silhouette as its cards, so the row reads as a legend of "what kinds are here". */}
       <Show when={filtersOpen() && kindChips().length > 1 && props.onKindFilter}>
         <div class="toolbar-row">
           <div class="toolbar-facet toolbar-facet-grow">
@@ -457,10 +368,7 @@ export default function Toolbar(props: Props) {
                         ? `${c.kind} · Shift+click to show only this — some are ${c.worst}`
                         : `${c.kind} · Shift+click to show only this`
                     }
-                    // The visible chip is a compact abbreviation + count ("SA42"), which a screen reader
-                    // would announce as a cryptic string. Give it a real accessible NAME (the full kind +
-                    // count + any trouble) so AT reads "ServiceAccount, 42" — the title stays as the
-                    // interaction-hint description, and aria-pressed conveys the toggle state.
+                    // The visible text is only an abbreviation with a count ("SA42").
                     aria-label={`${c.kind}, ${c.count}${c.worst ? `, some ${c.worst}` : ''}`}
                     aria-pressed={`${activeKinds()?.has(c.kind) ?? false}`}
                   >
@@ -468,10 +376,7 @@ export default function Toolbar(props: Props) {
                       {kindIcon(c.kind)}
                     </svg>
                     <span class="kind-chip-label">{kindShortLabel(c.kind)}</span>
-                    {/* Tiny severity dot: kinds with any non-Healthy resource get a
-                        colored pip in their bottom-right. Preserves the count-based chip order so
-                        muscle memory survives, while still surfacing "which kinds carry trouble" at
-                        a glance — answer the operator's "where do I look?" without scanning cards. */}
+                    {/* The chips keep their order by count, so a dot marks the kinds with trouble. */}
                     <Show when={c.worst}>
                       <span class="kind-chip-dot" style={{ background: healthColor(c.worst!) }} aria-hidden="true" />
                     </Show>
