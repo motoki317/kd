@@ -240,6 +240,9 @@ func traefikRouteServices(route map[string]any) string {
 		if name == "" {
 			continue
 		}
+		if ns, _ := s["namespace"].(string); ns != "" {
+			name = ns + "/" + name
+		}
 		if port := intStrString(s["port"]); port != "" {
 			name += ":" + port
 		}

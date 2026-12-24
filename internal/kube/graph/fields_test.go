@@ -435,7 +435,7 @@ func TestTraefikIngressRouteRoutes(t *testing.T) {
 					"match": "Host(`app.example.com`) && PathPrefix(`/api`)",
 					"services": []any{
 						map[string]any{"name": "api-svc", "port": int64(8080)},
-						map[string]any{"name": "api-canary", "port": float64(8080)},
+						map[string]any{"name": "api-canary", "namespace": "canary", "port": float64(8080)},
 					},
 				},
 				// named (string) port
@@ -465,7 +465,7 @@ func TestTraefikIngressRouteRoutes(t *testing.T) {
 		},
 	}}
 	want := []string{
-		"Host(`app.example.com`) && PathPrefix(`/api`) → api-svc:8080, api-canary:8080",
+		"Host(`app.example.com`) && PathPrefix(`/api`) → api-svc:8080, canary/api-canary:8080",
 		"Host(`app.example.com`) → web-svc:http",
 		"PathPrefix(`/mirror`) → split",
 		"PathPrefix(`/redirect`) · via redirect-https",
