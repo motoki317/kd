@@ -4,10 +4,7 @@ import {
   kindGroups,
   layoutGraphByKind,
   layoutGraphWithOrphans,
-  NODE_HEIGHT,
-  NODE_WIDTH,
   withLiveNodes,
-  type CollapseMeta,
   type OrphanLayout,
 } from '../layout'
 import { layoutGraphByCapacity, type CapRow, type CapacityLayout } from '../capacityLayout'
@@ -15,21 +12,23 @@ import type { CapResource } from '../resource'
 import { useNow } from '../clock'
 import { isDashedEdge, edgePath, edgeTitle } from '../edgeRender'
 import CapacityView from './CapacityView'
+import { createCamera, MIN_FIT_SCALE } from './topology/camera'
 import CanvasEmpty from './topology/CanvasEmpty'
+import CollapsePill from './topology/CollapsePill'
 import Toolbar from './topology/Toolbar'
 import { createCapacityHover } from './topology/capacityHover'
 import { autoExpandSelection, createExpandedClusters } from './topology/collapseState'
 import { createExitAnimation } from './topology/exitAnimation'
 import { createSpotlight } from './topology/spotlight'
-import { HEALTH_ORDER, healthColor, healthHint, healthTextColor, worstNonHealthy } from '../health'
+import { HEALTH_ORDER, healthColor, healthTextColor } from '../health'
 import { kindStats as computeKindStats } from '../kindStats'
 import { orderedForNav } from '../nav'
-import { cardKindLabel, cardName, cardStatus, cardTitle, pluralizeKind, prefixParentNames } from '../names'
+import { cardKindLabel, cardName, cardStatus, cardTitle, prefixParentNames } from '../names'
 import { nodeMatches } from '../search'
 import { kindIcon } from '../icons'
 import { relativeAge } from '../time'
 import { projectEdges, REL_CATEGORIES, relCategoriesPresent } from '../relationships'
-import { boundingBox, clampPan, fitBox, fitBoxFloored, FIT_PADDING, selectionMaxScale, zoomScaleBounds } from '../viewport'
+import { selectionMaxScale } from '../viewport'
 import { scrollEdges, type ScrollEdges } from '../scrollEdges'
 import { CLUSTER_SCOPE } from '../api'
 import type { Capacity, Health, KEdge, KNode, RelCategory } from '../types'
@@ -126,11 +125,6 @@ interface Props {
 // same arrowhead — because "refers to" is semantically just another non-ownership relationship;
 // only the hover tooltip names the specific kind. (Colour/shape distinction was dropped: it
 // cluttered a dense canvas and the categories read the same to operators.)
-// Floor for the auto-fit scale. Below this, cards shrink past legibility (names fade out at the
-// 0.45 labels-hidden threshold), so a resource-dense view that can't fit at this scale opens
-// zoomed to the floor on its first resources instead of fitting everything into an unreadable speck.
-const MIN_FIT_SCALE = 0.55
-
 // Blueprint-grid cell sizes (px at scale 1). The inline background-size below scales these by the live
 // zoom so the grid pans and zooms WITH the cards.
 const GRID_MINOR = 26
@@ -298,10 +292,8 @@ export default function Topology(props: Props) {
   // the long tail) rather than centring an unreadable whole.
   const fitCapRowExpanded = (r: { x: number; y: number; width: number; height: number }) => {
     if (!svg) return
-    const target = computeFitFloored(r.x, r.y, r.x + r.width, r.y + r.height, {
-      maxScale: 1.2,
-      focus: { x: r.x + r.width / 2, y: r.y },
-    })
+    const center = { x: r.x + r.width / 2, y: r.y + r.height / 2, width: r.width, height: r.height }
+    const target = fitNodeSetFloored([center], 1.2, { x: center.x, y: r.y })
     cancelAnimationFrame(selFitFrame)
     selFitFrame = requestAnimationFrame(() => animateTo(target))
   }
@@ -374,7 +366,7 @@ export default function Topology(props: Props) {
   const [hoveredNodeId, setHoveredNodeId] = createSignal<string | null>(null)
   // Selection spotlight + search/kind-filter fade composition (see topology/spotlight.ts — the
   // fade precedence order lives there and is load-bearing).
-  const { related, matches, matchOrdered, matchPos, activeKinds, nodeKindOk, nodeFaded, nodeById, edgeFaded, edgeAdjacent, edgeFlowLit } = createSpotlight({
+  const { related, matches, matchOrdered, matchPos, activeKinds, nodeFaded, nodeById, edgeFaded, edgeAdjacent, edgeFlowLit } = createSpotlight({
     nodes: () => props.nodes,
     visibleNodes,
     displayEdges,
@@ -463,45 +455,6 @@ export default function Topology(props: Props) {
     matches,
     healthFilter: () => props.healthFilter,
   })
-  // A collapsed pill counts how many of its hidden nodes the operator is currently searching/filtering
-  // for, so the badge ("● N match") signals a fold is hiding a result without revealing it (FR-006/D7).
-  // Only an EXPLICIT query counts — a live search or the health legend filter. Selection is navigation,
-  // not a query: selecting a resource lights its whole related subtree (related()), and a fold inside
-  // that subtree would otherwise report every hidden sibling as a "match" even with an empty search box
-  // — which reads as a phantom search hit. So the badge stays away unless the operator actually typed a
-  // search or picked a health filter.
-  const collapseMatchCount = (meta: CollapseMeta): number => {
-    const q = query().trim()
-    const hit = (n: KNode): boolean => {
-      if (q) return nodeKindOk(n.kind) && nodeMatches(n, q)
-      if (props.healthFilter) return n.health === props.healthFilter
-      return false
-    }
-    return meta.hidden.reduce((c, n) => c + (hit(n) ? 1 : 0), 0)
-  }
-  // A collapsed fold can hide a non-healthy resource — e.g. the one Degraded Service the "needs
-  // attention" jump drops the operator into a namespace to find. The match badge only fires when a
-  // search or health-filter is already active, so a fresh, unfiltered view reads as all-green and the
-  // problem stays invisible behind a neutral "+ show N more" pill. Surface the worst health the fold
-  // hides, health-coloured, so a troubled fold looks different from a benign one (Contrast + explicit
-  // over implicit). Returns null when every hidden node is Healthy.
-  const collapseHiddenTrouble = (meta: CollapseMeta): { count: number; worst: Health } | null => {
-    const worst = worstNonHealthy(meta.hidden.map((n) => n.health))
-    if (!worst) return null
-    const count = meta.hidden.reduce((c, n) => c + (n.health === 'Healthy' ? 0 : 1), 0)
-    return { count, worst }
-  }
-  // Whether a collapse pill should dim. A kind filter fades a pill of an unselected kind (composing
-  // like individual cards do). Additionally, while triaging by an explicit query (search or the health
-  // legend), a COLLAPSED pill that hides zero matches is noise — fade it so the eye lands on the badged
-  // pills that actually hold results (Contrast), exactly as non-matching cards fade. An expanded pill's
-  // members are shown as real cards that fade individually, so the refold control is left alone.
-  const pillFaded = (meta: CollapseMeta): boolean => {
-    const ak = activeKinds()
-    if (ak && !ak.has(meta.groupKind)) return true
-    if (!meta.expanded && (query().trim() || props.healthFilter) && collapseMatchCount(meta) === 0) return true
-    return false
-  }
   // Kind grouping draws NO arrows at all: the cross-kind backbone fans across the whole matrix with
   // no meaningful routing (cards sit in per-kind boxes, not along their links), so the lines are pure
   // noise — even on selection, where they tangled across boxes rather than tracing a path. With no
@@ -510,9 +463,6 @@ export default function Topology(props: Props) {
   // operator can follow. Every other view keeps its edges (their layouts route them meaningfully).
   const renderedEdges = createMemo(() => (props.groupBy === 'kind' ? [] : layout().edges))
 
-  const [scale, setScale] = createSignal(1)
-  const [tx, setTx] = createSignal(0)
-  const [ty, setTy] = createSignal(0)
   // Endpoints of the edge currently under the pointer: in a dense graph an edge's two
   // cards can be far apart or buried, so hovering the edge halos both ends to answer "what does this
   // connect?" without selecting. Null when no edge is hovered.
@@ -525,6 +475,20 @@ export default function Topology(props: Props) {
   // The full-width control bar overlays the top of the canvas; the fit reads its live height so it
   // can centre the graph in the VISIBLE area below the bar instead of behind it.
   let toolbarEl: HTMLDivElement | undefined
+  const {
+    scale, tx, ty, animating, animateTo, snapTo, reclamp,
+    fitNodeSet, fitNodeSetFloored, fitLit,
+    onWheel, onPointerDown, onPointerMove, onPointerUp,
+  } = createCamera({
+    layout,
+    svg: () => svg,
+    toolbar: () => toolbarEl,
+    // A click on the empty canvas dismisses the open drawer.
+    onClick: (target) => {
+      if (props.selectedId && isBackgroundClick(target)) props.onDeselect?.()
+    },
+  })
+  const layoutBox = (l: { width: number; height: number }) => ({ x: l.width / 2, y: l.height / 2, width: l.width, height: l.height })
   // The Kinds filter is a strict single line that scrolls horizontally when a namespace has more kinds
   // than fit. Without an edge cue the truncation reads as "that's all there is" (macOS hides the
   // scrollbar until use), so an operator misses off-screen kinds. Track which edges still have content
@@ -541,35 +505,6 @@ export default function Topology(props: Props) {
     kindChips() // track
     queueMicrotask(updateKindsEdges)
   })
-  let pointerDown = false
-  let dragging = false
-  let startX = 0
-  let startY = 0
-  let lastX = 0
-  let lastY = 0
-  // Pointer velocity (px/ms), EMA-smoothed across recent moves, for the flick-to-coast momentum on
-  // drag release.
-  let vx = 0
-  let vy = 0
-  let lastMoveT = 0
-  // Two-finger pinch zoom (touch). Phones send no wheel events, so without this the graph simply
-  // could not be zoomed on a touch screen (the only zoom paths were wheel/trackpad and keyboard).
-  // Tracks live touch points by pointerId; at exactly two the gesture switches from pan to zoom.
-  // touch-action: none on the svg (index.css) keeps the browser from stealing these as native
-  // scroll/zoom and cancelling the pointer stream.
-  const pinchPts = new Map<number, { x: number; y: number }>()
-  let pinchDist = 0
-
-  // Smoothly animate viewport (tx/ty/scale) to a target over ~360ms with easeOutCubic.
-  // Replaces the prior "snap-instantly" updates so namespace/view switches and selection focus
-  // changes glide instead of jumping — easier for a human to track what just changed.
-  let animFrame = 0
-  let cameraAnimating = false
-  const cancelCameraAnimation = () => {
-    cancelAnimationFrame(animFrame)
-    animFrame = 0
-    cameraAnimating = false
-  }
   let selFitFrame = 0 // rAF handle for the deferred selection-fit
   // A selection-fit waiting for the canvas to reach its post-drawer width. Opening the drawer mounts
   // a flex sibling that shrinks the SVG, but the mount+reflow lands an unpredictable frame or two
@@ -593,114 +528,10 @@ export default function Topology(props: Props) {
     animateTo(fitNodeSetFloored(inSet, selectionMaxScale, focus))
   }
   let cardClickTimer: ReturnType<typeof setTimeout> | undefined // deferred deselect, cancelled by dblclick
-  function animateTo(target: { scale: number; tx: number; ty: number }, duration = 360) {
-    cancelCameraAnimation()
-    const s0 = scale(), tx0 = tx(), ty0 = ty()
-    const t0 = performance.now()
-    const tick = (now: number) => {
-      const t = Math.min(1, (now - t0) / duration)
-      const e = 1 - Math.pow(1 - t, 3)
-      const nextScale = s0 + (target.scale - s0) * e
-      const c = clampTranslate(
-        tx0 + (target.tx - tx0) * e,
-        ty0 + (target.ty - ty0) * e,
-        nextScale,
-      )
-      setScale(nextScale)
-      setTx(c.tx)
-      setTy(c.ty)
-      if (t < 1) animFrame = requestAnimationFrame(tick)
-      else {
-        animFrame = 0
-        cameraAnimating = false
-      }
-    }
-    cameraAnimating = true
-    animFrame = requestAnimationFrame(tick)
-  }
   onCleanup(() => {
-    cancelCameraAnimation()
     cancelAnimationFrame(selFitFrame)
     clearTimeout(cardClickTimer)
   })
-
-  // computeFitFor: scale + translate that frames the given bounds into the SVG viewport with the
-  // given padding. Caps max scale so single-card selections don't zoom in to absurd sizes.
-  // computeFitFor reads the live viewport (the SVG rect + the overlaying toolbar's height) and
-  // delegates the framing geometry to the pure fitBox (viewport.ts), which the unit tests pin.
-  function computeFitFor(
-    minX: number,
-    minY: number,
-    maxX: number,
-    maxY: number,
-    maxScale: number,
-    breathing = 1,
-  ) {
-    const rect = svg!.getBoundingClientRect()
-    const topInset = toolbarEl?.getBoundingClientRect().height ?? 0
-    return fitBox(
-      { minX, minY, maxX, maxY },
-      { width: rect.width, height: rect.height, topInset },
-      maxScale,
-      FIT_PADDING,
-      breathing,
-    )
-  }
-
-  // fitNodeSet: frames a set of cards. boundingBox + selectionMaxScale + fitBox are
-  // pure (viewport.ts); this just threads the live viewport in via computeFitFor. maxScale is a
-  // constant for fit-all or selectionMaxScale for a selection (it needs the box dims, hence the fn form).
-  function fitNodeSet(
-    nodes: { x: number; y: number; width: number; height: number }[],
-    maxScale: number | ((w: number, h: number) => number),
-    breathing = 1,
-  ) {
-    const bb = boundingBox(nodes)
-    const ms = typeof maxScale === 'function' ? maxScale(bb.width, bb.height) : maxScale
-    return computeFitFor(bb.minX, bb.minY, bb.maxX, bb.maxY, ms, breathing)
-  }
-
-  // fitLit frames a lit node set at the standard 1.4× cap, then eases it out by ×0.92 for the same
-  // breathing room the manual Fit leaves. Most callers animate straight to it; the automatic filter-fit
-  // first checks the returned scale against the legibility floor before committing.
-  function fitLit(lit: { x: number; y: number; width: number; height: number }[]) {
-    return fitNodeSet(lit, 1.4, 0.92)
-  }
-
-  // Floored variants of the two above: like computeFitFor/fitNodeSet but they never zoom out past
-  // MIN_FIT_SCALE — instead of shrinking a huge graph to an unreadable speck they pin to the floor and
-  // frame around `focus` (the selected card for a selection, the top-left corner for a plain fit-all),
-  // keeping as much of the rest in view as legibility allows. The shared answer to the operator's "auto-
-  // fit zooms out too far, the text becomes unreadable". The pure math lives in viewport.ts (unit-tested).
-  function computeFitFloored(
-    minX: number,
-    minY: number,
-    maxX: number,
-    maxY: number,
-    opts: { maxScale: number; focus: { x: number; y: number } },
-  ) {
-    const rect = svg!.getBoundingClientRect()
-    const topInset = toolbarEl?.getBoundingClientRect().height ?? 0
-    return fitBoxFloored(
-      { minX, minY, maxX, maxY },
-      { width: rect.width, height: rect.height, topInset },
-      { minScale: MIN_FIT_SCALE, ...opts },
-    )
-  }
-
-  // fitNodeSetFloored frames a node set with the floor applied, centring on `focus` (the selected card's
-  // centre) when the set is too big to fit legibly. focus defaults to the box centre so a caller that
-  // just wants a floored-and-centred frame can omit it.
-  function fitNodeSetFloored(
-    nodes: { x: number; y: number; width: number; height: number }[],
-    maxScale: number | ((w: number, h: number) => number),
-    focus?: { x: number; y: number },
-  ) {
-    const bb = boundingBox(nodes)
-    const ms = typeof maxScale === 'function' ? maxScale(bb.width, bb.height) : maxScale
-    const f = focus ?? { x: (bb.minX + bb.maxX) / 2, y: (bb.minY + bb.maxY) / 2 }
-    return computeFitFloored(bb.minX, bb.minY, bb.maxX, bb.maxY, { maxScale: ms, focus: f })
-  }
 
   // Fit-all on a real scope switch (context/namespace) OR a client-side restructure (grouping /
   // relationship-filter change) — but NOT on node-count churn (a collapse expand or an SSE
@@ -749,13 +580,10 @@ export default function Topology(props: Props) {
     // overflows vertically (top-anchored, scroll down) instead of shrinking to fit the height into an
     // unreadable speck. Still never below MIN_FIT_SCALE, never above 1.4. (The 60px padding is the only
     // edge margin — no extra breathing factor here, so the width is used to maximise text size.)
-    const target = computeFitFloored(0, 0, l.width, l.height, { maxScale: 1.4, focus: { x: 0, y: 0 } })
+    const target = fitNodeSetFloored([layoutBox(l)], 1.4, { x: 0, y: 0 })
     if (firstFit) {
       firstFit = false
-      const c = clampTranslate(target.tx, target.ty, target.scale)
-      setScale(target.scale)
-      setTx(c.tx)
-      setTy(c.ty)
+      snapTo(target)
     } else {
       animateTo(target)
     }
@@ -789,14 +617,8 @@ export default function Topology(props: Props) {
         // Camera animations clamp every frame against the live SVG and toolbar geometry, so they
         // already enforce the resized bound. Cancelling one for a later observer batch can strand
         // a first-selection fit near its starting camera with the selected card still off-screen.
-        if (cameraAnimating) return
-        const l = layout()
-        if (l.width === 0) return
-        // Snap, not animate: a resize is a viewport change, not a user-initiated transition.
-        cancelCameraAnimation()
-        const c = clampTranslate(tx(), ty())
-        setTx(c.tx)
-        setTy(c.ty)
+        // Otherwise snap, not animate: a resize is a viewport change, not a user-initiated transition.
+        if (!animating()) reclamp()
       })
     })
     ro.observe(svg)
@@ -804,25 +626,6 @@ export default function Topology(props: Props) {
     onCleanup(() => {
       if (rafId) cancelAnimationFrame(rafId)
       ro.disconnect()
-    })
-  })
-
-  // iOS Safari ignores `touch-action: none` for PINCH: a two-finger gesture is routed to its
-  // non-standard `gesture*` events and zooms the whole PAGE, so our pointer-based pinch never gets
-  // to zoom the canvas (the reported "pinch zooms the page, not the graph" bug). Prevent those
-  // WebKit-only gesture events on the canvas so the page stops hijacking the pinch; the pointer
-  // pinch handler above then drives the canvas zoom on every platform. Scoped to the svg, NOT a
-  // viewport `user-scalable=no` — the latter would also kill accessibility zoom for the drawer/
-  // sidebar text. Delegated Solid handlers can't do this (touch/gesture listeners on document are
-  // passive, so preventDefault is a no-op); attach natively, cancelable, on the element itself.
-  onMount(() => {
-    if (!svg) return
-    const preventGesture = (e: Event) => e.preventDefault()
-    svg.addEventListener('gesturestart', preventGesture)
-    svg.addEventListener('gesturechange', preventGesture)
-    onCleanup(() => {
-      svg?.removeEventListener('gesturestart', preventGesture)
-      svg?.removeEventListener('gesturechange', preventGesture)
     })
   })
 
@@ -906,236 +709,13 @@ export default function Topology(props: Props) {
     }, { defer: true }),
   )
 
-  // clampTranslate keeps an overflowing layout covering the visible frame below the toolbar and a
-  // fitting layout fully inside it. A prospective scale lets zoom and animated fits clamp before
-  // the scale signal changes.
-  type CanvasView = { width: number; height: number; topInset: number }
-  function currentView(viewport?: { width: number; height: number; topInset?: number }): CanvasView {
-    const rect = viewport ?? svg!.getBoundingClientRect()
-    return {
-      width: rect.width,
-      height: rect.height,
-      topInset: viewport?.topInset ?? toolbarEl?.getBoundingClientRect().height ?? 0,
-    }
-  }
-
-  function clampTranslate(
-    txv: number,
-    tyv: number,
-    scalev = scale(),
-    viewport?: { width: number; height: number; topInset?: number },
-  ): { tx: number; ty: number } {
-    const l = layout()
-    if (!svg || l.width === 0) return { tx: txv, ty: tyv }
-    const view = currentView(viewport)
-    return clampPan(txv, tyv, { width: l.width * scalev, height: l.height * scalev }, view)
-  }
-
   createEffect(
     on(
       () => `${layout().width}x${layout().height}`,
-      () => {
-        const c = clampTranslate(tx(), ty())
-        setTx(c.tx)
-        setTy(c.ty)
-      },
+      reclamp,
       { defer: true },
     ),
   )
-
-  function scaleBounds(view: CanvasView): { min: number; max: number } {
-    const l = layout()
-    return zoomScaleBounds(
-      { width: l.width, height: l.height },
-      { width: NODE_WIDTH, height: NODE_HEIGHT },
-      view,
-    )
-  }
-
-  // Zoom toward a screen point, keeping the graph point under it fixed.
-  function zoomAt(clientX: number, clientY: number, factor: number) {
-    const rect = svg!.getBoundingClientRect()
-    const mx = clientX - rect.left
-    const my = clientY - rect.top
-    const oldScale = scale()
-    const view = currentView(rect)
-    const bounds = scaleBounds(view)
-    const s = Math.min(Math.max(oldScale * factor, bounds.min), bounds.max)
-    const c = clampTranslate(
-      mx - ((mx - tx()) / oldScale) * s,
-      my - ((my - ty()) / oldScale) * s,
-      s,
-      view,
-    )
-    setTx(c.tx)
-    setTy(c.ty)
-    setScale(s)
-  }
-
-  // Wheel handling distinguishes three gestures, matching the conventions Mac users expect (see
-  // github.com/arto-app/Arto renderer/src/base-viewer-controller.ts for the same exp() smoothing):
-  //   1. Trackpad pinch — arrives as a wheel event with ctrlKey=true synthesized by macOS.
-  //   2. Cmd+scroll — explicit zoom intent on either pointer type.
-  //   3. Regular wheel with deltaMode=LINE/PAGE — a classic mouse wheel; users expect zoom.
-  //   4. Regular wheel with deltaMode=PIXEL — trackpad 2-finger scroll; users expect PAN.
-  // Zoom factor uses Math.exp(-Δ * k) so a single mouse-wheel click and a flurry of trackpad
-  // events both land at sensible cumulative zoom. k tuned smaller than Arto's 0.01 because kd's
-  // canvas is denser and a 1.1x factor per click was overshooting.
-  function onWheel(e: WheelEvent) {
-    e.preventDefault()
-    cancelCameraAnimation() // direct wheel input owns the camera from this event onward
-    const deltaScale = e.deltaMode === 0 ? 1 : e.deltaMode === 1 ? 10 : 20
-    const isPinch = e.ctrlKey || e.metaKey
-    const isMouseWheel = e.deltaMode !== 0 // LINE/PAGE deltas come from classic mice
-    if (isPinch || isMouseWheel) {
-      const k = isPinch ? 0.012 : 0.006 // pinch is small-step; mouse wheel ticks are coarser
-      zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * deltaScale * k))
-    } else {
-      // Trackpad 2-finger scroll: pan in both axes. Both deltas are in pixel units already.
-      // Clamp live so a flick can't scroll the graph entirely off-canvas.
-      const c = clampTranslate(tx() - e.deltaX, ty() - e.deltaY)
-      setTx(c.tx)
-      setTy(c.ty)
-    }
-  }
-
-  // Pan only after the pointer moves past a small threshold, so a plain click still reaches a
-  // node's onClick (capturing the pointer on press would redirect the click to the SVG).
-  function onPointerDown(e: PointerEvent) {
-    if (e.pointerType === 'touch') {
-      pinchPts.set(e.pointerId, { x: e.clientX, y: e.clientY })
-      if (pinchPts.size >= 2) {
-        // Second finger landed: the gesture is now a zoom, not a pan — and not a click either,
-        // so the pan machinery stands down entirely. A third+ finger is tracked but ignored —
-        // the zoom keeps following the first two so it can't hijack an in-flight pinch.
-        if (pinchPts.size === 2) {
-          const [a, b] = [...pinchPts.values()]
-          pinchDist = Math.hypot(b.x - a.x, b.y - a.y)
-        }
-        pointerDown = false
-        dragging = false
-        cancelCameraAnimation()
-        return
-      }
-    }
-    pointerDown = true
-    dragging = false
-    startX = lastX = e.clientX
-    startY = lastY = e.clientY
-    vx = vy = 0
-    lastMoveT = performance.now()
-    cancelCameraAnimation() // grabbing the canvas stops any in-flight coast
-  }
-  function onPointerMove(e: PointerEvent) {
-    if (pinchPts.has(e.pointerId)) pinchPts.set(e.pointerId, { x: e.clientX, y: e.clientY })
-    if (pinchPts.size >= 2) {
-      const [a, b] = [...pinchPts.values()]
-      const dist = Math.hypot(b.x - a.x, b.y - a.y)
-      if (pinchDist > 0 && dist > 0) zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, dist / pinchDist)
-      pinchDist = dist
-      return
-    }
-    if (!pointerDown) return
-    if (!dragging && Math.hypot(e.clientX - startX, e.clientY - startY) > 4) {
-      dragging = true
-      try {
-        svg?.setPointerCapture(e.pointerId)
-      } catch {
-        /* pointer may already be gone */
-      }
-    }
-    if (dragging) {
-      const previousTx = tx()
-      const previousTy = ty()
-      const proposedTx = previousTx + (e.clientX - lastX)
-      const proposedTy = previousTy + (e.clientY - lastY)
-      const c = clampTranslate(proposedTx, proposedTy)
-      setTx(c.tx)
-      setTy(c.ty)
-      // EMA-smooth the instantaneous velocity so one jittery sample doesn't dominate the flick.
-      // A clipped axis has hit its hard edge: discard its outward velocity so release cannot queue
-      // a no-op coast or pull a short inward reversal back toward the wall.
-      const now = performance.now()
-      const dt = Math.max(1, now - lastMoveT)
-      vx = c.tx === proposedTx ? 0.6 * vx + 0.4 * ((c.tx - previousTx) / dt) : 0
-      vy = c.ty === proposedTy ? 0.6 * vy + 0.4 * ((c.ty - previousTy) / dt) : 0
-      lastMoveT = now
-    }
-    lastX = e.clientX
-    lastY = e.clientY
-  }
-
-  // Coast the canvas after a flick, decaying velocity until it's negligible. Gives the pan a
-  // physical "throw it and let it settle" feel instead of stopping dead. clampTranslate arrests
-  // outward motion at an edge.
-  function startMomentum() {
-    // Cap the launch speed so an extreme flick can't fling the canvas across the screen — coasting
-    // should feel like a throw, not a loss of control.
-    vx = Math.max(-2.5, Math.min(2.5, vx))
-    vy = Math.max(-2.5, Math.min(2.5, vy))
-    let lastT = performance.now()
-    const tick = (now: number) => {
-      const dt = Math.min(40, now - lastT)
-      lastT = now
-      const decay = Math.exp(-dt * 0.008) // ~halve the speed every ~85ms → settles in well under a second
-      vx *= decay
-      vy *= decay
-      const nx = tx() + vx * dt
-      const ny = ty() + vy * dt
-      const c = clampTranslate(nx, ny)
-      setTx(c.tx)
-      setTy(c.ty)
-      if ((nx > c.tx && vx > 0) || (nx < c.tx && vx < 0)) vx = 0
-      if ((ny > c.ty && vy > 0) || (ny < c.ty && vy < 0)) vy = 0
-      if (Math.hypot(vx, vy) > 0.015) {
-        animFrame = requestAnimationFrame(tick)
-      } else {
-        animFrame = 0
-        cameraAnimating = false
-      }
-    }
-    cameraAnimating = true
-    animFrame = requestAnimationFrame(tick)
-  }
-  function onPointerUp(e: PointerEvent) {
-    if (pinchPts.delete(e.pointerId) && pinchDist > 0) {
-      // A pinch finger lifted. If one finger remains, hand it back to the pan path re-anchored at
-      // its CURRENT position — without this the leftover finger's first move yanked the canvas by
-      // the distance between the two fingers. No momentum: a pinch is not a flick.
-      pinchDist = 0
-      const rest = [...pinchPts.values()][0]
-      if (rest) {
-        pointerDown = true
-        dragging = true
-        startX = lastX = rest.x
-        startY = lastY = rest.y
-        vx = vy = 0
-        lastMoveT = performance.now()
-      }
-      return
-    }
-    const wasDragging = dragging
-    pointerDown = false
-    dragging = false
-    try {
-      svg?.releasePointerCapture(e.pointerId)
-    } catch {
-      /* not captured */
-    }
-    // After a drag, only a deliberate flick coasts. 0.4 px/ms ≈ 400 px/s — above an ordinary
-    // reposition, so a careful drag stops exactly where released.
-    if (wasDragging) {
-      if (Math.hypot(vx, vy) > 0.4) {
-        startMomentum()
-        return
-      }
-      return
-    }
-    // A click on the topology background (not on a card and not a pan) dismisses the
-    // open drawer. Any button may pan, but only the primary one clicks.
-    if (e.button !== 0 || !props.onDeselect || !props.selectedId) return
-    if (isBackgroundClick(e.target)) props.onDeselect()
-  }
 
   // isBackgroundClick reports whether a click landed on the empty canvas — no interactive ancestor
   // up to the svg. A card (.node) or a collapse "show more" pill (.collapse-pill) has its own
@@ -1200,7 +780,7 @@ export default function Topology(props: Props) {
       // No filter (or a filter that excluded everything): frame the whole drawn layout, width-driven so
       // a tall tree renders large and overflows vertically (top-anchored) rather than shrinking to a
       // speck — Fit / double-click maximise readable text against the canvas width (the operator's report).
-      animateTo(computeFitFloored(0, 0, l.width, l.height, { maxScale: 1.4, focus: { x: 0, y: 0 } }))
+      animateTo(fitNodeSetFloored([layoutBox(l)], 1.4, { x: 0, y: 0 }))
       return
     }
     animateTo(fitLit(lit))
@@ -1237,7 +817,7 @@ export default function Topology(props: Props) {
       animateTo(fitLit(lit))
       return
     }
-    animateTo(computeFitFor(0, 0, l.width, l.height, 1.4))
+    animateTo(fitNodeSet([layoutBox(l)], 1.4))
   }
 
   return (
@@ -1673,98 +1253,15 @@ export default function Topology(props: Props) {
                 </g>
                   }
                 >
-                  {/* Two-way collapse pill: a ghost card that folds/unfolds the extra same-kind
-                      resources. Collapsed it reads "+ show N more" and expands the cluster; expanded
-                      it reads "− show N fewer" and refolds it (one affordance, both directions —
-                      "older" is deliberately not surfaced). A "● N match" badge appears only while
-                      collapsed, when the fold hides a search or health-filter result (D7) — expanded,
-                      those cards are already shown. */}
                   {(meta) => (
-                    <g
-                      class="collapse-pill"
-                      classList={{
-                        faded: pillFaded(meta()),
-                        expanded: meta().expanded,
-                      }}
-                      style={{ transform: `translate(${n.x - n.width / 2}px, ${n.y - n.height / 2}px)` }}
-                      // A real, keyboard-operable button: it's the ONLY way to reveal a folded cluster
-                      // (pills are excluded from search-nav, so unlike a graph node there's no
-                      // alternative keyboard path to the expand action). role+tabindex+aria-label give a
-                      // screen reader a named control; Enter/Space activate it like a native button. A
-                      // bare <g><title> left it mouse-only and unnamed.
-                      role="button"
-                      tabindex="0"
-                      aria-label={
-                        meta().expanded
-                          ? `Show ${meta().hidden.length} fewer ${pluralizeKind(meta().groupKind, meta().hidden.length)}`
-                          : `Show ${meta().hidden.length} more ${pluralizeKind(meta().groupKind, meta().hidden.length)}${
-                              collapseHiddenTrouble(meta())
-                                ? `, ${collapseHiddenTrouble(meta())!.count} ${collapseHiddenTrouble(meta())!.count === 1 ? 'needs' : 'need'} attention`
-                                : ''
-                            }`
-                      }
-                      aria-expanded={meta().expanded}
-                      onClick={() => toggleCluster(meta().key)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          toggleCluster(meta().key)
-                        }
-                      }}
-                    >
-                      <title>
-                        {meta().expanded
-                          ? `Show ${meta().hidden.length} fewer ${pluralizeKind(meta().groupKind, meta().hidden.length)}`
-                          : `Show ${meta().hidden.length} more ${pluralizeKind(meta().groupKind, meta().hidden.length)}`}
-                      </title>
-                      <path class="collapse-pill-bg" d={`M0 0 H${n.width - 10} L${n.width} 10 V${n.height} H0 Z`} />
-                      <Show
-                        when={!meta().expanded}
-                        fallback={
-                          <text class="collapse-pill-label" x={n.width / 2} y="35" text-anchor="middle">
-                            − show {meta().hidden.length} fewer
-                          </text>
-                        }
-                      >
-                        <text
-                          class="collapse-pill-label"
-                          x={n.width / 2}
-                          y={collapseMatchCount(meta()) > 0 || collapseHiddenTrouble(meta()) ? 24 : 35}
-                          text-anchor="middle"
-                        >
-                          + show {meta().hidden.length} more
-                        </text>
-                        {/* One badge slot: a search/health-filter hit ("● N match", accent) takes
-                            precedence; otherwise, if the fold hides non-healthy resources, surface the
-                            worst with a health-coloured "● N <worst>" so the trouble is visible even
-                            with no filter active (the no-filter case the match badge never covered). */}
-                        <Show
-                          when={collapseMatchCount(meta()) > 0}
-                          fallback={
-                            <Show when={collapseHiddenTrouble(meta())}>
-                              {(t) => (
-                                <text
-                                  class="collapse-pill-trouble"
-                                  x={n.width / 2}
-                                  y="46"
-                                  text-anchor="middle"
-                                  style={{ fill: healthTextColor(t().worst) }}
-                                >
-                                  <title>
-                                    {t().count} hidden {t().count === 1 ? 'resource needs' : 'resources need'} attention — {healthHint[t().worst]}
-                                  </title>
-                                  ● {t().count} {t().worst.toLowerCase()}
-                                </text>
-                              )}
-                            </Show>
-                          }
-                        >
-                          <text class="collapse-pill-match" x={n.width / 2} y="46" text-anchor="middle">
-                            ● {collapseMatchCount(meta())} match
-                          </text>
-                        </Show>
-                      </Show>
-                    </g>
+                    <CollapsePill
+                      node={n}
+                      meta={meta()}
+                      query={query()}
+                      healthFilter={props.healthFilter}
+                      activeKinds={activeKinds()}
+                      onToggle={() => toggleCluster(meta().key)}
+                    />
                   )}
                 </Show>
               )}

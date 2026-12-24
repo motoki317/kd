@@ -178,5 +178,5 @@ export function createSpotlight(src: {
     return !!id && (e.from === id || e.to === id)
   }
 
-  return { related, matches, matchOrdered, matchPos, activeKinds, nodeKindOk, nodeFaded, nodeById, edgeFaded, edgeAdjacent, edgeFlowLit }
+  return { related, matches, matchOrdered, matchPos, activeKinds, nodeFaded, nodeById, edgeFaded, edgeAdjacent, edgeFlowLit }
 }

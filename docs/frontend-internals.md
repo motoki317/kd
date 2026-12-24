@@ -11,7 +11,7 @@ when changing the layout/render path. Design rationale for the big surfaces live
 Key files: `layout/` (relationship/kind layouts + shared geometry — `core`/`collapse`/`hubs`/`kind`/
 `relationship`, re-exported by `index.ts`), `capacityLayout.ts` (the Nodes view — imports only
 `byName`/`Layout`/`PositionedNode` from `layout/`, no cycle), `relationships.ts` (RelCategory →
-EdgeTypes), `Topology.tsx` (dispatch + viewport/fit + SVG core; its toolbar, spotlight,
+EdgeTypes), `Topology.tsx` (dispatch + when to fit + SVG core; its camera, collapse-pill, toolbar, spotlight,
 collapse-state, capacity-hover, exit-animation, and empty-state seams live in `components/topology/`).
 
 ## Group-by + relationship filter
