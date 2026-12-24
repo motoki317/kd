@@ -1,7 +1,7 @@
 // Kind grouping (the "All" view): every kind in its own grid box, boxes packed into a balanced
 // lattice, plus the kind bounding rects the renderer labels and outlines.
 
-import type { KEdge, KNode } from '../types'
+import type { KNode } from '../types'
 import {
   byName,
   type CollapseMeta,
@@ -34,12 +34,10 @@ function placeGridCells(cells: Array<KNode & { _collapse?: CollapseMeta }>, grid
 
 // layoutGraphByKind is the "All" view variant: instead of connectivity-based components, nodes
 // are grouped by Kind (every Pod in one box, every Service in another, …) and laid out in a
-// per-kind grid, then shelf-packed into the viewport. Cross-kind edges (ownership backbone,
-// CR references) draw as straight lines across the kind boxes so the topology backbone stays
-// visible even in the broadest view. This is the v1 antidote to the previous "All" hairball.
+// per-kind grid, then shelf-packed into the viewport. It returns no edges:
+// lines across the boxes would trace no path.
 export function layoutGraphByKind(
   nodes: KNode[],
-  edges: KEdge[],
   expanded: ReadonlySet<string> = new Set(),
   prioritize?: (n: KNode) => boolean,
 ): Layout {
@@ -70,7 +68,7 @@ export function layoutGraphByKind(
     const positioned = placeGridCells(cells, grid)
     components.push({
       nodes: positioned,
-      edges: [], // cross-kind edges resolved after packing
+      edges: [],
       width: grid.w,
       height: KIND_HEADER_HEIGHT + grid.h,
     })
@@ -80,19 +78,7 @@ export function layoutGraphByKind(
   // background rects need breathing room so they don't visually merge into each other. Grid-pack
   // (not single-column) so the kind boxes flow across the width instead of one tall stack.
   const KIND_BOX_GAP = 64
-  const packed = packComponentsGrid(components, KIND_BOX_GAP)
-
-  // Resolve cross-kind edges against the packed global positions, so ownership backbone
-  // (Deployment→ReplicaSet→Pod) and CR refs draw as straight lines across kind boxes.
-  const present = new Map(packed.nodes.map((n) => [n.id, n]))
-  const positionedEdges: PositionedEdge[] = []
-  for (const e of edges) {
-    const from = present.get(e.from)
-    const to = present.get(e.to)
-    if (!from || !to) continue
-    positionedEdges.push({ ...e, points: [{ x: from.x, y: from.y }, { x: to.x, y: to.y }] })
-  }
-  return { ...packed, edges: positionedEdges }
+  return packComponentsGrid(components, KIND_BOX_GAP)
 }
 
 

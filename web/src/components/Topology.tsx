@@ -207,7 +207,7 @@ export default function Topology(props: Props) {
     // both read healthFilter (relayout on toggle is acceptable for a click); Nodes does not.
     if (props.groupBy === 'kind') {
       const hf = props.healthFilter
-      return layoutGraphByKind(props.nodes, displayEdges(), expandedClusters(), hf ? (n) => n.health === hf : undefined)
+      return layoutGraphByKind(props.nodes, expandedClusters(), hf ? (n) => n.health === hf : undefined)
     }
     // Nodes grouping: the capacity & usage visualization — node tracks (length ∝ allocatable) with
     // pods as usage-sized segments, reserved-vs-actual bars, expandable to per-pod bullets. Driven by
@@ -455,14 +455,6 @@ export default function Topology(props: Props) {
     matches,
     healthFilter: () => props.healthFilter,
   })
-  // Kind grouping draws NO arrows at all: the cross-kind backbone fans across the whole matrix with
-  // no meaningful routing (cards sit in per-kind boxes, not along their links), so the lines are pure
-  // noise — even on selection, where they tangled across boxes rather than tracing a path. With no
-  // relationships drawn, the selection spotlight is also suppressed here (related() returns null for
-  // 'kind' — see spotlight.ts): fading "related" cards scattered across the boxes signals nothing the
-  // operator can follow. Every other view keeps its edges (their layouts route them meaningfully).
-  const renderedEdges = createMemo(() => (props.groupBy === 'kind' ? [] : layout().edges))
-
   // Endpoints of the edge currently under the pointer: in a dense graph an edge's two
   // cards can be far apart or buried, so hovering the edge halos both ends to answer "what does this
   // connect?" without selecting. Null when no edge is hovered.
@@ -1105,7 +1097,7 @@ export default function Topology(props: Props) {
             </g>
           </Show>
           <g class="edges">
-            <For each={renderedEdges()}>
+            <For each={layout().edges}>
               {(e) => (
                 <g
                   // Hovering anywhere on the edge halos both endpoint cards. The hit
