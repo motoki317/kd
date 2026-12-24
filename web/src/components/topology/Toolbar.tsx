@@ -6,7 +6,7 @@ import { kindShortLabel } from '../../names'
 import { readRawPref, writePref } from '../../prefs'
 import { nextRovingIndex } from '../../rovingFocus'
 import { type ScrollEdges } from '../../scrollEdges'
-import type { RelCategoryDef } from '../../relationships'
+import { DEFAULT_RELS, type RelCategoryDef } from '../../relationships'
 import type { GroupBy, Health, KNode, RelCategory } from '../../types'
 
 export const GROUP_OPTIONS: { id: GroupBy; label: string; hint: string }[] = [
@@ -107,7 +107,12 @@ export default function Toolbar(props: Props) {
       (kindChips().length > 1 && !!props.onKindFilter) ||
       (isRelGrouping() && !!props.onShowOrphaned),
   )
-  const narrowedKinds = createMemo(() => activeKinds()?.size ?? 0)
+  // Chips that differ from the default, so that the closed button shows a change that it hides.
+  const changedFilters = createMemo(() => {
+    const defaults = DEFAULT_RELS()
+    const rels = props.groupBy === 'relationship' ? relChips().filter((c) => relActive(c.id) !== defaults.has(c.id)).length : 0
+    return rels + (activeKinds()?.size ?? 0)
+  })
 
   return (
     <div class="topology-toolbar" ref={props.toolbarRef}>
@@ -282,8 +287,8 @@ export default function Toolbar(props: Props) {
             title={filtersOpen() ? 'Hide the relationship and kind filters' : 'Filter by relationship or kind'}
           >
             Filters
-            <Show when={!filtersOpen() && narrowedKinds() > 0}>
-              <span class="toolbar-filters-count">{narrowedKinds()}</span>
+            <Show when={!filtersOpen() && changedFilters() > 0}>
+              <span class="toolbar-filters-count">{changedFilters()}</span>
             </Show>
             <svg viewBox="0 0 10 6" width="9" height="6" aria-hidden="true" style={{ transform: filtersOpen() ? 'rotate(180deg)' : undefined }}>
               <path d="M 1 1 L 5 5 L 9 1" fill="none" stroke="currentColor" stroke-width="1.5" />

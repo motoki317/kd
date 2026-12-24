@@ -20,6 +20,8 @@ export const REL_CATEGORIES: RelCategoryDef[] = [
   { id: 'monitoring', label: 'Monitoring', hint: 'ServiceMonitors/VMServiceScrapes → the Services they scrape', edges: ['scrapes'], secondary: true },
 ]
 
+export const DEFAULT_RELS = (): Set<RelCategory> => new Set<RelCategory>(['ownership'])
+
 const BY_ID = new Map(REL_CATEGORIES.map((c) => [c.id, c]))
 
 const REL_IDS = new Set<string>(REL_CATEGORIES.map((c) => c.id))

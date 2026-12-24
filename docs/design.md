@@ -23,7 +23,7 @@ Many readers are not native English speakers. Use simple words. Name the concret
 - **Use only the size tokens** `--fs-caps`, `--fs-meta`, `--fs-body`, and `--fs-title` from `web/src/styles/tokens.css`. Use `--fs-meta` as the minimum size for readable text. Use `--fs-caps` only for uppercase labels. Zooming SVG text is exempt.
 - **Keep corners sharp** with `--radius-s` or `--radius-m`. Make only status dots round.
 - **Use green, red, and amber only for status**, such as health, warnings, or errors. Syntax colors in the manifest are the exception.
-- **Keep the resting toolbar small:** show search, grouping, and health. Put other filters under Filters. When closed, the Filters button counts active kinds. Do not add a permanent legend.
+- **Keep the resting toolbar small:** show search, grouping, and health. Put other filters under Filters. When closed, the Filters button counts the active kinds and the relationships that differ from the default. Do not add a permanent legend.
 
 ## Controls
 
