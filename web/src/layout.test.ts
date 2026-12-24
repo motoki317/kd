@@ -235,6 +235,21 @@ describe('layoutGraph', () => {
     expect(expanded.nodes.filter((n) => n.collapse)).toHaveLength(1)
   })
 
+  it('counts a sibling that two parents share in only one pill', () => {
+    const parents: KNode[] = ['a', 'b'].map((id) => ({ id, kind: 'NodePool', name: id, health: 'Healthy' }))
+    const claims: KNode[] = Array.from({ length: 15 }, (_, i) => ({ id: `c${i}`, kind: 'NodeClaim', name: `claim-${String(i).padStart(2, '0')}`, health: 'Healthy' }))
+    const hosts: KNode[] = claims.map((c) => ({ id: `n-${c.id}`, kind: 'Node', name: `node-${c.id}`, health: 'Healthy' }))
+    const e: KEdge[] = [
+      ...claims.slice(0, 9).map((c): KEdge => ({ from: 'a', to: c.id, type: 'refers' })),
+      ...claims.slice(5).map((c): KEdge => ({ from: 'b', to: c.id, type: 'refers' })),
+      ...claims.map((c): KEdge => ({ from: c.id, to: `n-${c.id}`, type: 'ownerReference' })),
+    ]
+    const l = layoutGraph([...parents, ...claims, ...hosts], e)
+    const shown = l.nodes.filter((n) => n.kind === 'NodeClaim').map((n) => n.id)
+    const hidden = l.nodes.flatMap((n) => n.collapse?.hidden.map((h) => h.id) ?? [])
+    expect([...shown, ...hidden].sort()).toEqual(claims.map((c) => c.id).sort())
+  })
+
   it('keeps a resource that a visible card still uses when its other users fold', () => {
     const sts: KNode = { id: 'sts', kind: 'StatefulSet', name: 'web', health: 'Healthy' }
     const cm: KNode = { id: 'cm', kind: 'ConfigMap', name: 'web-config', health: 'Healthy' }
