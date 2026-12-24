@@ -6,6 +6,7 @@ import {
   layoutGraphWithOrphans,
   NODE_HEIGHT,
   NODE_WIDTH,
+  withLiveNodes,
   type CollapseMeta,
   type OrphanLayout,
 } from '../layout'
@@ -186,8 +187,28 @@ export default function Topology(props: Props) {
     return props.nodes.filter((n) => !orph.has(n.id) || (keepDegraded && n.health === 'Degraded'))
   })
 
+  // Relationship grouping (default): left-to-right depth columns following the displayed
+  // relationship edges. A card is far wider than it is tall, so a parent's children read better
+  // stacked in a vertical column to the right (LR). Orphans (no displayed edge) are split OUT of the
+  // tree and laid out Kind-view style in a section BELOW it (layoutGraphWithOrphans), so the tree
+  // reads as the relationship backbone and the loose resources read as a per-kind inventory. The
+  // caller-side split keys off orphanIds; the health filter biases EVERY fold's representatives —
+  // sibling-subtree pills, hub leaf grids, orphan kind-folds — like the Kind view.
+  // The layout copies every field it is given, so it gets identities only: with whole nodes, each
+  // status patch would run Dagre again. withLiveNodes adds the other fields back below.
+  const liveNodes = createMemo(() => new Map(props.nodes.map((n) => [n.id, n])))
+  const relGeometry = createMemo(() => {
+    if (!isRelGrouping()) return null
+    const orph = orphanIds()
+    const connected: KNode[] = []
+    const orphans: KNode[] = []
+    for (const n of visibleNodes()) (orph.has(n.id) ? orphans : connected).push({ id: n.id, kind: n.kind, name: n.name } as KNode)
+    const hf = props.healthFilter
+    const prioritize = hf ? (n: KNode) => liveNodes().get(n.id)?.health === hf : undefined
+    return layoutGraphWithOrphans(connected, orphans, displayEdges(), expandedClusters(), prioritize)
+  })
+
   const layout = createMemo(() => {
-    const edges = displayEdges()
     // Kind grouping: every resource in a per-kind box; the projected edges still draw on top
     // (suppressed until selection — see renderedEdges) so the cross-kind matrix stays readable.
     // While triaging by the health legend ("show me Degraded"), bias each fold's visible
@@ -197,25 +218,14 @@ export default function Topology(props: Props) {
     // both read healthFilter (relayout on toggle is acceptable for a click); Nodes does not.
     if (props.groupBy === 'kind') {
       const hf = props.healthFilter
-      return layoutGraphByKind(props.nodes, edges, expandedClusters(), hf ? (n) => n.health === hf : undefined)
+      return layoutGraphByKind(props.nodes, displayEdges(), expandedClusters(), hf ? (n) => n.health === hf : undefined)
     }
     // Nodes grouping: the capacity & usage visualization — node tracks (length ∝ allocatable) with
     // pods as usage-sized segments, reserved-vs-actual bars, expandable to per-pod bullets. Driven by
     // the live metrics-server usage feed (props.capacity.usage) + the active resource toggle.
     if (props.groupBy === 'nodes')
       return layoutGraphByCapacity(props.capacity?.nodes ?? [], props.capacity?.usage?.items, capResource(), props.namespace ?? '', expandedClusters())
-    // Relationship grouping (default): left-to-right depth columns following the displayed
-    // relationship edges. A card is far wider than it is tall, so a parent's children read better
-    // stacked in a vertical column to the right (LR). Orphans (no displayed edge) are split OUT of the
-    // tree and laid out Kind-view style in a section BELOW it (layoutGraphWithOrphans), so the tree
-    // reads as the relationship backbone and the loose resources read as a per-kind inventory. The
-    // caller-side split keys off orphanIds; the health filter biases EVERY fold's representatives —
-    // sibling-subtree pills, hub leaf grids, orphan kind-folds — like the Kind view.
-    const orph = orphanIds()
-    const connected = orph.size ? visibleNodes().filter((n) => !orph.has(n.id)) : visibleNodes()
-    const orphans = orph.size ? visibleNodes().filter((n) => orph.has(n.id)) : []
-    const hf = props.healthFilter
-    return layoutGraphWithOrphans(connected, orphans, edges, expandedClusters(), hf ? (n) => n.health === hf : undefined)
+    return withLiveNodes(relGeometry()!, liveNodes())
   })
   // Auto-expand the single fold hiding a navigated-to selection (Enter-cycle / j-k / deep-link
   // targets are often folded behind a "+N more" pill) — see topology/collapseState.ts.

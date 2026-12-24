@@ -99,6 +99,20 @@ export interface Layout {
   height: number
 }
 
+// withLiveNodes puts the current resource fields back on a layout that was computed from identities
+// only, so a health change repaints the cards without a new layout.
+export function withLiveNodes<L extends Layout>(layout: L, live: ReadonlyMap<string, KNode>): L {
+  const current = (n: KNode) => live.get(n.id) ?? n
+  return {
+    ...layout,
+    nodes: layout.nodes.map((n) =>
+      n.collapse
+        ? { ...n, collapse: { ...n.collapse, hidden: n.collapse.hidden.map(current), hiddenDescendants: n.collapse.hiddenDescendants?.map(current) } }
+        : { ...n, ...live.get(n.id) },
+    ),
+  }
+}
+
 export interface Component {
   nodes: PositionedNode[]
   edges: PositionedEdge[]
