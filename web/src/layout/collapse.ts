@@ -82,10 +82,10 @@ export function foldSiblingSubtrees(
       if (g) g.push({ node: child, type: e.type })
       else byKind.set(child.kind, [{ node: child, type: e.type }])
     }
-    for (const [kind, group] of byKind) {
+    for (const [kind, children] of byKind) {
       if (kind === COLLAPSE_KIND) continue
+      const group = children.filter((g) => !claimed.has(g.node.id))
       if (!group.some((g) => isParent.has(g.node.id))) continue
-      if (group.every((g) => claimed.has(g.node.id))) continue
       const key = `sib:${parentId}:${kind}`
       const isExpanded = expanded.has(key)
       const { visible, hidden, pillIndex } = splitForFold(group.map((g) => g.node), isExpanded, byName, prioritize)
