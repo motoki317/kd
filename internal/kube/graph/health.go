@@ -21,7 +21,7 @@ func health(obj runtime.Object) Health {
 	case *appsv1.ReplicaSet:
 		return replicaSetHealth(o)
 	case *appsv1.StatefulSet:
-		return replicaHealth(o.Status.Replicas, o.Status.ReadyReplicas, o.Status.UpdatedReplicas, desiredReplicas(o.Spec.Replicas))
+		return statefulSetHealth(o)
 	case *appsv1.DaemonSet:
 		return daemonSetHealth(o)
 	case *batchv1.Job:
@@ -239,6 +239,21 @@ func replicaSetHealth(rs *appsv1.ReplicaSet) Health {
 	return replicaHealth(rs.Status.Replicas, rs.Status.ReadyReplicas, rs.Status.ReadyReplicas, desiredReplicas(rs.Spec.Replicas))
 }
 
+// statefulSetHealth is replicaHealth that expects updates only where the strategy makes them: pods below
+// a partition, and every pod under OnDelete, keep the old revision until an operator acts. Matches
+// ArgoCD.
+func statefulSetHealth(s *appsv1.StatefulSet) Health {
+	desired := desiredReplicas(s.Spec.Replicas)
+	updated := s.Status.UpdatedReplicas
+	strategy := s.Spec.UpdateStrategy
+	if strategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
+		updated = desired
+	} else if ru := strategy.RollingUpdate; ru != nil && ru.Partition != nil {
+		updated += *ru.Partition
+	}
+	return replicaHealth(s.Status.Replicas, s.Status.ReadyReplicas, updated, desired)
+}
+
 // replicaHealth never reports Degraded: a fresh rollout (pods pulling images, a StatefulSet
 // booting pod-0 under OrderedReady) is count-indistinguishable from a total outage, so red on
 // ready==0 false-alarmed every deploy-from-zero. The genuine failures are declared elsewhere and
@@ -256,13 +271,15 @@ func replicaHealth(current, ready, updated, desired int32) Health {
 }
 
 // daemonSetHealth follows the same rule as replicaHealth: counts make Progressing, never
-// Degraded — only the agent pods know whether "0 ready" is a node-wide image pull or a crash.
+// Degraded — only the agent pods know whether "0 ready" is a node-wide image pull or a crash. Under
+// OnDelete the outdated pods wait for an operator, so only readiness counts.
 func daemonSetHealth(d *appsv1.DaemonSet) Health {
 	desired := d.Status.DesiredNumberScheduled
 	if desired == 0 {
 		return HealthHealthy
 	}
-	if d.Status.NumberReady >= desired && d.Status.UpdatedNumberScheduled >= desired {
+	onDelete := d.Spec.UpdateStrategy.Type == appsv1.OnDeleteDaemonSetStrategyType
+	if d.Status.NumberReady >= desired && (onDelete || d.Status.UpdatedNumberScheduled >= desired) {
 		return HealthHealthy
 	}
 	return HealthProgressing
