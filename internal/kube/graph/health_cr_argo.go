@@ -23,10 +23,9 @@ func argoWorkflowMessage(u *unstructured.Unstructured) string {
 	if gvk.Group != "argoproj.io" || gvk.Kind != "Workflow" {
 		return ""
 	}
-	nodes, found, err := unstructured.NestedMap(u.Object, "status", "nodes")
-	if err != nil || !found {
-		return ""
-	}
+	// NestedMap would deep-copy every step of a large workflow on each rebuild.
+	field, _, _ := unstructured.NestedFieldNoCopy(u.Object, "status", "nodes")
+	nodes, _ := field.(map[string]any)
 	var best *argoFailureCand
 	for _, raw := range nodes {
 		n, ok := raw.(map[string]any)
