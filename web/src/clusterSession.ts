@@ -47,7 +47,7 @@ export function createClusterSession(deps: {
   })
 
   // Per-namespace health arrives over a long-lived SSE stream (was a 15s poll): the server rolls up
-  // every visible namespace's worst health and pushes the list on connect and whenever it changes. The
+  // every visible namespace's worst health and pushes the list on connect and after cache changes. The
   // stream is keyed on ctx so a context switch closes the old one and opens a fresh stream against the
   // new cluster. The value carries the context it was received FOR so the list can be dropped the
   // instant ctx changes — see namespaceList.

@@ -50,8 +50,8 @@ export interface NamespaceInfo {
 }
 
 export interface NamespacesStreamHandlers {
-  // namespaces carries the full per-namespace health list each time it changes (the server diffs and
-  // pushes only on change), so the handler replaces the list wholesale.
+  // namespaces carries the full per-namespace health list, so the handler replaces the list wholesale.
+  // The server resends it after any cache change, even when the list itself is the same.
   namespaces: (list: NamespaceInfo[]) => void
   error?: () => void
 }
@@ -142,7 +142,7 @@ function watchedEventSource(
 
 // streamNamespaces tails the cluster's per-namespace health over SSE, returning a function that closes
 // the stream. The server rolls up every visible namespace's worst health and pushes the (small) list
-// on connect and whenever it changes — so the sidebar holds one quiet connection instead of polling
+// on connect and after cache changes — so the sidebar holds one quiet connection instead of polling
 // /namespaces every 15s. The watched wrapper recovers this quiet, context-long connection from a
 // silent stall.
 export function streamNamespaces(ctx: string, h: NamespacesStreamHandlers): () => void {

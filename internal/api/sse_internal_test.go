@@ -142,6 +142,66 @@ func TestGraphStreamMetricsTimeoutKeepsEventsFlowing(t *testing.T) {
 	}
 }
 
+// changingStore reports a cache change whose namespace health is the same as before.
+type changingStore struct {
+	Store
+	changes chan struct{}
+}
+
+func (s changingStore) ListNamespaces() []string                   { return []string{"shop"} }
+func (s changingStore) WaitForNamespacesSync(context.Context) bool { return true }
+func (s changingStore) WaitForCacheSync(context.Context) bool      { return true }
+func (s changingStore) SnapshotNamespace(string) []runtime.Object  { return nil }
+func (s changingStore) Subscribe() (<-chan struct{}, func())       { return s.changes, func() {} }
+
+type singleContext struct {
+	Contexts
+	store Store
+}
+
+func (c singleContext) Get(context.Context, string) (Store, error) { return c.store, nil }
+
+// A viewer's live summary can move away from the last list and stay cached after the namespace recovers.
+// Only another list corrects it, so an unchanged list must still be sent after a cache change.
+func TestNamespacesStreamResendsUnchangedListAfterCacheChange(t *testing.T) {
+	p, err := rbac.Parse(nil)
+	if err != nil {
+		t.Fatalf("parse policy: %v", err)
+	}
+	store := changingStore{changes: make(chan struct{}, 1)}
+	a := New(singleContext{store: store}, rbac.NewEnforcer(p))
+	a.namespacesRefresh = 10 * time.Millisecond
+	srv := httptest.NewServer(auth.Config{UserHeader: "X-Forwarded-User"}.Middleware(a.Routes()))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/contexts/test/namespaces/stream", nil)
+	if err != nil {
+		t.Fatalf("create namespaces stream request: %v", err)
+	}
+	req.Header.Set("X-Forwarded-User", "alice")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("open namespaces stream: %v", err)
+	}
+	defer resp.Body.Close()
+
+	lists := 0
+	sc := bufio.NewScanner(resp.Body)
+	for lists < 2 && sc.Scan() {
+		if sc.Text() == "event: namespaces" {
+			lists++
+			if lists == 1 {
+				store.changes <- struct{}{}
+			}
+		}
+	}
+	if lists != 2 {
+		t.Errorf("namespaces events = %d, want 2: the initial list and one after the cache change", lists)
+	}
+}
+
 func TestSplitLogTimestamp(t *testing.T) {
 	tests := map[string]struct {
 		line     string

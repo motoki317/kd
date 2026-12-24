@@ -71,6 +71,8 @@ type API struct {
 	enforcer *rbac.Enforcer
 	// debounce coalesces a burst of cache changes before recomputing a stream's graph.
 	debounce time.Duration
+	// namespacesRefresh throttles the sidebar health rollup, which spans every visible namespace.
+	namespacesRefresh time.Duration
 	// heartbeatInterval lets the hanging-metrics test observe a resumed graph loop without waiting
 	// for the production heartbeat cadence.
 	heartbeatInterval time.Duration
@@ -85,6 +87,7 @@ func New(contexts Contexts, enforcer *rbac.Enforcer) *API {
 		contexts:          contexts,
 		enforcer:          enforcer,
 		debounce:          300 * time.Millisecond,
+		namespacesRefresh: 15 * time.Second,
 		heartbeatInterval: sseHeartbeatInterval,
 		usageTimeout:      10 * time.Second,
 	}

@@ -16,10 +16,6 @@ import (
 	"github.com/motoki317/kd/internal/kube/graph"
 )
 
-// Sidebar health spans every visible namespace. Throttle that rollup independently of the
-// open namespace, whose graph stream carries its own summary.
-const namespacesRefreshInterval = 15 * time.Second
-
 func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 	id, ok := a.requireIdentity(w, r)
 	if !ok {
@@ -41,15 +37,8 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 	// sidebar's first paint isn't a half-synced partial that flashes false Degraded.
 	a.waitForNamespaceSync(r.Context(), store)
 
-	var sent []namespaceEntry
-	have := false
 	push := func() bool {
-		next := a.namespaceEntries(store, id)
-		if have && slices.Equal(sent, next) {
-			return true // unchanged: stay silent so an idle cluster costs nothing on the wire
-		}
-		sent, have = next, true
-		if !writeSSE(w, "namespaces", namespacesResponse{Namespaces: next}) {
+		if !writeSSE(w, "namespaces", namespacesResponse{Namespaces: a.namespaceEntries(store, id)}) {
 			return false
 		}
 		flusher.Flush()
@@ -59,13 +48,15 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	refresh := time.NewTicker(namespacesRefreshInterval)
+	refresh := time.NewTicker(a.namespacesRefresh)
 	defer refresh.Stop()
 	heartbeat := time.NewTicker(sseHeartbeatInterval)
 	defer heartbeat.Stop()
 	// dirty gates the recompute: the change signal is cluster-wide and fires on unrelated churn, so a
 	// refresh tick re-summarizes only when something actually changed since the last push (and never on
 	// a fully idle cluster). Bounds the full-cluster rollup to once per refresh interval.
+	// The list is sent even when it equals the last one: the client overlays a graph stream's live
+	// summary on it, and only a newer list ends that overlay after the namespace is closed.
 	dirty := false
 	for {
 		select {
