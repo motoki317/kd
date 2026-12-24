@@ -27,7 +27,7 @@ data (`/contexts`, `/kinds`, a resource manifest).
   an SSE stream of log lines wrapping the Kubernetes `pods/log` follow stream.
 - **Resource events** (`.../resources/{kind}/{name}/events/stream`) and **sidebar namespace
   health** (`.../namespaces/stream`) replaced 8s and 15s client polls with SSE feeds that push
-  the (diffed) list only when it changes. Both still expose the one-shot REST endpoint alongside
+  the list as the cluster changes. Both still expose the one-shot REST endpoint alongside
   the stream, mirroring `graph` / `graph/stream`.
 - Every SSE request passes through the same auth + RBAC middleware as REST; the identity
   header is a normal request header, so no special handshake auth is needed.
@@ -35,7 +35,9 @@ data (`/contexts`, `/kinds`, a resource manifest).
   cadence is per-feed: the graph debounces a 300ms window (one namespace rebuilt per change);
   namespace health re-summarizes on a coarse ~15s tick gated by a change flag (it rolls up
   EVERY namespace, so per-change recompute would amplify constant lease churn); events re-list
-  on a fixed interval. Each pushes only when the result differs from the last sent.
+  on a fixed interval. The graph and events push only when the result differs from the last sent.
+  Namespace health also pushes an unchanged list, because the client overlays each graph stream's
+  live summary on the list until a newer list arrives.
 
 # Consequences
 
