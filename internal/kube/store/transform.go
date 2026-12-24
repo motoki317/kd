@@ -1,9 +1,6 @@
 package store
 
-import (
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/tools/cache"
-)
+import "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 // stripForCache is the informer TransformFunc kd installs on every dynamic informer. It drops
 // fields kd never reads from the object BEFORE the object enters the shared cache, so the
@@ -21,9 +18,6 @@ import (
 // and the func is idempotent (deleting an absent key is a no-op), satisfying the SetTransform
 // contract that a transform may run more than once on the same object.
 func stripForCache(obj any) (any, error) {
-	if tomb, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-		return tomb, nil // a tombstone carries only a key + last-known object; nothing to trim
-	}
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		return obj, nil

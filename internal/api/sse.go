@@ -17,10 +17,6 @@ import (
 )
 
 func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
-	id, ok := a.requireIdentity(w, r)
-	if !ok {
-		return
-	}
 	store, ok := a.resolveStore(w, r, "list")
 	if !ok {
 		return
@@ -38,7 +34,7 @@ func (a *API) handleNamespacesStream(w http.ResponseWriter, r *http.Request) {
 	a.waitForNamespaceSync(r.Context(), store)
 
 	push := func() bool {
-		if !writeSSE(w, "namespaces", namespacesResponse{Namespaces: a.namespaceEntries(store, id)}) {
+		if !writeSSE(w, "namespaces", namespacesResponse{Namespaces: a.namespaceEntries(store)}) {
 			return false
 		}
 		flusher.Flush()

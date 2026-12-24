@@ -44,7 +44,13 @@ func appendObjects(out []runtime.Object, objects []any) []runtime.Object {
 // For the cluster sentinel (kube.ClusterScope) returns every cluster-scoped object.
 func (c *Cache) SnapshotNamespace(namespace string) []runtime.Object {
 	if namespace == kube.ClusterScope {
-		return c.SnapshotCluster()
+		var out []runtime.Object
+		for _, r := range c.listResources() {
+			if !r.Namespaced {
+				out = appendObjects(out, r.Informer.GetIndexer().List())
+			}
+		}
+		return out
 	}
 	resources := c.listResources()
 
@@ -60,18 +66,6 @@ func (c *Cache) SnapshotNamespace(namespace string) []runtime.Object {
 		out = appendObjects(out, objs)
 	}
 	out = appendRideAlong(out, resources)
-	return out
-}
-
-// SnapshotCluster returns every cluster-scoped cached object.
-func (c *Cache) SnapshotCluster() []runtime.Object {
-	var out []runtime.Object
-	for _, r := range c.listResources() {
-		if r.Namespaced {
-			continue
-		}
-		out = appendObjects(out, r.Informer.GetIndexer().List())
-	}
 	return out
 }
 

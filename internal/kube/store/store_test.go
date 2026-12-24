@@ -14,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -200,25 +199,6 @@ func TestStoreSnapshotExcludesNodeFromNamespace(t *testing.T) {
 	}
 }
 
-func TestStoreSnapshotCluster(t *testing.T) {
-	c := startTestStore(t,
-		ns("alpha"),
-		node("node-1"),
-		pod("alpha", "web-1", "node-1"),
-	)
-	clusterObjs := c.SnapshotCluster()
-	kinds := kindCounts(clusterObjs)
-	if kinds["Node"] != 1 {
-		t.Errorf("want 1 Node in cluster snapshot, got %d", kinds["Node"])
-	}
-	if kinds["Namespace"] != 1 {
-		t.Errorf("want 1 Namespace in cluster snapshot, got %d", kinds["Namespace"])
-	}
-	if kinds["Pod"] != 0 {
-		t.Errorf("Pods are namespaced and should not appear in cluster snapshot, got %d", kinds["Pod"])
-	}
-}
-
 // SnapshotNodesAndPods is the ONE snapshot that crosses the per-namespace ride-along boundary: the
 // capacity view is cluster-wide (a node hosts pods from every namespace), so it returns EVERY Node
 // and EVERY Pod across all namespaces — and nothing else (no Deployments/Namespaces padding it).
@@ -244,11 +224,20 @@ func TestStoreSnapshotNodesAndPods(t *testing.T) {
 }
 
 func TestStoreSnapshotClusterSentinel(t *testing.T) {
-	// SnapshotNamespace(kube.ClusterScope) is the same as SnapshotCluster — API handlers use
-	// the sentinel namespace name to route into the cluster scope.
-	c := startTestStore(t, ns("alpha"), node("node-1"))
-	if len(c.SnapshotNamespace(kube.ClusterScope)) == 0 {
-		t.Error("SnapshotNamespace(kube.ClusterScope) returned empty; want cluster-scoped objects")
+	c := startTestStore(t,
+		ns("alpha"),
+		node("node-1"),
+		pod("alpha", "web-1", "node-1"),
+	)
+	kinds := kindCounts(c.SnapshotNamespace(kube.ClusterScope))
+	if kinds["Node"] != 1 {
+		t.Errorf("want 1 Node in cluster snapshot, got %d", kinds["Node"])
+	}
+	if kinds["Namespace"] != 1 {
+		t.Errorf("want 1 Namespace in cluster snapshot, got %d", kinds["Namespace"])
+	}
+	if kinds["Pod"] != 0 {
+		t.Errorf("Pods are namespaced and should not appear in cluster snapshot, got %d", kinds["Pod"])
 	}
 }
 
@@ -612,31 +601,20 @@ func TestStoreSkipKindsExcludesFromEager(t *testing.T) {
 	if err := c.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
+	c.WaitForCacheSync(ctx)
 	objs := c.SnapshotNamespace("alpha")
 	if got := kindCounts(objs)["Deployment"]; got != 0 {
 		t.Errorf("Deployment in SkipKinds should not appear in snapshot, got %d", got)
 	}
 }
 
-// Both forms of Service backing data are skipped by default: kd derives endpoint readiness from
-// Service selectors (serviceEdges), so the per-Service Endpoints object — and its modern
-// EndpointSlice equivalent — only adds edgeless orphan cards that duplicate the Service. This pins
-// the decision so neither silently rejoins the eager set (re-cluttering every namespace view).
-func TestDefaultSkipKindsHidesServiceBackingData(t *testing.T) {
-	for _, k := range []string{"endpoints", "endpointslices"} {
+// Endpoints and EndpointSlices duplicate their Service as edgeless cards, and Kyverno's
+// EphemeralReports churn at admission-request volume, so none may rejoin the eager set.
+func TestDefaultSkipKindsHidesNoise(t *testing.T) {
+	for _, k := range []string{"endpoints", "endpointslices", "ephemeralreports"} {
 		if !slices.Contains(DefaultSkipKinds, k) {
-			t.Errorf("%q must stay in DefaultSkipKinds (readiness comes from Service selectors)", k)
+			t.Errorf("%q must stay in DefaultSkipKinds", k)
 		}
-	}
-}
-
-// Kyverno's EphemeralReport objects are created/updated at admission-request volume (one per
-// evaluated resource, constantly churned) and carry no topology — eager-watching them dominates
-// memory and event traffic like events/leases already do. Pin the default skip so it can't silently
-// rejoin the eager set.
-func TestDefaultSkipKindsHidesKyvernoEphemeralReports(t *testing.T) {
-	if !slices.Contains(DefaultSkipKinds, "ephemeralreports") {
-		t.Error(`"ephemeralreports" must stay in DefaultSkipKinds (high-churn Kyverno admission reports)`)
 	}
 }
 
@@ -779,8 +757,6 @@ func TestRecordWatchErr(t *testing.T) {
 		t.Error("an error after the throttle window must re-record")
 	}
 }
-
-var _ dynamic.Interface = (dynamic.Interface)(nil) // keep dynamic import used even if test names change
 
 func TestPreferredVersionReplacement(t *testing.T) {
 	c := New(fake.NewSimpleClientset(), dynamicfake.NewSimpleDynamicClient(scheme.Scheme), nil, Options{})

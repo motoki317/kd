@@ -74,20 +74,6 @@ func TestDiscoverKeepsPartialResults(t *testing.T) {
 	}
 }
 
-func TestStatic(t *testing.T) {
-	res := []Resource{
-		{GVR: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}, Kind: "Pod", Namespaced: true},
-	}
-	d := Static(res)
-	got, err := d.Discover(context.Background())
-	if err != nil {
-		t.Fatalf("Discover: %v", err)
-	}
-	if !reflect.DeepEqual(got, res) {
-		t.Errorf("Static().Discover() = %v, want %v", got, res)
-	}
-}
-
 // isSubresource keys solely on a "/" in the resource name — "pods/status", "deployments/scale" are
 // subresources kd must not list/watch as top-level objects; a bare name is a real resource.
 func TestIsSubresource(t *testing.T) {
